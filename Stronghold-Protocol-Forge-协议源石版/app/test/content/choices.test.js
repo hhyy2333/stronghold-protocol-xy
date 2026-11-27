@@ -75,10 +75,14 @@ const runTo = (h, pred) => assert.ok(h.drive(pred, { band: BAND }), `condition n
 /** A ref-shaped playerEffects entry of a card (what the match sends to the battle). */
 const refOf = (effectId, params = {}, id = `choice:${effectId}#1`) => ({ id, key: `choice:${effectId}`, source: 'choice', params, counter: null, data: { effectId } });
 
-/** Every item a player owns: hand, temp and equipped on its chess. */
+/**
+ * Every item a player owns: the 装备整备区（itemBench 可见格 + itemTemp 溢出队列）、旧存档里可能还在 hand / temp 的、
+ * 以及装在干员身上的。act3（业主 2026-11-11）起装备不再与干员共用手牌，所以这两个区必须一起扫 —— 只看 hand / temp
+ * 会让「拿到了装备」这类断言永远为假。
+ */
 const ownedItems = (ps) => {
   const out = [];
-  for (const p of [...ps.hand, ...ps.temp, ...ps.board.values()]) {
+  for (const p of [...ps.itemBench, ...ps.itemTemp, ...ps.hand, ...ps.temp, ...ps.board.values()]) {
     if (!p) continue;
     if (p.kind === 'item') out.push(p);
     if (p.kind === 'chess') for (const it of p.items || []) out.push(it);
@@ -101,8 +105,9 @@ test('coverage: every 悬赏 / 战术决策 effect and every 道具补给 / 机�
   assert.equal(ids.bounty.length, 129 + fork, `129 official ENEMY_GAIN effects + ${fork} fork bounty cards`);
   assert.equal(official.length, 129, 'the official 悬赏 cards are still the data\'s 129');
   assert.equal(ids.tactic.length, 43, '43 BUFF_GAIN effects');
-  // 56 normal EQUIP items − the 5 effect-only ones (4 special 维式重锤, 突变细胞: never sold, user playtest #4)
-  assert.equal(ids.items.length, 51, '51 shop items');
+  // 56 normal EQUIP items − the 5 effect-only ones (4 special 维式重锤, 突变细胞: never sold, user playtest #4) = 51；
+  // act3（业主 2026-11-11，tools/act3-items.mjs）再加 27 件可售装备 ⇒ 78。
+  assert.equal(ids.items.length, 51 + 27, '78 shop items (51 pre-act3 + the 27 act3 pieces)');
   for (const id of ['chess_item_2_03_e_a', 'chess_item_3_09_e_a', 'chess_item_3_10_e_a', 'chess_item_4_09_e_a', 'chess_item_5_08_e_a']) assert.ok(!ids.items.includes(id), `${id} is never a supply card`);
   assert.ok(ids.items.includes('chess_item_1_01_e_a'), 'the plain 维式重锤 is');
   for (const id of [...ids.bounty, ...ids.tactic, ...ids.items]) {
@@ -378,10 +383,12 @@ test('道具补给 E2E (co-op): 6 free normal items within the round window; the
   const cardA = sp.cards[0].id;
   const cardB = sp.cards[1].id;
   draftPicks(h, { [a]: cardA, [b]: cardB });
-  const owns = (ps, id) => [...ps.hand, ...ps.temp].some((p) => p && (p.id === id || p.id === DATA.items[id].goldenId));
+  const owns = (ps, id) => ownedItems(ps).some((p) => p && (p.id === id || p.id === DATA.items[id].goldenId));
   assert.ok(owns(A, cardA), 'picker A got its item');
   assert.ok(owns(B, cardB), 'picker B got its item');
-  assert.ok(B.temp.some((p) => p && (p.id === cardB || p.id === DATA.items[cardB].goldenId)), 'full hand → temp');
+  // 装备住【装备专用整备区】：整备区满 5 格才进 itemTemp —— 干员手牌满不再是装备的溢出条件（官方教程
+  // key_auto_chess_hand_equip_tile：「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）。
+  assert.ok([...B.itemBench, ...B.itemTemp].some((p) => p && (p.id === cardB || p.id === DATA.items[cardB].goldenId)), 'full hand → 装备整备区');
   assert.equal(A.funds, fundsA, 'free');
   assert.equal(B.funds, fundsB, 'free');
   assert.ok(!owns(A, cardB) || cardA === cardB, 'items are personal');
@@ -405,7 +412,7 @@ test('机密商店 E2E (solo HARD R11): 3 free normal items of the official comp
   const funds = ps.funds;
   draftPicks(h, { p_0: card });
   const golden = DATA.items[card].goldenId;
-  assert.ok([...ps.hand, ...ps.temp].some((p) => p && p.id === golden), 'merged into the 进阶 item');
+  assert.ok(ownedItems(ps).some((p) => p && p.id === golden), 'merged into the 进阶 item');
   assert.equal(ps.funds, funds);
   matchInvariants(m);
   m.dispose();
@@ -498,7 +505,7 @@ test('机密商店 E2E (co-op HARD R11, 8 人): 8 张卡、8 个座位各选一�
   for (const { pid, id } of picked) {
     const ps = h.ps(pid);
     const golden = DATA.items[id] && DATA.items[id].goldenId;
-    assert.ok([...ps.hand, ...ps.temp].some((p) => p && (p.id === id || p.id === golden)), `${pid} 拿到了 ${DATA.items[id].name}`);
+    assert.ok(ownedItems(ps).some((p) => p && (p.id === id || p.id === golden)), `${pid} 拿到了 ${DATA.items[id].name}`);
   }
   matchInvariants(m);
   m.dispose();
@@ -547,7 +554,7 @@ test('机密商店 E2E (co-op): two identical cards are two cards — both can b
     `领取人数跟着共享库存走（cap=${cap}：有限取 min(4,cap)，无限则 4）`);
   for (const pid of ['p_0', 'p_1']) {
     const ps = h.ps(pid);
-    assert.ok([...ps.hand, ...ps.temp].some((p) => p && (p.id === one || p.id === DATA.items[one].goldenId)), `${pid} holds the item`);
+    assert.ok(ownedItems(ps).some((p) => p && (p.id === one || p.id === DATA.items[one].goldenId)), `${pid} holds the item`);
     assert.equal(ps.funds, funds[pid], 'free');
   }
   matchInvariants(m);
@@ -749,7 +756,7 @@ test('战术决策 升华 / 整备: the next purchased operator becomes elite, t
     const iid = ps.shop.slots[islot].id;
     ps.funds = 50;
     assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: islot }), { ok: true });
-    assert.ok([...ps.hand, ...ps.temp].some((p) => p && p.id === DATA.items[iid].goldenId), '整备: 进阶 item');
+    assert.ok(ownedItems(ps).some((p) => p && p.id === DATA.items[iid].goldenId), '整备: 进阶 item');
     assert.ok(!ps.effects.some((e) => e.key === BUILTIN_REFS.goldenItem), 'consumed');
   }
   matchInvariants(m);
@@ -776,12 +783,13 @@ test('战术决策 E2E: 火力 / 锐利 evaluate the 手牌区 at every prep end
       assert.ok(ref && ref.battle && ref.iconKind === 'team' && ref.iconId === 'icon_team_buff', `${ps.playerId} ${id} (team card)`);
     }
   }
-  // A keeps 3 cards in the 手牌区, B an empty one
-  for (let i = 0; i < 3; i++) giveItem(m, A, 'chess_item_1_02_e_a');
+  // 火力 / 锐利 读的是**手牌区的单位数**（官方原文：「休整期结束时若手牌区至少有3个单位」/「若手牌区为空」）。
+  // act3（业主 2026-11-11）起装备住【装备专用整备区】（官方教程 key_auto_chess_hand_equip_tile：「这里是装备专用的
+  // 整备区，我们获得的所有装备都会首先放置在这里」），不再与干员共用一手 —— 所以塞进手牌的是干员，不是装备。
   A.hand.fill(null);
-  giveItem(m, A, 'chess_item_1_01_e_a');
-  giveItem(m, A, 'chess_item_1_02_e_a');
-  giveItem(m, A, 'chess_item_1_05_e_a');
+  const fillers = chessOfTier(1).concat(chessOfTier(2));
+  for (let i = 0; i < 3; i++) give(m, A, fillers[i], 'hand', i);
+  A.recompute();
   B.hand.fill(null);
   B.recompute();
   runTo(h, () => m.phase === 'ROUND_START' && m.round === 4);
@@ -791,9 +799,11 @@ test('战术决策 E2E: 火力 / 锐利 evaluate the 手牌区 at every prep end
   assert.equal(okOf(inputOf(3, a), 'allybuff_select_19'), false, 'A: 锐利 off');
   assert.equal(okOf(inputOf(3, b), 'allybuff_select_13'), false, 'B: 火力 off');
   assert.equal(okOf(inputOf(3, b), 'allybuff_select_19'), true, 'B: empty ⇒ 锐利 on');
-  // the next prep end re-evaluates: B now holds 3 cards
+  // the next prep end re-evaluates: B now holds 3 units in the 手牌区
   runTo(h, () => m.phase === 'PREP' && m.round === 4);
-  for (const id of ['chess_item_1_01_e_a', 'chess_item_1_02_e_a', 'chess_item_1_05_e_a']) giveItem(m, B, id);
+  const fillersB = chessOfTier(1).concat(chessOfTier(2));
+  for (let i = 0; i < 3; i++) give(m, B, fillersB[i], 'hand', i);
+  B.recompute();
   runTo(h, () => m.phase === 'ROUND_START' && m.round === 5);
   assert.equal(okOf(inputOf(4, b), 'allybuff_select_13'), true, 'B R4: 火力 on');
   assert.equal(okOf(inputOf(4, b), 'allybuff_select_19'), false, 'B R4: 锐利 off');

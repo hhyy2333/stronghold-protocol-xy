@@ -1,18 +1,17 @@
-// GitHub #82 (second part): the hand rules of PRTS 卫戍协议/帮助 §手牌区 — "手牌区域分为10个常规手牌区和5个临时手牌区。当
-// 常规手牌区全满无空位时，玩家将无法执行使手牌溢出的操作" ("例如招募/购入等通常情况下会增加手牌的操作") and "溢出单位会自动
-// 进入临时手牌区，常规手牌区出现空位时自动移入".
-//   * a full regular hand refuses every purchase and reward pick — also one whose copy would complete a merge at once
-//     (the reporter's first-hand check in the official game; BWIKI 盟约 "无法进行涉及到整备区的操作（购买、撤回等）")
-//   * a free regular slot pulls a temp piece in at once (PlayerState._fillHandFromTemp, run by every recompute): after a
-//     sale, a deployment from the hand, a merge that consumed hand copies, an item destroyed / equipped from the hand, a
-//     summon stack removed with its owner. The temp row empties right → left (the order it fills) [ASSUMED]; each piece
-//     takes the hand's next free slot right → left.
+// GitHub #82 (second part): the hand rules of PRTS 卫戍协议/帮助 §手牌区 — 「手牌区域分为10个常规手牌区和5个临时手牌区。当
+// 常规手牌区全满无空位时，玩家将无法执行使手牌溢出的操作」 and 「溢出单位会自动进入临时手牌区，常规手牌区出现空位时自动移入」.
+//
+// act3（业主 2026-11-11）之后，**手牌区只放干员**：官方教程 key_auto_chess_hand_equip_tile「这里是**装备专用**的整备区，
+// 我们获得的所有装备都会首先放置在这里。」⇒ 装备住 itemBench（可见 5 格）+ itemTemp（无界队列），
+//   * 「手牌满」只拦**干员**的购买 / 奖励选择（以及会合成干员的那些）；装备的购买 / 奖励 / 合成**不占手牌位**，也不拦；
+//   * 空出来的手牌位只由**干员**填充（temp 的干员从右往左移入）；装备的销毁 / 装备上手都不再腾出手牌位。
+// 本文件据此改写，每条断言都钉住件数 / 件 id / 区域。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ERR } from '../../shared/constants.js';
 import { DATA, makeMatch, give, giveItem, checkInvariants, chessOfTier, legalTileFor } from './harness.js';
 
-/** Plain equipment (no equip / merge side effects), all different: hand fillers that never merge with each other. */
+/** 装备（无装备副作用、互不相同）：用来填**装备整备区**。 */
 const PLAIN = Object.values(DATA.items)
   .filter((i) => i.itemType === 'EQUIP' && !i.isGolden && i.kind === 'passive')
   .map((i) => i.itemId ?? i.id).filter(Boolean);
@@ -31,49 +30,69 @@ function prep(seed) {
   return { h, m: h.m, ps };
 }
 
-/** Fill every free hand slot with plain equipment (skipping `skip` ids). */
-function fillHand(ps, skip = []) {
-  const ids = PLAIN.filter((id) => !skip.includes(id));
-  let k = 0;
-  while (ps.hand.some((x) => x == null)) giveItem(ps.m, ps, ids[k++]);
+/**
+ * 用**棋子**塞满常规手牌（装备不再住 hand / temp —— act3 语义 1）。同 base id 的棋子会两两合成、把手牌位还回来，
+ * 所以每个 id 只放一次。
+ */
+function fillHand(ps, m, skip = []) {
+  const ids = [...chessOfTier(1), ...chessOfTier(2), ...chessOfTier(3)]
+    .filter((id) => !skip.includes(id) && m.pool.has(id) && !m.gd.placeableTokens(id).length);
+  for (const id of ids) {
+    if (!ps.hand.some((x) => x == null)) break;
+    if (ps.hand.some((p) => p && m.gd.baseIdOf(p.id) === m.gd.baseIdOf(id))) continue;
+    give(m, ps, id, 'hand');
+  }
+  assert.ok(ps.hand.every(Boolean), '干员手牌塞满');
 }
 
 const mergeable = (m) => chessOfTier(1, (c) => c.position === 'MELEE').find((id) => m.pool.has(id) && m.gd.mergeCount(id) === 3);
 
-test('a full hand refuses a purchase / pick that would complete a merge (chess, item, reward); nothing is spent', () => {
+test('手牌满时：会合成**干员**的购买 / 奖励仍被拒绝；**装备**的购买不受手牌影响（在整备区里合成），钱只花在成功的买上', () => {
   const { m, ps } = prep(8201);
   const id = mergeable(m);
   give(m, ps, id, 'hand', 0);
   give(m, ps, id, 'hand', 1);
+  fillHand(ps, m);
+  assert.ok(ps.completesChessMerge(id));
+  // 装备整备区里放一件 twin（act3：装备只住 itemBench / itemTemp）
   const twin = PLAIN[0];
-  giveItem(m, ps, twin, 'hand', 2);
-  fillHand(ps, [twin]);
-  assert.ok(ps.completesChessMerge(id) && ps.completesItemMerge(twin));
+  const twinPiece = giveItem(m, ps, twin, 'itembench', 0);
+  assert.equal(ps.find(twinPiece.uid).area, 'itembench');
+  assert.ok(ps.completesItemMerge(twin));
   ps.shop.slots[0] = { kind: 'chess', id, basePrice: m.gd.chessPrice(id), frozen: false, sold: false };
   const itemSlot = ps.shop.slots.findIndex((s, i) => i > 0 && s && s.kind === 'item');
   ps.shop.slots[itemSlot] = { kind: 'item', id: twin, basePrice: 2, frozen: false, sold: false };
   const left = m.pool.left(id);
-  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { error: ERR.HAND_FULL }, 'the third copy of a held pair');
-  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: itemSlot }), { error: ERR.HAND_FULL }, 'an item whose twin is in the hand');
+  // 干员：手牌满 ⇒ 拒绝，钱不花、池子不动
+  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { error: ERR.HAND_FULL }, '第三张干员 = 会合成，手牌满 ⇒ 拒绝');
+  assert.equal(ps.funds, 100, '没花任何钱');
+  assert.equal(m.pool.left(id), left, '没取走干员池的一份');
+  // 装备：手牌满**不拦**（装备住装备整备区，act3 语义 4）—— 买下来在整备区里合成金装
+  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: itemSlot }), { ok: true }, '装备购买不受手牌满限制');
+  assert.equal(ps.funds, 98, '花了装备价 2');
+  const golden = m.gd.goldenIdOf(twin);
+  const inBench = [...ps.itemBench, ...ps.itemTemp].filter((x) => x && x.id === golden);
+  assert.equal(inBench.length, 1, '两件白装在整备区里合成一件金装');
+  assert.ok(![...ps.itemBench, ...ps.itemTemp].some((x) => x && x.id === twin), '白装不再剩下');
+  assert.equal([...ps.hand, ...ps.temp].filter((x) => x && x.kind === 'item').length, 0, '装备不进干员手牌');
+  // 干员的奖励选择同理：会合成就会被拒绝
   ps.pushRewardOffer('merge', { ids: [id] });
-  assert.deepEqual(m.handle('p_0', { t: 'g.reward', idx: 0 }), { error: ERR.HAND_FULL }, 'a merge-completing reward pick');
-  assert.equal(ps.funds, 100, 'nothing spent');
-  assert.equal(m.pool.left(id), left, 'no copy taken');
-  assert.ok(!ps.shop.slots[0].sold && !ps.shop.slots[itemSlot].sold);
+  assert.deepEqual(m.handle('p_0', { t: 'g.reward', idx: 0 }), { error: ERR.HAND_FULL }, '会合成的干员奖励仍拒绝');
   assert.equal(ps.countCopies(m.gd.baseIdOf(id)), 2, 'no merge');
-  // a free slot (an item destroyed) lets the purchase through: it completes the merge, the elite goes to the hand
-  assert.deepEqual(m.handle('p_0', { t: 'g.destroy', uid: ps.hand[9].uid }), { ok: true });
+  // 腾出一个手牌位（**卖掉**一张干员；g.destroy 只收装备）后，买那张干员就通过并合成：精英进手牌
+  assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: ps.hand[9].uid }), { ok: true });
+  assert.equal(ps.funds, 99, '卖回 1 资金');
   assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { ok: true });
   assert.ok(ps.hand.some((p) => p && p.id === m.gd.goldenIdOf(id)), 'the elite in the hand');
-  assert.equal(ps.hand.filter(Boolean).length, 8, '10 − the destroyed item − 2 copies + the elite');
+  assert.equal(ps.hand.filter(Boolean).length, 8, '10 − 1 destroyed − 2 copies + the elite');
   checkInvariants(m);
   m.dispose();
 });
 
-test('selling / destroying from a full hand pulls the temp pieces in, rightmost first, into the freed slot; Ready follows', () => {
+test('手牌满时卖出**干员**：腾出的格子由 temp 的干员从右往左补上；Ready 跟着变', () => {
   const { m, ps } = prep(8202);
   const sold = give(m, ps, chessOfTier(2).find((x) => m.pool.has(x)), 'hand', 4);
-  fillHand(ps);
+  fillHand(ps, m);
   const ids = chessOfTier(3).filter((x) => m.pool.has(x));
   const first = give(m, ps, ids[0], 'temp', 4); // the first overflow takes the rightmost temp slot (stow → freeSlot)
   const second = give(m, ps, ids[1], 'temp', 3);
@@ -86,9 +105,11 @@ test('selling / destroying from a full hand pulls the temp pieces in, rightmost 
   assert.equal(ps._tempDue.has(first.uid), false, 'no longer due at the prep deadline');
   assert.equal(ps.privateView().canReady, false, 'one left in temp');
   checkInvariants(m);
-  const item = ps.hand[7];
-  assert.equal(item.kind, 'item');
-  assert.deepEqual(m.handle('p_0', { t: 'g.destroy', uid: item.uid }), { ok: true });
+  // 第二次腾位也是**干员**（卖掉它；装备不在手牌里，`g.destroy` 本来也只收装备）
+  assert.equal(ps.hand[7].kind, 'chess');
+  const fundsBefore = ps.funds;
+  assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: ps.hand[7].uid }), { ok: true });
+  assert.equal(ps.funds, fundsBefore + 1);
   assert.equal(ps.hand[7], second);
   assert.ok(ps.tempEmpty);
   assert.equal(ps.privateView().canReady, true);
@@ -97,31 +118,35 @@ test('selling / destroying from a full hand pulls the temp pieces in, rightmost 
   m.dispose();
 });
 
-test('deploying a card from a full hand, or equipping an item from it, pulls a temp piece into the freed slot', () => {
+test('从手牌部署干员会腾出格子（temp 补进）；从**装备整备区**装上一件装备不占也不用干员手牌位', () => {
   const { m, ps } = prep(8203);
   const id = chessOfTier(1, (c) => c.position === 'MELEE' && !m.gd.placeableTokens(c.chessId).length).find((x) => m.pool.has(x));
   const card = give(m, ps, id, 'hand', 9);
-  fillHand(ps);
+  fillHand(ps, m);
   const t1 = give(m, ps, chessOfTier(2).find((x) => m.pool.has(x)), 'temp', 4);
-  const t2 = giveItem(m, ps, PLAIN[PLAIN.length - 1], 'temp', 3);
+  const t2 = give(m, ps, chessOfTier(2).filter((x) => m.pool.has(x) && x !== t1.id)[0], 'temp', 3);
   const [r, c] = legalTileFor(m, ps, id);
   assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: card.uid, to: { area: 'board', row: r, col: c } }), { ok: true });
   assert.equal(ps.hand[9], t1, 'the deployed card\'s slot took the temp piece');
   checkInvariants(m);
-  const it = ps.hand[0];
-  assert.deepEqual(m.handle('p_0', { t: 'g.equip', itemUid: it.uid, targetUid: card.uid }), { ok: true });
-  assert.equal(ps.hand[0], t2, 'the equipped item\'s slot took the temp piece');
-  assert.ok(ps.tempEmpty);
+  // 装上一件装备：装备来自**装备整备区**，手牌与 temp 都不动（act3 语义 1 / 4）
+  const item = giveItem(m, ps, PLAIN[0], 'itembench');
+  const handBefore = ps.hand.slice();
+  assert.deepEqual(m.handle('p_0', { t: 'g.equip', itemUid: item.uid, targetUid: card.uid }), { ok: true });
+  assert.deepEqual(ps.hand, handBefore, '装装备不腾手牌位（装备不占手牌）');
+  assert.deepEqual(ps.temp.filter(Boolean), [t2], 'temp 里剩下的干员不会被吸进来');
+  assert.ok(card.items.some((it) => it.uid === item.uid), '装备在干员身上');
+  assert.equal(ps.find(item.uid).area, 'equipped');
   checkInvariants(m);
   m.dispose();
 });
 
-test('a gain that merges two hand copies: the elite takes one freed slot, the other pulls a temp piece in', () => {
+test('获得一张会与手牌两张合成的干员：精英占一个新格子，另一个空位由 temp 补上', () => {
   const { m, ps } = prep(8204);
   const id = mergeable(m);
   give(m, ps, id, 'hand', 0);
   give(m, ps, id, 'hand', 1);
-  fillHand(ps);
+  fillHand(ps, m);
   const ids = chessOfTier(3).filter((x) => m.pool.has(x));
   const t1 = give(m, ps, ids[0], 'temp', 4);
   const t2 = give(m, ps, ids[1], 'temp', 3);
@@ -134,15 +159,15 @@ test('a gain that merges two hand copies: the elite takes one freed slot, the ot
   m.dispose();
 });
 
-test('selling a deployed summoner removes its summon stack from the hand: that slot pulls a temp piece in', () => {
+test('卖出一名已部署的召唤师：它的召唤物栈离开手牌，那格由 temp 的干员补上', () => {
   const { m, ps } = prep(8205);
   const owner = Object.values(DATA.chess).find((c) => c.visible && !c.isGolden && m.pool.has(c.chessId) && m.gd.placeableTokens(c.chessId).length && legalTileFor(m, ps, c.chessId));
   assert.ok(owner, 'a chess with a manually deployable summon');
   const op = give(m, ps, owner.chessId, 'board', legalTileFor(m, ps, owner.chessId));
   const stackAt = ps.hand.findIndex((p) => p && p.kind === 'token' && p.ownerUid === op.uid);
   assert.ok(stackAt >= 0, 'its summon stack joined the hand');
-  fillHand(ps);
-  const t = give(m, ps, chessOfTier(2).find((x) => m.pool.has(x)), 'temp', 4);
+  fillHand(ps, m);
+  const t = give(m, ps, chessOfTier(2).find((x) => m.pool.has(x) && !m.gd.placeableTokens(x).length), 'temp', 4);
   assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: op.uid }), { ok: true });
   assert.equal(ps.hand[stackAt], t, 'the stack\'s slot took the temp piece');
   assert.ok(ps.tempEmpty);

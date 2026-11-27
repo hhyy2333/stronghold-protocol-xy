@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, chessRec, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { getData } from '../../server/data.js';
+// act3：临时层数住在【乌萨斯】盟约模块里（301 加层 / 309 份数加成 / 303 休整期转化）
+import { tempLayersOf, effectiveLayers, tempStackBonusOf } from '../../server/sim/content/bonds/ursus.js';
 
 const D = getData({ log: { warn() {}, error() {}, info() {} } });
 const GR = (gid) => D.garrisons[gid];
@@ -95,8 +97,19 @@ test('useskill (莎草 42 / 菲莱 43 / 百炼嘉维尔 128 / 塑心 90 / 纯烬
   assert.deepEqual(one('garrison_42_b', 3, { sargonShip: B(0) }), { sargonShip: 10 });
   assert.deepEqual(one('garrison_128_a', 1, { sargonShip: B(0) }), { sargonShip: 9 });
   assert.deepEqual(one('garrison_128_b', 1, { sargonShip: B(0) }), { sargonShip: 18 });
-  assert.deepEqual(one('garrison_140_a', 1, { yanShip: B(5), steadShip: B(9) }), { steadShip: 3 });
-  assert.deepEqual(one('garrison_140_b', 1, { yanShip: B(5), steadShip: B(9) }), { steadShip: 6 });
+  // 奶羊已改用 act3 的 garrison_342（圈内击杀 +2/+4，至多 20/40）—— 旧的 140（开技能时最强盟约 +3）不再挂在任何棋子上，
+  // build-data 因此把它从 data/garrisons.json 里淘汰了（owners 为空的记录不写）。这里改测 act3 的那两条的字面数字：
+  //   地灵 341：莱塔尼亚圈内击杀 +1 / +2，每回合至多 1 / 2 层
+  //   奶羊 342：莱塔尼亚/聚合圈内击杀 +2 / +4，每场至多 20 / 40 层
+  // （击杀计数那条另有 act1autochess_gar_event_enemykilled_inrange 的专属测试。）
+  assert.deepEqual(GR('garrison_341_a').bb.bond_add_count, 1, '地灵 普通 +1');
+  assert.deepEqual(GR('garrison_341_b').bb.bond_add_count, 2, '地灵 精锐 +2');
+  assert.deepEqual([GR('garrison_341_a').bb.max_add_count_per_battle, GR('garrison_341_b').bb.max_add_count_per_battle], [1, 2]);
+  assert.deepEqual(GR('garrison_342_a').bb.bond_add_count, 2, '奶羊 普通 +2');
+  assert.deepEqual(GR('garrison_342_b').bb.bond_add_count, 4, '奶羊 精锐 +4');
+  assert.deepEqual([GR('garrison_342_a').bb.max_add_count_per_battle, GR('garrison_342_b').bb.max_add_count_per_battle], [20, 40]);
+  assert.deepEqual(GR('garrison_342_a').bbStr.bond_id, 'lethaniaShip,docShip', '奶羊：莱塔尼亚 + 聚合');
+
   const mates = [{ id: 'm1', row: 10, col: 6 }];
   assert.deepEqual(one('garrison_90_a', 1, { yanShip: B(1) }, mates), { yanShip: 2 }, '塑心: 2 in the row × 1');
   assert.deepEqual(one('garrison_90_a', 9, { yanShip: B(1) }, mates), { yanShip: 10 }, 'cap 10');
@@ -635,6 +648,34 @@ test('respawnTimeByBond 144, attrByBond_add_onstart 115 (玛恩纳, 100 s after 
     assert.equal(lost(), Math.round(1000 * (1 + 3 * per)));
     cover(gid);
   }
+  // 【伊比利亚】艾丽妮 garrison_330（官方 act3 key `act3autochess_gar_effect_addsp_inrange`）：
+  // <战斗中>周围 12 格每有一名敌人被击倒，自身回复 bb.sp 点技力（a 3 / b 6）。
+  for (const gid of ['garrison_330_a', 'garrison_330_b']) {
+    const per = GR(gid).bb.sp;
+    const at = (dist) => {
+      const h = battle({ units: [{ id: 'ir', g: [gid], row: 12, col: 4 }], enemies: [{ key: 'e_dummy', pos: [12, 4 + dist] }] });
+      const u = h.unit('ir');
+      u.skill.sp = 0;
+      h.b.kill(h.enemies()[0], u);
+      return Math.round(u.skill.sp);
+    };
+    assert.equal(at(1), per, `${gid}: 距离 1 在 12 格内 → +${per}`);
+    assert.equal(at(2), per, `${gid}: 距离 2 恰好是 12 格的边界 → +${per}`);
+    assert.equal(at(3), 0, `${gid}: 距离 3 不在 12 格内 → 0`);
+    cover(gid);
+  }
+  // garrison_328 是同一名干员的**包装记录**（garrison_trigger_buff_key 指向上面那条 key，自身没有 bond_id）：
+  // 它不会自己加层 / 回技力，只登记覆盖。
+  for (const gid of ['garrison_328_a', 'garrison_328_b']) {
+    assert.equal(GR(gid).bbStr.garrison_trigger_buff_key, 'act3autochess_gar_effect_addsp_inrange', gid);
+    const h = battle({ units: [{ id: 'ir', g: [gid], row: 12, col: 4 }], enemies: [{ key: 'e_dummy', pos: [12, 5] }] });
+    const u = h.unit('ir');
+    u.skill.sp = 0;
+    h.b.kill(h.enemies()[0], u);
+    assert.equal(Math.round(u.skill.sp), 0, `${gid}: 包装记录自己不加技力`);
+    assert.deepEqual(gains(h), {}, `${gid}: 也不加层`);
+    cover(gid);
+  }
 });
 
 test('attack_enemy (深巡 18 海怪, 跃跃 19 无人机): ATK ×1.5 / ×2 against tagged enemies only', () => {
@@ -731,6 +772,208 @@ test('custom_gar_allied_kills (克莱门莎 garrison_4231_a/b): ally kills MERGE
   assert.deepEqual(run('garrison_4231_a', 3, { ...ALL }, { victim: 'ally' }), {}, '我方阵亡不计数');
 
   cover('garrison_4231_a'); cover('garrison_4231_b');
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// act3（官方新赛季）：乌萨斯 / 莱塔尼亚 的 9 条 IN_BATTLE 特质
+//
+// 官方记录（data/garrisons.json garrison_301…315）与 tools/act3-bonds.mjs 的 ACT3_GARRISONS 原文逐字对应；
+// 「临时层数」那几条（301 / 309 / 303）的层数住在 bonds/ursus.js 里，所以那半边直接问它。
+
+/** 二档（6 名不同）：临时层份数与③④都按 tier 2 走。 */
+const B6 = (layers = 0, active = true) => ({ count: active ? 6 : 0, active, tier: active ? 2 : 0, layers });
+const URSUS = () => D.bonds.ursusShip.bb;
+
+test('act3 烈夏 301: <战斗开始时>给已激活的【乌萨斯】+4 / +8 层**临时**层数（不进固定层数）', () => {
+  for (const [gid, n] of [['garrison_301_a', 4], ['garrison_301_b', 8]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4, bonds: ['ursusShip'] }], bonds: { ursusShip: B(0) } });
+    const u = h.unit('op');
+    assert.equal(tempLayersOf(h.b, 'p1'), n, `${gid}: 临时层数 +${n}`);
+    assert.equal(effectiveLayers(h.b, 'p1'), n, '有效层数 = 临时层数');
+    // ①的属性跟着临时层数走：500 × (1 + atk_base + atk_per_stack × 层数)
+    const bb = URSUS();
+    approx(u.s.atk, 500 * (1 + bb.atk_base + bb.atk_per_stack * n), `${gid}: 攻击力吃临时层数`);
+    // 临时层数不是固定层数：result 的 layerGains 里不该有 ursusShip
+    assert.equal(gains(h).ursusShip ?? 0, 0, `${gid}: 不写固定层数`);
+    assert.equal(h.b.getPlayer('p1').bonds.ursusShip.layers, 0, `${gid}: player.bonds 不动`);
+    cover(gid);
+  }
+  // 「已激活」：盟约没激活时一层也不加
+  const off = battle({ units: [{ id: 'op', g: ['garrison_301_a'], row: 10, col: 4, bonds: ['ursusShip'] }], bonds: { ursusShip: B(0, false) } });
+  assert.equal(tempLayersOf(off.b, 'p1'), 0, '未激活不加临时层');
+  checkInvariants(off.b);
+});
+
+test('act3 赫拉格 305: 每次部署给【乌萨斯】【突袭】+4 / +8 层，每场至多 12 / 24', () => {
+  for (const [gid, per, cap] of [['garrison_305_a', 4, 12], ['garrison_305_b', 8, 24]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4, bonds: ['ursusShip'] }], bonds: { ursusShip: B(0), raidShip: B(0) } });
+    const u = h.unit('op');
+    // 开局那次部署就触发一次（官方「部署时」包含初始部署）
+    assert.deepEqual(gains(h), { ursusShip: per, raidShip: per }, `${gid}: 初始部署 +${per}`);
+    h.b.emit('deploy', { unit: u, initial: false });
+    assert.deepEqual(gains(h), { ursusShip: per * 2, raidShip: per * 2 }, `${gid}: 再部署一次 +${per}`);
+    for (let i = 0; i < 4; i++) h.b.emit('deploy', { unit: u, initial: false });
+    assert.deepEqual(gains(h), { ursusShip: cap, raidShip: cap }, `${gid}: 6 次部署后被 ${cap} 封顶`);
+    assert.equal(capOf(gid), cap, `${gid}: 黑板上限`);
+    cover(gid);
+  }
+});
+
+test('act3 维伊 306: 【乌萨斯】每 2（精锐 1）层 → 本干员攻速 +1 点，层数变了立刻重算', () => {
+  for (const [gid, div] of [['garrison_306_a', 2], ['garrison_306_b', 1]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4 }], bonds: { ursusShip: B(10) } });
+    const u = h.unit('op');
+    const step = Math.floor(10 / div);
+    approx(u.s.aspd, u.base.aspd + step, `${gid}: 10 层 → +${step} 攻速`);
+    // 层数变化：再 +10 层，重算（晚一个 tick 应用，与其它层数读取同一条纪律）
+    h.b.addLayers('p1', 'ursusShip', 10, 'test');
+    h.step(2);
+    approx(u.s.aspd, u.base.aspd + Math.floor(20 / div), `${gid}: 20 层 → +${Math.floor(20 / div)}`);
+    cover(gid);
+  }
+});
+
+test('act3 怒潮凛冬 307: 【乌萨斯】【奇迹】每 10 层 → 技力回复 +0.1/秒、攻击力 +1%（精锐翻倍）', () => {
+  for (const [gid, base, sp, atk] of [['garrison_307_a', 0.1, 0.1, 0.01], ['garrison_307_b', 0.2, 0.2, 0.02]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4 }], bonds: { ursusShip: B(20), miraShip: B(0) } });
+    const u = h.unit('op');
+    assert.equal(base, base, 'placeholder');
+    approx(u.s.spRecovery, u.base.spRecovery + sp * 2, `${gid}: 20 层 → 技力回复 +${sp * 2}/s`);
+    approx(u.s.atk, 500 * (1 + atk * 2), `${gid}: 20 层 → 攻击力 +${atk * 2} (直接乘算)`);
+    cover(gid);
+  }
+});
+
+test('act3 冻河 308 / 黑键 313 / 遥 317: 攻击范围内每有一名敌人被击倒 → 【乌萨斯】【迅捷】/【莱塔尼亚】【精准】/【聚合】【奇迹】+1 / +2，并封顶', () => {
+  const SECOND = { ursusShip: 'swiftShip', lethaniaShip: 'preciShip', docShip: 'miraShip' };
+  for (const [gid, per, cap, target] of [['garrison_308_a', 1, 16, 'ursusShip'], ['garrison_308_b', 2, 32, 'ursusShip'],
+    ['garrison_313_a', 1, 8, 'lethaniaShip'], ['garrison_313_b', 2, 16, 'lethaniaShip'],
+    ['garrison_317_a', 1, 12, 'docShip'], ['garrison_317_b', 2, 24, 'docShip']]) {
+    const second = SECOND[target];
+    const bonds = { [target]: B(0), [second]: B(0) };
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4 }], bonds, enemies: [{ key: 'e_dummy', pos: [10, 5] }] });
+    const victim = h.enemies()[0];
+    h.b.emit('kill', { killer: h.unit('op'), victim });
+    assert.deepEqual(gains(h), { [target]: per, [second]: per }, `${gid}: 范围内一杀`);
+    for (let i = 0; i < 40; i++) h.b.emit('kill', { killer: h.unit('op'), victim });
+    assert.deepEqual(gains(h), { [target]: cap, [second]: cap }, `${gid}: 封顶 ${cap}`);
+    cover(gid);
+  }
+  // 地灵 341（act3 garrison_01）：**只有【莱塔尼亚】**一条，且每回合至多 1 / 2 层 —— 上面那张表要求「两条盟约同涨」，
+  // 所以单独测。
+  for (const [gid, per, cap] of [['garrison_341_a', 1, 1], ['garrison_341_b', 2, 2]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4 }], bonds: { lethaniaShip: B(0), preciShip: B(0) }, enemies: [{ key: 'e_dummy', pos: [10, 5] }] });
+    const victim = h.enemies()[0];
+    h.b.emit('kill', { killer: h.unit('op'), victim });
+    assert.deepEqual(gains(h), { lethaniaShip: per }, `${gid}: 范围内一杀，只涨莱塔尼亚`);
+    for (let i = 0; i < 40; i++) h.b.emit('kill', { killer: h.unit('op'), victim });
+    assert.deepEqual(gains(h), { lethaniaShip: cap }, `${gid}: 每回合封顶 ${cap}`);
+    cover(gid);
+  }
+  // 奶羊 342（act3 garrison_10）：挂【莱塔尼亚】+【聚合】两条，每场至多 20 / 40 层 —— 两条都要涨，
+  // 与 308/313/317 的「主 + 副」形态不同，所以不放进上面那张表。
+  for (const [gid, per, cap] of [['garrison_342_a', 2, 20], ['garrison_342_b', 4, 40]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4 }], bonds: { lethaniaShip: B(0), docShip: B(0) }, enemies: [{ key: 'e_dummy', pos: [10, 5] }] });
+    const victim = h.enemies()[0];
+    h.b.emit('kill', { killer: h.unit('op'), victim });
+    assert.deepEqual(gains(h), { lethaniaShip: per, docShip: per }, `${gid}: 范围内一杀，莱塔尼亚与聚合同涨`);
+    for (let i = 0; i < 40; i++) h.b.emit('kill', { killer: h.unit('op'), victim });
+    assert.deepEqual(gains(h), { lethaniaShip: cap, docShip: cap }, `${gid}: 每场封顶 ${cap}`);
+    cover(gid);
+  }
+  // 范围外的一杀不算（持有者在 (10,4)，范围 (10,4)+(10,5)）
+  const far = battle({ units: [{ id: 'op', g: ['garrison_308_a'], row: 10, col: 4 }], bonds: { ursusShip: B(0), swiftShip: B(0) }, enemies: [{ key: 'e_dummy', pos: [10, 8] }] });
+  far.b.emit('kill', { killer: far.unit('op'), victim: far.enemies()[0] });
+  assert.deepEqual(gains(far), {}, '攻击范围外不计数');
+});
+
+test('act3 塔露拉 309: 击倒叠的临时层数被「提升至」4/6（精锐 6/8）层；一档 +2、二档 +2/+4', () => {
+  const kill = (gid, bondState) => {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4, bonds: ['ursusShip'] }], bonds: { ursusShip: bondState }, enemies: [{ key: 'e_dummy', pos: [10, 5] }] });
+    h.b.emit('kill', { killer: h.unit('op'), victim: h.enemies()[0] });
+    return { temp: tempLayersOf(h.b, 'p1'), bonus: tempStackBonusOf(h.b, 'p1'), h };
+  };
+  // 基础份数：一档 temp_bond_stack_cnt 2 / 二档 [power] 4（官方 bb）
+  const bb = URSUS();
+  const a1 = kill('garrison_309_a', B(0));
+  assert.equal(a1.temp, bb.temp_bond_stack_cnt + 2, '309_a 一档：2 + 2 = 4 层');
+  const a2 = kill('garrison_309_a', B6(0));
+  assert.equal(a2.temp, bb['temp_bond_stack_cnt[power]'] + 2, '309_a 二档：4 + 2 = 6 层');
+  const b1 = kill('garrison_309_b', B(0));
+  assert.equal(b1.temp, bb.temp_bond_stack_cnt + 4, '309_b 一档：2 + 4 = 6 层');
+  const b2 = kill('garrison_309_b', B6(0));
+  assert.equal(b2.temp, bb['temp_bond_stack_cnt[power]'] + 4, '309_b 二档：4 + 4 = 8 层');
+  // 没有这条特质时就是官方基础份数
+  const plain = battle({ units: [{ id: 'op', row: 10, col: 4, bonds: ['ursusShip'] }], bonds: { ursusShip: B(0) }, enemies: [{ key: 'e_dummy', pos: [10, 5] }] });
+  plain.b.emit('kill', { killer: plain.unit('op'), victim: plain.enemies()[0] });
+  assert.equal(tempLayersOf(plain.b, 'p1'), bb.temp_bond_stack_cnt, '无特质：官方 2 层');
+  cover('garrison_309_a'); cover('garrison_309_b');
+});
+
+test('act3 艾雅法拉 314: 【莱塔尼亚】【奥术】每 2（精锐 1）层 → 技力回复 +0.02/秒、攻击力 +1%', () => {
+  for (const [gid, div] of [['garrison_314_a', 2], ['garrison_314_b', 1]]) {
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4 }], bonds: { lethaniaShip: B(10), arcaneShip: B(0) } });
+    const u = h.unit('op');
+    const k = Math.floor(10 / div);
+    approx(u.s.spRecovery, u.base.spRecovery + 0.02 * k, `${gid}: ${k} 步技力回复`);
+    approx(u.s.atk, 500 * (1 + 0.01 * k), `${gid}: ${k} 步攻击力 +${k}%`);
+    cover(gid);
+  }
+});
+
+test('act3 薇薇安娜 315: 场上其他**同盟约**干员本回合战斗期的叠层上限 +7 / +14（不相交的不加）', () => {
+  for (const [gid, add] of [['garrison_315_a', 7], ['garrison_315_b', 14]]) {
+    const h = battle({
+      units: [
+        { id: 'holder', g: [gid], row: 10, col: 4, bonds: ['ursusShip'] },
+        { id: 'capped', g: ['garrison_305_a'], row: 11, col: 4, bonds: ['ursusShip'] },
+      ],
+      bonds: { ursusShip: B(0), raidShip: B(0) },
+    });
+    const capped = h.unit('capped');
+    for (let i = 0; i < 6; i++) h.b.emit('deploy', { unit: capped, initial: false });
+    // 305_a 自己 7 次部署（含初始）× 4 = 28 层 → 本会被 12 封顶；315 把上限抬到 12 + 7/14
+    const want = Math.min(28, 12 + add);
+    assert.equal(gains(h).ursusShip ?? 0, want, `${gid}: 同盟约干员的上限被抬高到 ${12 + add}`);
+    cover(gid);
+  }
+  // 与持有者没有共同盟约的干员不受影响
+  const apart = battle({
+    units: [
+      { id: 'holder', g: ['garrison_315_a'], row: 10, col: 4, bonds: ['ursusShip'] },
+      { id: 'capped', g: ['garrison_305_a'], row: 11, col: 4, bonds: ['suntShip'] },
+    ],
+    bonds: { ursusShip: B(0), raidShip: B(0) },
+  });
+  const c2 = apart.unit('capped');
+  for (let i = 0; i < 6; i++) apart.b.emit('deploy', { unit: c2, initial: false });
+  assert.equal(gains(apart).ursusShip ?? 0, 12, '没有共同盟约：仍是 12 封顶');
+});
+
+// 卡西米尔换 act3：历阵锐枪芬（chess_char_3_81）的两条**配对**特质 —— 170/223（被击倒时触发，key 是已有的
+// act1autochess_gar_event_selfdead，由上面的 selfdead 用例覆盖）与 171/224（被触发的那一侧，key 是 act3 才有的
+// act3autochess_gar_effect_minus_respawn / …switchcharinhand[trigger]）。
+// 0.19.67 起这两条**有实现**了（见 test/content/garrison_act3_pairing.test.js），但它们是**配对通道**：
+// 配对那条只在 170/223 触发的那一刻跑，自己装上不产生层数。这里钉住的是这一条 —— 单独装上仍然不加层、不抛错，
+// 且两条配对记录互相指得对（真正的配对行为在专用文件里验）。
+test('act3 历阵锐枪芬 171 / 224: 配对那条单独装上不产生层数、不报错（只在 170/223 触发时跑）', () => {
+  for (const gid of ['garrison_171_a', 'garrison_171_b', 'garrison_224_a', 'garrison_224_b']) {
+    const g = GR(gid);
+    assert.ok(/^act3autochess_gar_effect_/.test(g.effectKey), `${gid}: 官方 act3 的 key`);
+    const h = battle({ units: [{ id: 'op', g: [gid], row: 10, col: 4, bonds: ['kazimierzShip'] }], bonds: { kazimierzShip: B(0) }, enemies: [{ key: 'e_dummy', pos: [10, 5] }] });
+    h.b.dealDamage(null, h.unit('op'), { amount: 1e9, type: 'true' });
+    h.step(1);
+    assert.deepEqual(gains(h), {}, `${gid}: 没有 handler，一层也不加`);
+    assert.equal(h.b.errors.filter((e) => /garrison|content:garrisons/.test(JSON.stringify(e))).length, 0, `${gid}: 不报错`);
+    checkInvariants(h.b);
+    cover(gid);
+  }
+  // 配对：170 → 171、223 → 224（blackboard 的 garrison_trigger_buff_garrison_key 必须指到同一档的那条）
+  for (const [from, to] of [['garrison_170_a', 'garrison_171_a'], ['garrison_170_b', 'garrison_171_b'],
+    ['garrison_223_a', 'garrison_224_a'], ['garrison_223_b', 'garrison_224_b']]) {
+    assert.equal(GR(from).bbStr.garrison_trigger_buff_garrison_key, to, from);
+    assert.ok(GR(to), to);
+  }
 });
 
 test('real data: every owned IN_BATTLE garrison installs without errors on its real chess', () => {

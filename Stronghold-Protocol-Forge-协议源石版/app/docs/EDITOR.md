@@ -8,7 +8,7 @@
 | 事实 | 含义 |
 |---|---|
 | 代码位于仓库根的 `editor/`，**不在 `public/` 下** | `server/index.js` 只挂载 `/data/`、`/shared/`、`/sim/` 和 `public/`，所以游戏服务器在结构上**无法**把一个字节的编辑器发给客户端 |
-| 没有任何游戏客户端代码 import 它 | `test/editor.test.js` 会扫描 `public/js`、`shared/` 与 `public/index.html`，出现引用即失败 |
+| 没有任何游戏客户端代码 import 它 | `test/client-imports.test.js` 从 `public/` 的入口模块跟整张 import 图，`test/client-static.test.js` 解析 `public/index.html` 里每一个 src/href —— `editor/` 不在其中；打包时 `tools/package.mjs` 的 `RUNTIME_DIRS` 也不收它 |
 | 只有显式运行才启动 | `node tools/workshop-editor.mjs` —— 这就是「option 方式分发」：不运行就不存在 |
 | 无构建步骤、无新依赖 | 纯 Node `http` + 原生 ES 模块 UI，和主项目一样的风格 |
 
@@ -72,6 +72,10 @@ node tools/workshop-editor.mjs --workshop D:\packs # 指定其它工坊目录
 
 ### 界面语言（中英双语）
 
+> 这一节说的是**工坊编辑器自己的界面**（`editor/ui/i18n.en.*.js`，一套独立的词典），与游戏内的界面文案政策无关：
+> 游戏那一边只维护简体中文、四个语言包已冻结（[docs/I18N.md](I18N.md) §5）。编辑器这一层目前仍是中英双语，
+> 要不要一并收掉是另一次决定，不在这里顺手改。
+
 右上角有一个 `EN` / `中文` 按钮，**默认中文**。选择记在 `localStorage`，也可以用 `?lang=en` 直接把链接发给别人。
 
 - 词典以**中文原文为键**（`editor/ui/i18n.en.*.js`）：中文界面不需要维护任何对照表，英文只写「中文 → 英文」。
@@ -81,7 +85,7 @@ node tools/workshop-editor.mjs --workshop D:\packs # 指定其它工坊目录
   会把别的页面悄悄退回中文，而当场没有测试会发现。
 - `kit` 页的页面脚本有一条「不许 import 任何东西」的安全断言（那一页直接编辑并展示作者的 kit 源码），
   所以它通过 `i18n.global.js` 从 `globalThis` 取接口，保持零 import。
-- 加了文案就要补译文：`test/editorI18n.test.js` 会扫源码，**漏一条、多一个死键、分片之间重复键**都会失败。
+- 加了文案就要补译文：改完在编辑器里把两种语言都过一遍 —— **漏一条、多一个死键、分片之间重复键**都只会静默退回中文。词条分片是 `editor/ui/i18n.en*.js`（`i18n.en.shared.js` 放多页共用的那些），没有测试替你发现这几类错误。
 
 ### 干员编辑器（首页）
 
@@ -140,7 +144,7 @@ node tools/workshop-editor.mjs --workshop D:\packs # 指定其它工坊目录
   界面会把两个字段一起改掉；否则「在界面上改了字、记录里一个字没变」这种静默失败无法察觉。
 - **id 在输入时就检查**：撞本包已有干员、或撞官方 id（除非在 `pack.json` 里声明 `overrides`，否则记录会被丢弃）
   分别提示。已有干员**改了 id 再保存只会新建一份记录**，原来那份仍留在包里 —— 表单会当场提醒这一条。
-- 天赋的**说明是必填的**：没有说明的天赋在生成的记录里会被标记为 `hidden` —— 也就是说它什么都不做。编辑器会在提示里写明，`test/editor.test.js` 锁住了这条。
+- 天赋的**说明是必填的**：没有说明的天赋在生成的记录里会被标记为 `hidden` —— 也就是说它什么都不做。编辑器会在提示里写明；判据只有一份，在 `shared/chessAuthoring.js` 的 `hidden` 推导里（`t.desc` 为空即 `hidden`，照抄官方记录里的布尔值，不自己推）。
 - 黑板书键必须是通用 kit 认识的键（见 `docs/prompts/operator-pack.md` 的表格）。写了不认的键**不会报错，但也不会有任何效果**——校验只给警告。
 - **实时校验**：每次改动都会调用 `/api/preview`，用与 CLI、AI 完全相同的 `shared/chessAuthoring.js` 规则给出错误与警告，并显示**将要生成的记录**。
 - 保存后需**重启游戏服务器**才会出现在游戏里。
@@ -197,7 +201,7 @@ node tools/workshop-editor.mjs --workshop D:\packs # 指定其它工坊目录
 - **`row 0` 是最下面一行**（与引擎存储一致），画布上已标注行号。
 - **3D 预览是默认视图**：打开一张地图时，它直接放进**游戏自己的 3D 渲染器**（`public/js/render/board3d`）——
   官方棋盘贴图才让一张地图看得懂，2D 网格留着当编辑面。工具栏的「3D 预览」按钮随时切回 2D，切回去之后
-  自动流程不会再把它扳回来；想一进页面就停在 2D，用 `?board=2d`（沿用游戏客户端的写法，`public/js/app.js`，
+  自动流程不会再把它扳回来；想一进页面就停在 2D，用 `?board=2d`（沿用游戏客户端的写法，`public/js/render/app.js` 读这个查询串，
   `?board=3d` 同样可用）。
   渲染的就是游戏的代码、你这张图的数据 —— 所以它不可能和玩家看到的跑偏，正如路径表由 `server/sim/grid.js` 推导而不是重写。
   - **左键拖动调俯角** · 滚轮缩放 · 按住空格拖（或中键拖）平移。这是固定朝向的投影相机，没有偏航可给 ——
@@ -288,7 +292,7 @@ node tools/workshop-validate.mjs workshop     # enemies 层：重算 be/attrPowe
   这一段会就地给一个包选择器（与包管理页同一套交互）。
 - **派生量只读显示**：`params`、`mergeable`、`shopExcluded`、`upgradeChessId`
 
-三条推导不是猜的，每一条都**精确复现全部 115 条官方装备**（`test/itemAuthoring.test.js`）：
+三条推导不是猜的，每一条都**精确复现全部 115 条官方装备**（推导本身在 `shared/itemAuthoring.js`，由 `tools/build-data.mjs` 落到 `data/items.json`；`test/data.test.js` 对生成结果做总检）：
 
 | 派生字段 | 规则 | 出处 |
 |---|---|---|
@@ -316,7 +320,7 @@ node tools/workshop-validate.mjs workshop     # items 层：重算 params/mergea
 
 **要写第一份 kit 就从 [docs/prompts/kit.md](prompts/kit.md) 开始**：它把 Kit 形状、四条硬规则、32 个钩子与
 `battle`/`unit` 常用接口写在一处，并带一个**被测试真的跑过**的完整示例 —— 那份示例既是范本，也是这一页静态校验的
-活样本（`test/kitPrompt.test.js` 会从 markdown 里抽出来注入真实战斗）。
+活样本（`docs/prompts/kit.md` 里那份示例与 `shared/kitAuthoring.js` 的规则同步维护）。
 
 - **左栏**：所有包的 `kits/*.js` —— id、所属包、字节数、注册的钩子、错误/警告数，以及是否已带署名头。
 - **右栏**：静态校验（错误 / 警告，每条带 `field`+`code`+`message`+`hint`）、它注册的钩子、文件头状态、
@@ -612,8 +616,7 @@ POST /api/playtest/start ──→ playtest.start({directToHand}) ──SP_DIREC
   与干员那条同一个坑）、覆盖官方时 `overrides` 里有 `bonds:<id>`。派生失败的保存会**还原**刚写的 spec，
   一个字节都不留。
 - **手写的记录不会被毁掉**：没有 spec 的盟约记录在保存别的盟约时原样保留（与干员/地图/装备同一条规则）。
-- 相关测试：`test/bondAuthoring.test.js`（往返与校验）、`test/bondEditor.test.js`（接口 + 加载器/引擎端到端）、
-  `test/content/workshopBond.test.js`（通用加成在真实战斗里生效）。
+- 相关判据：往返与校验在 `shared/bondAuthoring.js`，加载器与引擎端到端在 `server/workshop.js` 的 `applyWorkshop`，通用加成在战斗里生效走 `server/sim/content/bonds/dataDriven.js`（`test/match/bonds.test.js` 覆盖官方那 23 条的计数与层数）。
 
 ## 出怪设计器（时间轴）
 
@@ -739,7 +742,7 @@ node tools/workshop-validate.mjs workshop     # waves 层：重算 totalCount/sl
   $env:SP_FORGE_AUTHOR = "你的名字"; npm run editor
   ```
 - **`_meta` 只存在于 spec（源文件）里，绝不会进入游戏读的产物。** 每个 `derive*` 都是逐字段构造记录，
-  所以 `_meta` 天然不会漏进 `stages.json` / `chess.json` —— `test/forgeNotice.test.js` 把这条钉住了
+  所以 `_meta` 天然不会漏进 `stages.json` / `chess.json` —— `shared/forgeNotice.js` 的三个纯函数就是这条的判据
   （否则署名声明会顺着合并数据上到网络里）。
 - **kit（`.js`）写的是文件头注释，不是 `_meta`。** 一份 JavaScript 里没有「数据对象」可以挂 `_meta`（那会变成要执行
   的代码），所以同一份声明写成注释头。格式只有一行是机器可读的，`created` 从它里面读回来：
@@ -748,7 +751,7 @@ node tools/workshop-validate.mjs workshop     # waves 层：重算 totalCount/sl
   ```
   `author` 放在**最后**并吃掉整行剩余部分 —— 名字里可以有空格。规则同上：`created` 只写一次、之后只更新
   `modified`；只补写缺失的头，绝不写第二个，也绝不动作者自己的注释（`shared/forgeNotice.js` 的三个纯函数，
-  见 `test/kitEditor.test.js`）。
+  编辑器 kit 页 `editor/ui/kit.js` 保存时走的就是它们）。
 - **它不是对代码的附加限制。** `_meta` 描述的是 Option 这一创作内容；代码仍然是 GPL-3.0-or-later，
   这条声明不改变也不缩减任何人在 GPL 下的权利。这条边界是它能与 GPL 共存的原因。
 

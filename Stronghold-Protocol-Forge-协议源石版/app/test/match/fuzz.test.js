@@ -16,6 +16,8 @@ const CHESS_IDS = Object.keys(DATA.chess);
 const PLAYER_HEXES = Object.keys(DATA.hextech.playerHexes);
 const ENEMY_HEXES = Object.keys(DATA.hextech.enemyHexes);
 const BOSS_IDS = Object.keys(DATA.bosses);
+/** 自选槽位的 id（从数据算：规程 12 个）—— `g.diyBring` 的合法形状要用到。 */
+const DIY_SLOT_IDS = Object.keys(DATA.backups?.diy?.slots || {});
 
 function randomIntent(rng, m, ps) {
   const t = rng.pick(GAME);
@@ -32,7 +34,19 @@ function randomIntent(rng, m, ps) {
   switch (t) {
     case 'g.infoReady': return { t, setupRevision: m.setupRevision ?? 0 };
     case 'g.band': return { t, bandId: rng() < 0.8 ? rng.pick(BANDS) : rng.pick(['constructor', '__proto__', 'band_x', 'a'.repeat(64)]) };
+    // 规程 选择自编：`slots` 是本局带进来的槽位 id 列表（0–12 条，空数组 = 禁用自选）。形状合法即可 ——
+    // 引擎在非 CUSTOM_CHECK 阶段回 WRONG_PHASE，名单外的 id 回 BAD_TARGET，两条都是被封住的正常路径。
+    case 'g.diyBring': return { t, slots: Array.from({ length: rng.int(4) }, () => rng.pick(DIY_SLOT_IDS)) };
     case 'g.buy': return { t, slot: rng.int(16) };
+    // 策略指令（DESIGN §21.27）：四种目标形态各造一条合法形状，另一个字段缺失 —— 引擎按策略自己的 targetType 判，
+    // 目标形态不匹配时回 BAD_TARGET（不是 BAD_MSG），所以这里只要形状合法即可。
+    case 'g.command': {
+      const kind = rng.int(4);
+      if (kind === 0) return { t };
+      if (kind === 1) return { t, uid: uid() };
+      if (kind === 2) return { t, slot: rng.int(16) };
+      return { t, row: 9 + rng.int(4), col: 2 + rng.int(9) };
+    }
     case 'g.sell': case 'g.destroy': return { t, uid: uid() };
     // 行为开关 `unequip`（DESIGN §28.43.1）：body 是 `{ itemUid }`。没有这一行时 fuzz 会自己造一条
     // `{ t: 'g.unequip' }` 的非法消息，把「协议表里每个意图都要有合法 body」这条自检判红。

@@ -30,9 +30,9 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 test('the table: 19 levels, no axis ever steps back, total pressure strictly rises', () => {
   assert.equal(PROTOCOL_LEVEL_MAX, 19);
   assert.equal(PROTOCOL_LEVELS.length, 19);
-  // 每级的「综合压力」代理：生命倍率 × (1 + 每波额外数量 × 0.08)。数量是最强的杠杆，所以它进代理；
+  // 每级的「综合压力」代理：生命 × 攻击 × 防御 × 法抗（等级已不再加怪，见 2026-11-14「删除出怪+n的加成」）。
   // 代理逐级严格上升 = 没有「12 级比 13 级还难」那类暗坑。
-  const pressure = (row) => row.enemy.hpMul * (1 + (row.enemy.countAdd || 0) * 0.08);
+  const pressure = (row) => row.enemy.hpMul * row.enemy.atkMul * (row.enemy.defMul || 1) * (row.enemy.resMul || 1);
   for (let i = 0; i < PROTOCOL_LEVELS.length; i++) {
     const row = PROTOCOL_LEVELS[i];
     assert.equal(row.level, i + 1);
@@ -49,9 +49,9 @@ test('the table: 19 levels, no axis ever steps back, total pressure strictly ris
     assert.ok((row.enemy.defMul || 1) >= (prev.enemy.defMul || 1), `DEF never falls at L${row.level}`);
     assert.ok((row.enemy.resMul || 1) >= (prev.enemy.resMul || 1), `RES never falls at L${row.level}`);
     assert.ok(pressure(row) > pressure(prev), `total pressure rises at L${row.level}`);
-    // 深潜区（13–18）的每一轴都不回头：数量 / 漏怪 / 收入惩罚 / 首领池 / 额外敌方源石
+    // 深潜区（13–19）的每一轴都不回头：漏怪 / 收入惩罚 / 首领池 / 额外敌方源石（数量那一档已删）
     if (row.level >= 13) {
-      assert.ok((row.enemy.countAdd || 0) >= (prev.enemy.countAdd || 0), `bodies never fall at L${row.level}`);
+      assert.equal(row.enemy.countAdd, undefined, `L${row.level} carries no countAdd`);
       assert.ok((row.leakLp || 0) >= (prev.leakLp || 0), `leak LP never falls at L${row.level}`);
       assert.ok((row.incomeDelta || 0) <= (prev.incomeDelta || 0), `income penalty never eases at L${row.level}`);
       assert.ok((row.bossPoolMul || 1) >= (prev.bossPoolMul || 1), `boss pool never shrinks at L${row.level}`);
@@ -121,7 +121,7 @@ test('a level folds into enemy mods, income and the leader pool — and only on 
 // 钉住三件事：
 //   1. k 表本身（冻结、R6 恰好 = 1、随回合不减、非法回合 ⇒ 1）；
 //   2. 折入是「1 + (表值 - 1) × k」—— 按**增量**缩放，等级之间的差别在任何回合都保得住，18 行表值一个字没动；
-//   3. `countAdd` 的阶梯：R1–R5 = 0、R6–R10 = 表值、R11 起 = 表值 + 1；且实战折入点真的按 `m.round` 取值。
+//   3. 等级**不再带 `countAdd`**（2026-11-14 删除出怪 +N）：折入对象里没有这一格，实战与预览都不因等级加怪。
 // =====================================================================================================================
 
 test('回合爬升：k 表冻结、R6 满额、随回合不减', () => {
@@ -158,20 +158,20 @@ test('回合爬升：折入按增量缩放，前期削、R6 满额、后期加�
   const n18 = protocolLevelMods(18, 'ABYSS').enemy;
   assert.equal(n18.hpMul, 2.45, 'the table value is untouched');
   const at = (level, round) => protocolLevelEnemyMods(level, 'ABYSS', round).mods;
-  assert.deepEqual(at(18, 1), { hpMul: 1.6525, atkMul: 1.396, defMul: 1.099, resMul: 1.0855, countAdd: 0 },
-    'R1: the bonus is scaled by 0.45, and no extra bodies');
-  assert.deepEqual(at(18, 3), { hpMul: 1.87, atkMul: 1.528, defMul: 1.132, resMul: 1.114, countAdd: 0 });
-  assert.deepEqual(at(18, 5), { hpMul: 2.16, atkMul: 1.704, defMul: 1.176, resMul: 1.152, countAdd: 0 });
-  // R6 起逐字节等于今天（表值 + 每波 +1）
-  assert.deepEqual(at(18, 6), { hpMul: 2.45, atkMul: 1.88, defMul: 1.22, resMul: 1.19, countAdd: 1 }, 'R6 = the old curve');
+  assert.deepEqual(at(18, 1), { hpMul: 1.6525, atkMul: 1.396, defMul: 1.099, resMul: 1.0855 },
+    'R1: the bonus is scaled by 0.45');
+  assert.deepEqual(at(18, 3), { hpMul: 1.87, atkMul: 1.528, defMul: 1.132, resMul: 1.114 });
+  assert.deepEqual(at(18, 5), { hpMul: 2.16, atkMul: 1.704, defMul: 1.176, resMul: 1.152 });
+  // R6 起 = 表值（等级已不加怪，2026-11-14）
+  assert.deepEqual(at(18, 6), { hpMul: 2.45, atkMul: 1.88, defMul: 1.22, resMul: 1.19 }, 'R6 = the table value');
   assert.deepEqual(at(18, 10), at(18, 6), 'and stays there through R10');
-  // 后期加码：k > 1，数量再 +1
-  assert.deepEqual(at(18, 11), { hpMul: 2.74, atkMul: 2.056, defMul: 1.264, resMul: 1.228, countAdd: 2 });
+  // 后期加码：k > 1
+  assert.deepEqual(at(18, 11), { hpMul: 2.74, atkMul: 2.056, defMul: 1.264, resMul: 1.228 });
   assert.deepEqual(at(18, 12), at(18, 11), 'R11–R12 share the first step of the late ramp');
   // 最后三个回合各抬一档（业主 2026-10-30「增加 n1-n19，13，14，15 回合的敌人加成」）：
   // R13 = 旧 R14 的那一档（1.35），R14–15 再上一档（1.55）
-  assert.deepEqual(at(18, 13), { hpMul: 2.9575, atkMul: 2.188, defMul: 1.297, resMul: 1.2565, countAdd: 2 });
-  assert.deepEqual(at(18, 14), { hpMul: 3.2475, atkMul: 2.364, defMul: 1.341, resMul: 1.2945, countAdd: 2 });
+  assert.deepEqual(at(18, 13), { hpMul: 2.9575, atkMul: 2.188, defMul: 1.297, resMul: 1.2565 });
+  assert.deepEqual(at(18, 14), { hpMul: 3.2475, atkMul: 2.364, defMul: 1.341, resMul: 1.2945 });
   assert.deepEqual(at(18, 15), at(18, 14), 'R14 and R15 share the top step');
   assert.ok(at(18, 13).hpMul > at(18, 12).hpMul, 'R13 is above R12');
   assert.ok(at(18, 14).hpMul > at(18, 13).hpMul, 'R14 is above R13');
@@ -193,9 +193,15 @@ test('回合爬升：折入按增量缩放，前期削、R6 满额、后期加�
       assert.ok(at(lv, round).hpMul > at(lv - 1, round).hpMul, `R${round}: L${lv} still outweighs L${lv - 1}`);
     }
   }
-  // countAdd 阶梯只对有数量的等级生效
-  assert.deepEqual([1, 5, 6, 10, 11, 15].map((r) => protocolLevelCountAddAt(18, r)), [0, 0, 1, 1, 2, 2]);
-  assert.equal(protocolLevelCountAddAt(17, 11), 0, 'levels without countAdd stay at 0');
+  // 等级不再加怪：任何一级、任何回合，折入对象里都没有 countAdd（业主 2026-11-14「删除出怪+n的加成」）
+  for (const row of PROTOCOL_LEVELS) {
+    assert.equal('countAdd' in row.enemy, false, `L${row.level}: the table carries no countAdd`);
+    for (const round of [1, 5, 6, 10, 11, 13, 14, 15]) {
+      assert.equal('countAdd' in at(row.level, round), false, `L${row.level} R${round}: no countAdd`);
+    }
+  }
+  // 占位函数恒 0（旧的调用点不许再靠它加怪）
+  assert.deepEqual([1, 5, 6, 10, 11, 15].map((r) => protocolLevelCountAddAt(18, r)), [0, 0, 0, 0, 0, 0]);
   // 不传回合 ⇒ 与 2026-10-24 之前的输出一致（表值，不含爬升）
   assert.deepEqual(protocolLevelEnemyMods(18, 'ABYSS').mods, at(18, 6));
   assert.equal(protocolLevelEnemyMods(0, 'ABYSS', 6), null);
@@ -208,10 +214,10 @@ test('回合爬升：实战折入点读的是 m.round（预览与实战同一个
   m.round = 1;
   assert.equal(matchEnemyMods(m).hpMul, 1.6525, 'R1 folds the early ramp');
   m.round = 6;
-  assert.deepEqual(matchEnemyMods(m), { hpMul: 2.45, atkMul: 1.88, atkMulRanged: 1.44, defMul: 1.22, resMul: 1.19, countAdd: 1 }, 'R6 is the table again');
+  assert.deepEqual(matchEnemyMods(m), { hpMul: 2.45, atkMul: 1.88, atkMulRanged: 1.44, defMul: 1.22, resMul: 1.19 }, 'R6 is the table again');
   m.round = 12;
   assert.equal(matchEnemyMods(m).hpMul, 2.74);
-  assert.equal(matchEnemyMods(m).countAdd, 2, 'R11+ adds a second body');
+  assert.equal('countAdd' in matchEnemyMods(m), false, 'the level adds no bodies at any round');
   m.dispose();
 });
 
@@ -264,8 +270,8 @@ test('远程怪攻击力：单走一条曲线（只算 applyWay RANGED，领袖�
     assert.equal(r6[i].mods.resMul, 1.19, `spawn ${i}: RES is the same curve`);
     assert.equal(r6[i].mods.speedMul, 1.2, `spawn ${i}: the spawn's own speed is untouched`);
   }
-  assert.equal(r6[0].count, 2, '远程怪照旧吃每波的 +1 数量（R6 起）');
-  assert.equal(r6[3].count, 1, '领袖不加数量');
+  // 等级不再加怪（2026-11-14）：远程 / 近战 / ALL / 领袖的数量都保持模板原值 1
+  for (const i of [0, 1, 2, 3]) assert.equal(r6[i].count, 1, `spawn ${i}: the level adds no bodies`);
 
   // 回合爬升同样作用在远程这一格上（增量缩放：1 + (1.44 - 1) × 0.45）
   const r1 = fold(1);
@@ -526,11 +532,13 @@ test('难度介绍：每一级的逐条说明都从表里现算，18 级把「�
   // L1 只有爬升 + 生命 / 攻击三条（表里也只有这两个字段）
   assert.deepEqual(protocolLevelEffects(1).map((e) => e.id), ['ramp', 'hp', 'atk']);
 
-  // L18 必须把表里每一个非默认字段都翻出来：回合爬升、生命/攻击/防御/法抗、每波 +1（R6 起、R11 起 +2）、漏怪 +2、
-  // 收入 −3、首领池 +100%、三张敌方源石、以及 R10 的彩蛋首领。
+  // L18 必须把表里每一个非默认字段都翻出来：回合爬升、生命/攻击/防御/法抗、漏怪 +2、收入 −3、首领池 +100%、
+  // 三张敌方源石、以及 R10 的彩蛋首领。**没有**「每波敌人数量 +N」那一条（2026-11-14 删除）。
   const l18 = protocolLevelEffects(18);
   assert.deepEqual(l18.map((e) => e.id),
-    ['ramp', 'hp', 'atk', 'atkRanged', 'def', 'res', 'count', 'leakLp', 'income', 'bossPool', 'extraHex', 'extraBoss']);
+    ['ramp', 'hp', 'atk', 'atkRanged', 'def', 'res', 'leakLp', 'income', 'bossPool', 'extraHex', 'extraBoss']);
+  // 任何一级都不许再出现那一条
+  assert.equal(l18.some((e) => e.id === 'count'), false, 'the level no longer adds bodies');
   const byId = Object.fromEntries(l18.map((e) => [e.id, e]));
   assert.equal(byId.hp.params.v, '×2.45', 'the numbers come from the table, not from a literal');
   assert.equal(byId.atk.params.v, '×1.88');
@@ -540,10 +548,7 @@ test('难度介绍：每一级的逐条说明都从表里现算，18 级把「�
   assert.equal(byId.ramp.params.late, PROTOCOL_LEVEL_LATE_ROUND);
   assert.equal(byId.ramp.params.spikeFrom, PROTOCOL_LEVEL_SPIKE_ROUNDS[0], 'the line names the peak rounds');
   assert.equal(byId.ramp.params.spikeTo, PROTOCOL_LEVEL_SPIKE_ROUNDS[1]);
-  assert.equal(byId.count.params.n, 1, 'L18 adds one body per wave from R6');
-  assert.equal(byId.count.params.n2, 2, 'and a second one from R11');
-  assert.equal(byId.count.params.from, PROTOCOL_LEVEL_FULL_ROUND);
-  assert.equal(byId.count.params.late, PROTOCOL_LEVEL_LATE_ROUND);
+  assert.equal(byId.count, undefined, 'no per-wave body line at all');
   assert.equal(byId.leakLp.params.n, 2, 'and 2 extra LP per leak');
   assert.equal(byId.income.params.n, 3);
   assert.equal(byId.income.params.from, PROTOCOL_LEVEL_INCOME_FREE_ROUNDS + 1, 'the income penalty starts at round 8');

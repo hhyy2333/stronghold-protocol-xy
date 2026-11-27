@@ -1,8 +1,14 @@
-// test/content/op_oxi.test.js — the 自选 operator kit of 塔露拉 (char_4247_oxi, 6★ 近卫·本源近卫; kit
-// server/sim/content/kits/ops/op-oxi.js), fielded the production way (a DIY slot + its `diy` pick, simdata getDiy) in
-// every form: tiers 5 / 6, normal (E2 Lv1, skill rank 4) and elite (E2 Lv60, rank 7) — she has no module, so every form
-// fights 不装备模组 — × all three skills. Every number is read back from data/backups.json (the form of that slot
-// status); the fidelity checklist of kits/README.md item by item.
+// test/content/op_oxi.test.js — the operator kit of 塔露拉 (char_4247_oxi, 6★ 近卫·本源近卫; kit
+// server/sim/content/kits/ops/op-oxi.js), fielded the production way through her own shop chess rows (data/chess.json
+// through simdata getChess, the way test/content/chess_char_6_70-oxi.test.js does it): chess_char_6_70_a (E2 Lv1, skill
+// rank 4) and chess_char_6_70_b (E2 Lv60, rank 7) — she has no module, so every form fights 不装备模组 — × all three skills.
+//
+// Route note (the 盟约 content): 塔露拉 is a SHOP chess now — build-data's legal6 (tools/build-data.mjs 1418–1438) keeps
+// every 6★ that has a charShopChessDatas row out of `diy.ownedPool`, so data/backups.json carries no `units[OXI]` and the
+// 自选 route of this file (a DIY slot + its `diy` pick, simdata getDiy) can no longer field her. The floor that follows:
+// the 自选 slot's status picked the form (tier 5 / 6 were the same statuses for an operator without modules: E2 Lv1 rank 4
+// and E2 Lv60 rank 7) and gave the slot's 特质-free bonds; the shop row carries the same two statuses plus the row's own
+// bonds / 特质. Every number below is read back from the row; the fidelity checklist of kits/README.md item by item.
 // Run: node --test test/content/op_oxi.test.js
 
 import { test } from 'node:test';
@@ -10,18 +16,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { diyPool } from '../../shared/diy.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
 const OXI = 'char_4247_oxi';
-const FORMS = BACKUPS.units[OXI].forms;
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
+const A = 'chess_char_6_70_a', B = 'chess_char_6_70_b';   // the shop rows: normal / elite
 const S1 = 'skchr_oxi_1', S2 = 'skchr_oxi_2', S3 = 'skchr_oxi_3';
-/** The unit form of a slot (tier, normal / elite). */
-const formOf = (tier, elite) => FORMS[elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0'];
-const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
+const rec = (id) => CHESS[id];
+/** The shop row of a form: `_a` normal (E2 Lv1 rank 4) / `_b` elite (E2 Lv60 rank 7). */
+const rowOf = (elite) => rec(elite ? B : A);
+const skillOf = (elite, id) => rowOf(elite).skills.find((s) => s.skillId === id);
 const approx = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${msg}: ${a} vs ${b}`);
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, ...o });
 const ENEMIES = {
@@ -33,19 +39,27 @@ const ENEMIES = {
   // (a blocked enemy is not 隐匿, targeting.js enemyStealthed), which is exactly the case of the owner's report
   enemy_sniper: dummy('enemy_sniper', { atk: 200, range: 3 }),
 };
-/** Every 自选 form she can be fielded in: no module exists, so [tier, elite] only. */
-const FORMS_ALL = [[5, false], [6, false], [5, true], [6, true]];
+/** Every form she can be fielded in: no module exists, so [elite] only. */
+const FORMS_ALL = [{ elite: false }, { elite: true }];
 /** The four tiles a walker crosses to reach her from the flat stage's east lane. */
 const lane = { motion: 'WALK', start: [10, 9], end: [10, 2], checkpoints: [] };
 
-/** A battle with 塔露拉 as uid 1 at (row, col) facing RIGHT, plus the given spawns; returns her unit. */
-function field({ tier = 5, elite = false, skill = 2, row = 10, col = 5, enemies = [], seed = 5 } = {}) {
+/**
+ * A battle with 塔露拉 as uid 1 at (row, col) facing RIGHT, plus the given spawns; returns her unit.
+ *
+ * S2's trigger: the operator's own rule is 「受到攻击后触发，可充能5次」 (TAKE_DAMAGE). build-data's
+ * UNIT_TRIGGER_CORRECTIONS (tools/build-data.mjs 555–564) originally reached the 自选 forms only, so the SHOP chess row
+ * kept the activity_table fallback DEFAULT (「SP 满即开」); 0.19.x 起 chess 行也吃这份修正, so the row itself now carries
+ * TAKE_DAMAGE and the S2 test below pins that (field() 里那句 setTrigger 只是幂等的保险).
+ */
+function field({ elite = false, skill = 2, row = 10, col = 5, enemies = [], seed = 5 } = {}) {
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed,
     flags: { dpPerSec: 0, dpMax: 999 }, captureNoisy: true,
     hooks: ['damaged', 'skillStart', 'skillEnd', 'statusApplied', 'elementBurst', 'attack', 'heal', 'death'],
-    units: [{ uid: 1, diy: { slot: SLOT[tier], charId: OXI, skillIndex: skill, uniEquipId: null }, elite, row, col }],
+    units: [{ uid: 1, chessId: elite ? B : A, skillIndex: skill, row, col, ...(elite ? { moduleId: 'none' } : null) }],
     enemies,
+    setup: skill === 1 ? (b) => { const u = b.allyUnits.find((x) => x.uid === 1); u?.skill?.setTrigger('TAKE_DAMAGE'); } : null,
   });
   h.step();
   return { h, u: h.unit(1) };
@@ -58,28 +72,28 @@ function done(h) {
   checkInvariants(h.b);
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 }
-const label = ([tier, elite]) => `T${tier} ${elite ? 'elite' : 'normal'}`;
+const label = ({ elite }) => `${elite ? 'elite' : 'normal'}`;
 
-test('塔露拉 in every 自选 form: her kit (all three skills authored), the form\'s stats, 1-1, block 2, arts attacks, 潜能-4 talent blackboards', () => {
+test('塔露拉 in every form of her shop row: her kit (all three skills authored), the stats of the row, 1-1, block 2, arts attacks, 潜能-4 talent blackboards', () => {
   assert.equal(OPERATOR_KITS[OXI], KITS[OXI]);
   for (const f of FORMS_ALL) {
-    const [tier, elite] = f;
+    const { elite } = f;
     for (const skill of [0, 1, 2]) {
-      const { h, u } = field({ tier, elite, skill });
-      const form = formOf(tier, elite);
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource],
-        [OXI, SLOT[tier], form.skills[skill].skillId, false, 'skills'], `${label(f)} skill ${skill}`);
+      const { h, u } = field({ elite, skill });
+      const row = rowOf(elite);
+      assert.deepEqual([u.def.charId, u.def.id, u.skill.id, !!u.kit.generic, u.kit.skillSource],
+        [OXI, elite ? B : A, row.skills[skill].skillId, false, 'skills'], `${label(f)} skill ${skill}`);
       assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res],
-        [form.stats.maxHp, form.stats.atk, form.stats.def, form.stats.res], `${label(f)}: stats`);
+        [row.stats.maxHp, row.stats.atk, row.stats.def, row.stats.res], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.canHitFly, u.base.bat, u.base.aspd, u.base.cost],
         [2, 'melee', false, 1.2, 100, 21], `${label(f)}: 本源近卫 / 近战 / 1.2 s`);
-      assert.deepEqual(u.liveRangeGrid, form.rangeGrid, `${label(f)}: 1-1`);
-      assert.deepEqual(form.rangeGrid, [[0, 0], [0, 1]], 'the record is 1-1');
+      assert.deepEqual(u.liveRangeGrid, row.rangeGrid, `${label(f)}: 1-1`);
+      assert.deepEqual(row.rangeGrid, [[0, 0], [0, 1]], 'the record is 1-1');
       assert.equal(u.def.dmgType, 'phys', `${label(f)}: the record's own damage type`);
       assert.equal(u.profile.dmgType, 'arts', `${label(f)}: T1 绝不妥协 "攻击造成法术伤害"`);
-      assert.deepEqual(u.def.bonds, ['emptyShip'], `${label(f)}: bonds`);
+      assert.deepEqual(u.def.bonds, ['ursusShip', 'arcaneShip', 'emptyShip'], `${label(f)}: bonds`);
       assert.equal(u.def.immune.size, 0, `${label(f)}: no immunity flag (the dossier's 「免疫：眩晕」 is wrong)`);
-      assert.ok(Object.values(form.immunities).every((v) => !v), `${label(f)}: no immunity flag in backups.json`);
+      assert.ok(Object.values(row.immunities ?? {}).every((v) => !v), `${label(f)}: no immunity flag in the row`);
       // full potential (default 潜能 6): the talent blackboards are the potential-4+ ones
       const talents = u.def.raw.talents.filter((t) => t.index >= 0);
       assert.deepEqual(talents.map((t) => t.name), ['绝不妥协', '我即火焰'], `${label(f)}: talents`);
@@ -93,23 +107,24 @@ test('塔露拉 in every 自选 form: her kit (all three skills authored), the f
       done(h);
     }
   }
-  // the numbers of the forms (zh_CN, full potential, ATK +35 from 潜能 3): E2 Lv1 2415 / 778 / 361 (the 精英1 Lv80 table),
-  // E2 Lv60 2743 / 866 / 403 — no module exists, so the two elite forms are the same record
-  assert.deepEqual([FORMS['2/1/4/0'].stats.maxHp, FORMS['2/1/4/0'].stats.atk, FORMS['2/1/4/0'].stats.def,
-    FORMS['2/60/7/3'].stats.maxHp, FORMS['2/60/7/3'].stats.atk, FORMS['2/60/7/3'].stats.def], [2415, 778, 361, 2743, 866, 403]);
-  assert.deepEqual([FORMS['2/60/7/1'].modules, FORMS['2/60/7/3'].modules, BACKUPS.units[OXI].moduleNames], [[], [], {}]);
+  // the numbers of the rows (zh_CN, full potential, ATK +35 from 潜能 3): E2 Lv1 2415 / 778 / 361 (the 精英1 Lv80 table),
+  // E2 Lv60 2743 / 866 / 403 — no module exists, so both elite rows are the same record
+  assert.deepEqual([rec(A).stats.maxHp, rec(A).stats.atk, rec(A).stats.def, rec(B).stats.maxHp, rec(B).stats.atk, rec(B).stats.def],
+    [2415, 778, 361, 2743, 866, 403]);
+  assert.deepEqual([rec(A).modules ?? [], rec(B).modules ?? []], [[], []], 'no module exists');
+  assert.deepEqual([rec(A).module?.id ?? null, rec(B).module?.id ?? null, rec(B).module?.active], [null, null, false], 'the row carries no module either');
 });
 
-test('a 自选 pick: 塔露拉 is offered at tiers 5 and 6 (she has a kit) and a roster with her passes validateDiyPicks', () => {
+test('a shop chess: 塔露拉 has no 自选 pick any more (her charShopChessDatas row keeps her out of diy.ownedPool), and the kit she fields with is still registered', () => {
   const data = { chess: CHESS, backups: BACKUPS };
   assert.ok(KITTED_CHARS.includes(OXI));
-  for (const t of [5, 6]) assert.ok(diyPool(t, { data, kitted: KITTED_CHARS }).includes(OXI), `tier ${t}`);
-  assert.deepEqual(validateDiyPicks({ [SLOT[6]]: { charId: OXI, skillIndex: 2, uniEquipId: null } }, { data, kitted: KITTED_CHARS }),
-    { ok: true, picks: { [SLOT[6]]: { charId: OXI, skillIndex: 2, uniEquipId: null } } });
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(OXI), `tier ${t}`);
+  assert.equal(BACKUPS.units[OXI], undefined, 'build-data legal6: a shop chess carries no 自选 form');
+  assert.deepEqual([rec(A).charId, rec(B).charId, rec(B).baseId], [OXI, OXI, A]);
 });
 
 test('T1 绝不妥协 (a): every arts hit attaches 13 % ATK 灼燃损伤, S1\'s 490 % burst included; no other damage type does', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 0, enemies: [{ key: 'enemy_dummy', pos: [10, 6] }] });
+  const { h, u } = field({ elite: true, skill: 0, enemies: [{ key: 'enemy_dummy', pos: [10, 6] }] });
   const t1 = u.def.raw.talents[0].bb;
   assert.ok(h.runUntil(() => ofType(h, u, 'arts').length && ofType(h, u, 'element').length, 3), 'her first attack');
   const arts = ofType(h, u, 'arts')[0], fill = ofType(h, u, 'element')[0];
@@ -130,7 +145,7 @@ test('T1 绝不妥协 (a): every arts hit attaches 13 % ATK 灼燃损伤, S1\'s 
 
 test('T1 绝不妥协 (b): 3 s without attacking, then 法术和元素伤害 +3 % every 0.5 s up to +18 %, one step off per attack', () => {
   // the enemy stands far outside her 1-1, so she never attacks and the idle ramp runs
-  const { h, u } = field({ tier: 5, elite: false, skill: 0, enemies: [{ key: 'enemy_dummy', pos: [10, 9] }] });
+  const { h, u } = field({ skill: 0, enemies: [{ key: 'enemy_dummy', pos: [10, 9] }] });
   h.run(2.9);
   assert.equal(u.findBuff('oxi:arcane'), null, 'nothing before arcane_idle_delay (3 s)');
   h.run(0.8);
@@ -150,7 +165,7 @@ test('T1 绝不妥协 (b): 3 s without attacking, then 法术和元素伤害 +3 
 });
 
 test('T2 我即火焰: a 灼燃 burst lays a 「足迹」 on the ground under its victim — 15 % ATK arts every 0.3 s for 4 s, ground enemies only', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 0, enemies: [
+  const { h, u } = field({ elite: true, skill: 0, enemies: [
     { key: 'enemy_dummy', pos: [10, 6] }, { key: 'enemy_fly', pos: [10, 6] },
   ] });
   const t2 = u.def.raw.talents[1].bb;
@@ -178,7 +193,7 @@ test('T2 我即火焰: a 灼燃 burst lays a 「足迹」 on the ground under it
 
 test('T2 我即火焰: at most 25 footprints — the oldest makes way for the newest', () => {
   const enemies = [], cells = [];
-  const probe = field({ tier: 6, elite: true, skill: 2 });
+  const probe = field({ elite: true, skill: 2 });
   for (let r = 9; r <= 12 && enemies.length < 30; r++) {
     for (let c = 3; c <= 10 && enemies.length < 30; c++) {
       if (r === 10 && c === 5) continue;                          // her own tile
@@ -187,7 +202,7 @@ test('T2 我即火焰: at most 25 footprints — the oldest makes way for the ne
       cells.push([r, c]);
     }
   }
-  const { h, u } = field({ tier: 6, elite: true, skill: 2, enemies });
+  const { h, u } = field({ elite: true, skill: 2, enemies });
   for (const e of h.b.units) if (e.side === 'enemy') h.b.dealDamage(u, e, { amount: 1000, type: 'element', element: 'burn' });
   h.step();
   const tiles = u.mem.oxiSteps.tiles;
@@ -199,10 +214,10 @@ test('T2 我即火焰: at most 25 footprints — the oldest makes way for the ne
 });
 
 test('S1 照霎白夜 (AUTO, 8 SP, 0 initial): 490 % ATK arts + 2.5 s 恐惧 to every GROUND enemy on the target\'s tile — a flyer there is spared', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 0, enemies: [
+  const { h, u } = field({ elite: true, skill: 0, enemies: [
     { key: 'enemy_dummy', pos: [10, 6] }, { key: 'enemy_dummy', pos: [10, 6] }, { key: 'enemy_fly', pos: [10, 6] },
   ] });
-  const sk = skillOf(6, true, S1);
+  const sk = skillOf(true, S1);
   assert.deepEqual([u.skill.rule, u.skill.kind, u.skill.spCost, u.skill.initSp, sk.bb.atk_scale, sk.bb.fear],
     ['DEFAULT', 'instant', 8, 0, 4.9, 2.5]);
   assert.equal(u.skill.activations, 0, 'not yet');
@@ -219,18 +234,21 @@ test('S1 照霎白夜 (AUTO, 8 SP, 0 initial): 490 % ATK arts + 2.5 s 恐惧 to 
   assert.equal(enemyOf(h, 'enemy_fly').hp, 1e9, 'the flyer on that tile is untouched');
   done(h);
   // the data's AUTO rule: no enemy, no cast
-  const idle = field({ tier: 6, elite: true, skill: 0 });
+  const idle = field({ elite: true, skill: 0 });
   idle.h.run(12);
   assert.equal(idle.u.skill.activations, 0, 'DEFAULT needs an enemy in her range');
   done(idle.h);
 });
 
 test('S2 阂断骤雪 (AUTO TAKE_DAMAGE, 5 charges): 90 % 庇护 decaying over 1.3 s, 230 % ATK arts back on the attacker and its tile, a heal of 5 % of it', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 1, enemies: [
+  const { h, u } = field({ elite: true, skill: 1, enemies: [
     { key: 'enemy_hitter', pos: [10, 6] }, { key: 'enemy_dummy', pos: [10, 6] },
   ] });
-  const sk = skillOf(6, true, S2);
-  assert.equal(sk.trigger.rule, 'TAKE_DAMAGE', 'the record carries the trigger (UNIT_TRIGGER_CORRECTIONS)');
+  const sk = skillOf(true, S2);
+  // the row itself now carries the operator's own rule (build-data writes UNIT_TRIGGER_CORRECTIONS into chess rows too),
+  // so a plain shop-chess 塔露拉 casts S2 on being hit, not on full SP
+  assert.equal(sk.trigger.rule, 'TAKE_DAMAGE', 'the shop chess row record carries the operator\'s own trigger');
+  assert.equal(u.skill.rule, 'TAKE_DAMAGE', 'the operator\'s own trigger 「受到攻击后触发」');
   assert.deepEqual([u.skill.rule, u.skill.kind, u.skill.maxCharges, u.skill.spCost, u.skill.initSp],
     ['TAKE_DAMAGE', 'charges', 5, 8, 18]);
   assert.deepEqual([u.skill.charges], [2], 'initSp 18 = two of the 8-SP charges');
@@ -266,7 +284,7 @@ test('S2 阂断骤雪 反伤与溅射都打到隐匿敌人（业主 2026-11-04 �
   // hidden neighbour was spared. The attacker half is a direct pick (PRTS 异常效果 「'直接选中'的能力…不受这些仅在选择时
   // 生效的异常效果制约」, as nian.js / hsgma2.js / op-judge.js already do); the splash half includes 隐匿 by the owner's
   // decision (a deliberate departure from PRTS §AOE伤害判定 — see the kit header).
-  const { h, u } = field({ tier: 6, elite: true, skill: 1, enemies: [{ key: 'enemy_sniper', pos: [10, 7] }] });
+  const { h, u } = field({ elite: true, skill: 1, enemies: [{ key: 'enemy_sniper', pos: [10, 7] }] });
   const src = enemyOf(h, 'enemy_sniper');
   const hide = (e) => h.b.addBuff(e, { key: 'test:stealth', flags: { stealth: true }, persist: true });
   hide(src);
@@ -279,13 +297,13 @@ test('S2 阂断骤雪 反伤与溅射都打到隐匿敌人（业主 2026-11-04 �
   assert.ok(h.runUntil(() => u.skill.activations > 0, 5), 'its attack still sets the counter off');
   const hits = tagged(h, u, 'oxi:ashSnow').filter((c) => c.target === src);
   assert.ok(hits.length > 0, `the 隐匿 attacker took the retaliation (${hits.length} instance(s))`);
-  approx(hits[0].amount, u.base.atk * skillOf(6, true, S2).bb.retaliate_atk_scale, 'the same retaliate_atk_scale × ATK');
+  approx(hits[0].amount, u.base.atk * skillOf(true, S2).bb.retaliate_atk_scale, 'the same retaliate_atk_scale × ATK');
   assert.equal(hits[0].dmg.ignoreSelect, true, 'a direct pick, not a selection');
   assert.deepEqual([hits[0].type, hits[0].dmg.tags.includes('counter'), hits[0].dmg.canDodge], ['arts', true, false]);
   done(h);
 
   // the splash counts 隐匿 neighbours too: a hidden enemy inside ability_range_radius of the attacker takes it as well
-  const s = field({ tier: 6, elite: true, skill: 1, enemies: [
+  const s = field({ elite: true, skill: 1, enemies: [
     { key: 'enemy_sniper', pos: [10, 7] }, { key: 'enemy_dummy', pos: [10, 7] },
   ] });
   const [atk, beside] = s.h.b.units.filter((x) => x.side === 'enemy');
@@ -302,7 +320,7 @@ test('S2 阂断骤雪 反伤与溅射都打到隐匿敌人（业主 2026-11-04 �
   done(s.h);
 
   // 隐匿 is the ONLY thing this circle lifts: 不可选中 (untargetable) and the DISAPPEAR 「不可见」 (hidden) still stay out
-  const t = field({ tier: 6, elite: true, skill: 1, enemies: [
+  const t = field({ elite: true, skill: 1, enemies: [
     { key: 'enemy_sniper', pos: [10, 7] }, { key: 'enemy_dummy', pos: [10, 7] }, { key: 'enemy_dummy', pos: [10, 7] },
   ] });
   const [tAtk, tUnt, tHid] = t.h.b.units.filter((x) => x.side === 'enemy');
@@ -319,11 +337,11 @@ test('S2 阂断骤雪 反伤与溅射都打到隐匿敌人（业主 2026-11-04 �
 });
 
 test('S2 阂断骤雪: one +47 % ATK / DEF stack per cast (max 5, 5 s) and every attack takes in all the enemies she blocks', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 1, enemies: [
+  const { h, u } = field({ elite: true, skill: 1, enemies: [
     { key: 'enemy_walk', pos: [10, 9], route: lane },
     { key: 'enemy_walk', pos: [10, 9], route: lane },
   ] });
-  const sk = skillOf(6, true, S2);
+  const sk = skillOf(true, S2);
   assert.ok(h.runUntil(() => u.blocking.length === 2 && !!u.findBuff('oxi:snowStack'), 20), 'both walkers blocked, a cast behind her');
   const buff = u.findBuff('oxi:snowStack');
   assert.deepEqual(buff.mods, { atkPct: sk.bb.atk, defPct: sk.bb.def }, '+47 % ATK / DEF per stack');
@@ -342,13 +360,13 @@ test('S2 阂断骤雪: one +47 % ATK / DEF stack per cast (max 5, 5 s) and every
 });
 
 test('S3 日冕重烈 (MANUAL, 36 s): ATK +120 %, no normal attack, a 簇火 wave every 2.67 s — 175 % ATK arts, 15 % for the wave\'s repeat hits', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2 });
+  const { h, u } = field({ elite: true, skill: 2 });
   h.run(7);                                                       // no enemy: the T1 idle ramp reaches its cap
   approx(u.findBuff('oxi:arcane').mods.dmgDealtMul, 1.18, 'the ramp (T1 (b)) is at its cap');
   h.spawn('enemy_dummy', { pos: [10, 6] });
   h.spawn('enemy_dummy', { pos: [9, 6] });
   assert.ok(h.runUntil(() => u.skill.active, 2), 'MANUAL DEFAULT casts with an enemy in her 1-1');
-  const sk = skillOf(6, true, S3);
+  const sk = skillOf(true, S3);
   assert.deepEqual([u.skill.duration, u.skill.spCost, u.skill.initSp, sk.bb.atk, sk.bb.heatwave_atk_scale, sk.bb.normal_interval,
     sk.bb.wave_speed, sk.bb.range_radius, sk.bb.same_wave_repeat_damage_scale], [36, 45, 38, 1.2, 1.75, 2.67, 2.3, 1.5, 0.15]);
   approx(u.s.atk, u.base.atk * (1 + sk.bb.atk), 'ATK +120 %');
@@ -400,7 +418,7 @@ test('S3 日冕重烈 (MANUAL, 36 s): ATK +120 %, no normal attack, a 簇火 wav
 });
 
 test('S3 簇火 that hits: its fire ends there — an `oxiTrailStop` naming that 簇火 trailKey at the detonation, and only its own fire', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2 });
+  const { h, u } = field({ elite: true, skill: 2 });
   const e = h.spawn('enemy_dummy', { pos: [10, 6] });
   assert.ok(h.runUntil(() => u.skill.active, 10), 'cast');
   assert.ok(h.runUntil(() => h.eventsOf('fx').some((x) => x[1] === 'oxiTrailStop'), 20), 'a 簇火 detonates');
@@ -421,7 +439,7 @@ test('S3 簇火 that hits: its fire ends there — an `oxiTrailStop` naming that
 });
 
 test('S3 日冕重烈 的释放策略: 地图上有敌人就自动开启（哪怕不在攻击范围），场上没有敌人就不空放', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2 });
+  const { h, u } = field({ elite: true, skill: 2 });
   assert.ok(h.runUntil(() => u.skill.ready, 30), 'SP 攒满（技能一直没被放出去）');
   h.run(3);
   assert.equal(u.skill.active, false, '场上没有敌人：不空放');
@@ -435,7 +453,7 @@ test('S3 日冕重烈 的释放策略: 地图上有敌人就自动开启（哪�
 });
 
 test('S3 日冕重烈: a target inside its 灼燃 burst takes 元素伤害 instead of 法术伤害', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2 });
+  const { h, u } = field({ elite: true, skill: 2 });
   h.run(7);
   const e = h.spawn('enemy_dummy', { pos: [10, 6] });
   assert.ok(h.runUntil(() => u.skill.active, 2));
@@ -445,16 +463,16 @@ test('S3 日冕重烈: a target inside its 灼燃 burst takes 元素伤害 inste
   const hit = tagged(h, u, 'oxi:heatwave')[0];
   assert.deepEqual([hit.type, hit.dmg.element], ['elemental', 'burn'], '元素伤害, not 法术伤害');
   const mul = u.findBuff('oxi:arcane').mods.dmgDealtMul;
-  approx(hit.amount, u.s.atk * skillOf(6, true, S3).bb.heatwave_atk_scale * mul, 'the same 175 % ATK, no DEF / RES instead');
+  approx(hit.amount, u.s.atk * skillOf(true, S3).bb.heatwave_atk_scale * mul, 'the same 175 % ATK, no DEF / RES instead');
   done(h);
 });
 
 test('S3 日冕重烈 过载: from the second half of the duration (18 s) a wave comes every 2 s instead of every 2.67 s', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2 });
+  const { h, u } = field({ elite: true, skill: 2 });
   h.spawn('enemy_dummy', { pos: [10, 6] });
   assert.ok(h.runUntil(() => u.skill.active, 10), 'cast');
   const rows = [];
-  for (let off = -skillOf(6, true, S3).bb.normal_half_width; off <= skillOf(6, true, S3).bb.normal_half_width; off++) {
+  for (let off = -skillOf(true, S3).bb.normal_half_width; off <= skillOf(true, S3).bb.normal_half_width; off++) {
     const r = 10 + off;
     if (r >= h.b.rect.r0 && r <= h.b.rect.r1) rows.push(r);
   }
@@ -479,7 +497,7 @@ test('S3 日冕重烈 过载: from the second half of the duration (18 s) a wave
 });
 
 test('S3 日冕重烈 「该技能可随时主动关闭」是玩家的操作: 场上没有敌人也不自动关闭，跑满 36 秒（过载照常）', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2 });
+  const { h, u } = field({ elite: true, skill: 2 });
   h.run(7);
   const e = h.spawn('enemy_dummy', { pos: [10, 6] });
   assert.ok(h.runUntil(() => u.skill.active, 2), 'cast');
@@ -487,7 +505,7 @@ test('S3 日冕重烈 「该技能可随时主动关闭」是玩家的操作: �
   h.run(2);
   assert.equal(u.skill.active, true, 'an empty field does not stop the channel');
   assert.equal(u.mem.oxiWave.over, false, 'not 过载 yet');
-  const dur = skillOf(6, true, S3).duration;
+  const dur = skillOf(true, S3).duration;
   assert.ok(h.runUntil(() => !u.skill.active, dur + 3), 'runs the full duration');
   assert.equal(h.hooksOf('skillEnd').at(-1).reason !== 'stopped', true, 'it ended on its own duration, never by a kit stop');
   assert.equal(u.mem.oxiWave, null, 'the wave state is gone');
@@ -496,7 +514,7 @@ test('S3 日冕重烈 「该技能可随时主动关闭」是玩家的操作: �
 });
 
 test('no immunity: the official record has every immunity flag false, so the dossier 免疫：眩晕 line is wrong and a stun lands on her', () => {
-  const { h, u } = field({ tier: 6, elite: true, skill: 2, enemies: [{ key: 'enemy_hitter', pos: [10, 6] }] });
+  const { h, u } = field({ elite: true, skill: 2, enemies: [{ key: 'enemy_hitter', pos: [10, 6] }] });
   const e = enemyOf(h, 'enemy_hitter');
   assert.equal(u.def.immune.size, 0, 'the def carries no immunity Set');
   assert.equal(h.b.applyStatus(u, 'stun', { duration: 3, source: e }), true, 'stun applies');

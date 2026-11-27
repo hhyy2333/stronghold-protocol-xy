@@ -3,6 +3,7 @@
 // the 维多利亚 hammer milestone in a real match.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { makeBattle, chessRec, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { bondBb, deps, prdConstant, reached, yanyouShare, registerMeta as coreRegisterMeta } from '../../server/sim/content/bonds/core.js';
 import * as items from '../../server/sim/content/items.js';
@@ -22,6 +23,11 @@ const bondOn = (count, layers = 0, tier = null, thresholds = [3, 6, 9]) => ({
 const dummy = enemyRec({ key: 'e_dummy', hp: 1e8, speed: 0, def: 0, res: 0 });
 const buffOf = (u, key) => u.buffs.find((b) => b.key === key) ?? null;
 const tagged = (h, tag) => h.hooksOf('damaged').filter((c) => c.dmg && c.dmg.tags && c.dmg.tags.includes(tag));
+/**
+ * 场上所有「雪山巨人」（谢拉格 act3 的盟约召唤物）。
+ * ⚠ spawnToken 造出来的 def 用的是 **defId**（normalizeToken 的命名），没有 def.key —— 拿 key 过滤永远为空。
+ */
+const giantsOf = (h) => h.b.allyUnits.filter((u) => u.alive && u.defId === 'enemy_9024_acsgnt');
 
 /** Row-major units on board rows 9–12, cols 3.. (board coords). */
 function lineup(ids, { row = 10, col = 3, items: it = {} } = {}) {
@@ -208,12 +214,17 @@ test('维多利亚 hammers: every 25 layers → 1 item of pool_equip_vict, once 
   ps.recompute();
   const pool = new Set(DATA.choices.pools.pool_equip_vict.items.map((id) => id.replace(/_a$/, '')));
   // two identical normal hammers merge into the golden one (= 2 hammers)
-  const hammers = () => [...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item' && pool.has(p.id.replace(/_[ab]$/, '')))
+  // act3（业主 2026-11-11）：装备落【装备专用整备区】itemBench / itemTemp，不再进 hand / temp
+  // （官方教程 key_auto_chess_hand_equip_tile：「这里是装备专用的整备区…」）。
+  const hammers = () => [...ps.itemBench, ...ps.itemTemp, ...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item' && pool.has(p.id.replace(/_[ab]$/, '')))
     .reduce((n, p) => n + (/_b$/.test(p.id) ? 2 : 1), 0);
   assert.equal(ps.bonds.victoriaShip?.active ?? false, false);
   ps.addLayers('victoriaShip', 51);           // "无需激活" gains while inactive: milestones 25 and 50 are owed
   assert.equal(hammers(), 0, 'inactive: no hammer');
-  for (const id of ['chess_char_1_06_a', 'chess_char_2_05_a', 'chess_char_3_08_a']) give(h.m, ps, id, 'board', legalTileFor(h.m, ps, id));
+  // ⚠ 业主 2026-11-16「删除号角，薄绿，风笛」：薄绿（chess_char_3_08_a）已整卡下线（hidden + bonds 清空），
+  //   不能再用来凑维多利亚的 3 人档。换成维多利亚现在仍然在册的三人：
+  //   刺玫 1_06 / 哈洛德 2_05 / Miss.Christine 2_86（本句只验「盟约点亮后补发锤子」，与具体是谁无关）。
+  for (const id of ['chess_char_1_06_a', 'chess_char_2_05_a', 'chess_char_2_86_a']) give(h.m, ps, id, 'board', legalTileFor(h.m, ps, id));
   assert.equal(ps.bonds.victoriaShip.active, true);
   h.m.dispatch(ps, 'onPrepStart', { round: h.m.round });
   assert.equal(hammers(), 2, 'caught up once active');
@@ -230,42 +241,275 @@ test('维多利亚 hammers: every 25 layers → 1 item of pool_equip_vict, once 
 // ---------------------------------------------------------------------------------------------------------------------
 // 谢拉格
 
-test('谢拉格: ×1.25, vs cold / frozen ×(1.35+0.01L); 6: a cold wind every 25 s for 20+0.1L s', () => {
+test('谢拉格(act3): ×1.25, vs cold / frozen ×(1.35+0.01L); 6: 雪山巨人 at battle start; every 100 layers → 不融冰（旧版 25 s 寒风已废）', () => {
   const list = [];
   for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
   const L = 40;
+  // 雪山巨人的敌人记录（键名与官方一致；数值取 data/enemies.json 里那条的原值）
+  const giant = enemyRec({ key: 'enemy_9024_acsgnt', name: '“不眠雪山”', hp: 21000, atk: 920, def: 600, res: 30, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
   for (const n of [3, 6]) {
     const h = makeBattle({
-      defs: defsOf(list), units: lineup(list.slice(0, n).map((x) => x[0])),
+      // act3 的 6 名档要在开战时召唤「雪山巨人」（enemy_9024_acsgnt），所以 harness 的敌人表里必须有这条，
+      // 否则 installKjerag2 的 enemyRaw() 取不到 raw、静默不召唤（那是**正确降级**，不是本测试要验的东西）。
+      defs: { ...defsOf(list), enemies: { e_dummy: dummy, enemy_9024_acsgnt: giant } },
+      units: lineup(list.slice(0, n).map((x) => x[0])),
       enemies: [{ key: 'e_dummy', pos: [9, 8] }, { key: 'e_dummy', pos: [12, 8] }],
       bonds: { kjeragShip: bondOn(n, L, null, [3, 6]) }, autoFinish: false, timeLimit: 200,
     });
     h.step(1);
     const k = h.unit('k0_a');
     const [e1, e2] = h.enemies();
+    // 3 名档的伤害加成两版相同，先锁住它（改 act3 不该动这一段）
+    const d1 = h.b.dealDamage(k, e1, { amount: 1000, type: 'true' });
+    close(d1, 1250);
+    h.b.applyStatus(e2, 'cold', { duration: 5 });
+    close(h.b.dealDamage(k, e2, { amount: 1000, type: 'true' }), 1000 * (1.35 + 0.01 * L));
+    h.b.applyStatus(e2, 'cold', { duration: 5 });          // second cold ⇒ frozen
+    assert.ok(e2.s.flags.freeze);
+    close(h.b.dealDamage(k, e2, { amount: 1000, type: 'true' }), 1000 * (1.35 + 0.01 * L), 1e-6, 'frozen');
+
     if (n === 3) {
-      const d1 = h.b.dealDamage(k, e1, { amount: 1000, type: 'true' });
-      close(d1, 1250);
-      h.b.applyStatus(e2, 'cold', { duration: 5 });
-      const d2 = h.b.dealDamage(k, e2, { amount: 1000, type: 'true' });
-      close(d2, 1000 * (1.35 + 0.01 * L));
-      h.b.applyStatus(e2, 'cold', { duration: 5 });          // second cold ⇒ frozen
-      assert.ok(e2.s.flags.freeze);
-      close(h.b.dealDamage(k, e2, { amount: 1000, type: 'true' }), 1000 * (1.35 + 0.01 * L), 1e-6, 'frozen');
+      // 3 名档：不召唤雪山巨人、也不刮风
       h.run(30);
-      assert.ok(!e1.s.flags.cold, 'no wind below 6');
+      assert.ok(!e1.s.flags.cold, 'act3: no cold wind at all');
+      const giants = giantsOf(h);
+      assert.equal(giants.length, 0, 'act3: no snow giant below 6');
     } else {
-      h.run(24.8 - h.b.time);
-      assert.ok(!e1.s.flags.cold);
-      h.run(0.4);
-      assert.ok(e1.s.flags.cold && e2.s.flags.cold, 'first gust at 25 s');
-      h.run(20 + 0.1 * L - 0.6);
-      assert.ok(e1.s.flags.cold, `cold lasts ${20 + 0.1 * L} s`);
-      h.run(0.6);
-      assert.ok(!e1.s.flags.cold && !e1.s.flags.freeze, 'cold over');
+      // 6 名档：战斗开始时**召唤雪山巨人**（act3 替换掉了旧的 25 s 寒风）
+      h.run(30);
+      assert.ok(!e1.s.flags.cold, 'act3: the 25 s cold wind is gone');
+      const giants = giantsOf(h);
+      assert.equal(giants.length, 1, 'act3: exactly one snow giant at battle start');
+      assert.ok(giants[0].s.maxHp > 0 && giants[0].s.atk > 0, 'giant has scaled ATK / HP');
     }
     checkInvariants(h.b);
   }
+});
+
+test('谢拉格(act3): 雪山巨人在【覆雪苏醒】/【覆雪坐定】间切换，坐定阻挡 3，打冻结目标 3.5 倍并解冻', () => {
+  const list = [];
+  for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
+  // 巨人的天赋黑板（数值取 data/enemies.json 的原值）
+  const giant = enemyRec({ key: 'enemy_9024_acsgnt', name: '“不眠雪山”', hp: 21000, atk: 920, def: 0, res: 0, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
+  giant.talents = { bb: {
+    'BlockEnemy.block_cnt': 3, 'SwitchMode.interval': 5, 'FrozenBreak.atk_scale': 3.5,
+    'BondBuff.stackStep': 3, 'BondBuff.base_atk': 0.5, 'BondBuff.attack_per_stack': 0.01,
+    'BondBuff.base_max_hp': 0, 'BondBuff.max_hp_per_stack': 0.02,
+  }, bbStr: {} };
+  // 形态切换由**技能表**驱动（官方 Switch2Snowy / Switch2Giant），enemyRec 默认给的是空数组，必须补上。
+  // 数值照 data/enemies.json 的原值：Switch2Snowy cd 0 / icd 0；Switch2Giant cd 9999999 / icd 9999999。
+  giant.skills = [
+    { prefabKey: 'Switch2Snowy', cooldown: 0, initCooldown: 0, spCost: 0, priority: 0, bb: { range_radius: 0.8 }, bbStr: {} },
+    { prefabKey: 'Switch2Giant', cooldown: 9999999, initCooldown: 9999999, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+  ];
+  const h = makeBattle({
+    defs: { ...defsOf(list), enemies: { e_dummy: dummy, enemy_9024_acsgnt: giant } },
+    // ⚠ 必须 6 名**真的在场**：reachedSix() 读的是 bondState.count（= 场上成员数），
+    //   bondOn(6,…) 只改状态不改站位，单位少于 6 时召唤条件不成立、静默不召唤。
+    units: lineup(list.map((x) => x[0])),
+    enemies: [{ key: 'e_dummy', pos: [10, 8] }],
+    bonds: { kjeragShip: bondOn(6, 30, null, [3, 6]) }, autoFinish: false, timeLimit: 300,
+  });
+  h.step(1);
+  const g = giantsOf(h)[0];
+  assert.ok(g, 'snow giant summoned');
+  // 初始是【覆雪苏醒】：不阻挡
+  assert.equal(g.s.blockCnt ?? 0, 0, '苏醒: blockCnt 0 (移动形态)');
+  // 5 秒后切到【覆雪坐定】：阻挡 3
+  h.run(5.2);
+  assert.equal(g.s.blockCnt, 3, '坐定: blockCnt 3');
+  // 再 5 秒回到【覆雪苏醒】
+  h.run(5.2);
+  assert.equal(g.s.blockCnt ?? 0, 0, '苏醒: blockCnt 0 again');
+  // FrozenBreak：打被冻结的敌人 3.5 倍并解冻
+  const e = h.enemies()[0];
+  h.b.applyStatus(e, 'freeze', { duration: 30, source: g });
+  assert.ok(e.s.flags.freeze, 'target frozen');
+  const before = e.hp;
+  h.b.dealDamage(g, e, { amount: 100, type: 'arts' });
+  assert.ok(!e.s.flags.freeze, 'FrozenBreak removes the freeze');
+  assert.ok(before - e.hp >= 350 - 1e-6, 'FrozenBreak deals at least x3.5');
+  checkInvariants(h.b);
+});
+
+
+test('谢拉格(act3): 雪山巨人坐定时攒满 18 技力放【神迹之声】，把范围内敌人诱导到自身身边', () => {
+  const list = [];
+  for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
+  const giant = enemyRec({ key: 'enemy_9024_acsgnt', name: '“不眠雪山”', hp: 21000, atk: 920, def: 0, res: 0, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
+  giant.talents = { bb: {
+    'BlockEnemy.block_cnt': 3, 'BlockEnemy.attack@ability_range_radius': 1.5, 'SwitchMode.interval': 5,
+    'FrozenBreak.atk_scale': 3.5, 'BondBuff.stackStep': 3, 'BondBuff.base_atk': 0.5,
+    'BondBuff.attack_per_stack': 0.01, 'BondBuff.base_max_hp': 0, 'BondBuff.max_hp_per_stack': 0.02,
+  }, bbStr: {} };
+  giant.skills = [
+    { prefabKey: 'Switch2Snowy', cooldown: 0, initCooldown: 0, spCost: 0, priority: 0, bb: { range_radius: 0.8 }, bbStr: {} },
+    { prefabKey: 'Switch2Giant', cooldown: 9999999, initCooldown: 9999999, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+  ];
+  const h = makeBattle({
+    defs: { ...defsOf(list), enemies: { e_dummy: dummy, enemy_9024_acsgnt: giant } },
+    units: lineup(list.map((x) => x[0])),
+    // 敌人放在巨人半径 1.5 之内（巨人落在 9,2 附近），否则不该被拉 —— 官方只拉范围内
+    enemies: [{ key: 'e_dummy', pos: [9, 3] }],
+    bonds: { kjeragShip: bondOn(6, 30, null, [3, 6]) }, autoFinish: false, timeLimit: 300,
+  });
+  h.step(1);
+  const g = giantsOf(h)[0];
+  assert.ok(g, 'snow giant summoned');
+  const e = h.enemies()[0];
+  // 神迹之声要等：坐定（第 5 秒）才开始回技力，initSp 10 / maxSp 18 ⇒ 第 13~19 秒之间放第一次。
+  // 断言语义按**官方那句**来验：「诱导范围内的所有敌人至自身周围的可达地面」⇒
+  //   施放后敌人身上应挂 attract，且它的目标点落在巨人周围（不是敌人自己原来的位置）。
+  // 不拿「最终坐标」当判据：这里的 e_dummy 速度不为 0，它会先被巨人挡住、坐标本来就在巨人身边，
+  // 那样验不出是「诱导」还是「自己走过来的」（2026-11-16 实测踩过）。
+  let sawAttract = false;
+  let target = null;
+  for (let i = 0; i < 25 && !sawAttract; i++) {
+    h.run(1);
+    const b = (e.buffs || []).find((x) => x.status === 'attract');
+    if (b && b.data && b.data.attract) { sawAttract = true; target = b.data.attract; }
+  }
+  assert.ok(sawAttract, '【神迹之声】applied an attract status');
+  assert.ok(Number.isFinite(target.r) && Number.isFinite(target.c), 'the attract has a target tile');
+  const dt = Math.max(Math.abs(target.r - g.tileR), Math.abs(target.c - g.tileC));
+  assert.ok(dt <= 3, `the target is beside the giant (${dt} tiles away: ${target.r},${target.c})`);
+  assert.equal(g.s.blockCnt, 3, 'the giant was 坐定 while pulling (so it also blocks them)');
+  // 范围外的不该被拉（e_dummy 只放了一个；再造一个远的，确认它没动）
+  checkInvariants(h.b);
+});
+
+test('谢拉格(act3): 形态切换**由技能表驱动** —— 没有 Switch2Snowy/Switch2Giant 就不切（不是硬定时器）', () => {
+  const list = [];
+  for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
+  const bare = enemyRec({ key: 'enemy_9024_acsgnt', hp: 21000, atk: 920, def: 0, res: 0, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
+  bare.talents = { bb: { 'BlockEnemy.block_cnt': 3, 'SwitchMode.interval': 5 }, bbStr: {} };
+  bare.skills = [];   // ← 关键：不给技能表
+  const h = makeBattle({
+    defs: { ...defsOf(list), enemies: { e_dummy: dummy, enemy_9024_acsgnt: bare } },
+    units: lineup(list.map((x) => x[0])),
+    enemies: [{ key: 'e_dummy', pos: [9, 3] }],
+    bonds: { kjeragShip: bondOn(6, 30, null, [3, 6]) }, autoFinish: false, timeLimit: 300,
+  });
+  h.step(1);
+  const g = giantsOf(h)[0];
+  assert.ok(g, 'snow giant summoned');
+  // 跑过一个完整的切换周期（SwitchMode.interval 5 s）以上，形态必须仍是【覆雪苏醒】(阻挡 0)
+  h.run(12);
+  assert.ok(!g.alive || (g.s.blockCnt ?? 0) === 0, 'no skill table ⇒ no form switch (still 苏醒, blockCnt 0)');
+  checkInvariants(h.b);
+});
+
+test('谢拉格(act3): 【覆雪苏醒】会走向敌人，【覆雪坐定】停下（业主 2026-11-16「怎么不移动？」）', () => {
+  const list = [];
+  for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
+  const giant = enemyRec({ key: 'enemy_9024_acsgnt', hp: 21000, atk: 920, def: 0, res: 0, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
+  giant.talents = { bb: { 'BlockEnemy.block_cnt': 3, 'SwitchMode.interval': 5 }, bbStr: {} };
+  giant.skills = [
+    { prefabKey: 'Switch2Snowy', cooldown: 0, initCooldown: 0, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+    { prefabKey: 'Switch2Giant', cooldown: 9999999, initCooldown: 9999999, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+  ];
+  const h = makeBattle({
+    defs: { ...defsOf(list), enemies: { e_dummy: dummy, enemy_9024_acsgnt: giant } },
+    // 巨人落在我方后方，敌人放在远处 ⇒ 只有「会走」才可能缩短距离
+    units: lineup(list.map((x) => x[0]), { row: 12, col: 6 }),
+    enemies: [{ key: 'e_dummy', pos: [9, 2] }],
+    bonds: { kjeragShip: bondOn(6, 30, null, [3, 6]) }, autoFinish: false, timeLimit: 300,
+  });
+  h.step(0.5);
+  const g = giantsOf(h)[0];
+  assert.ok(g, 'snow giant summoned');
+  const e = h.enemies()[0];
+  const d0 = Math.hypot(e.y - g.y, e.x - g.x);
+  // 苏醒期内（前 5 秒）应当主动缩短距离
+  h.run(3.5);
+  const d1 = Math.hypot(e.y - g.y, e.x - g.x);
+  assert.ok(d1 < d0 - 0.2, `【覆雪苏醒】walks toward the enemy (${d0.toFixed(2)} → ${d1.toFixed(2)})`);
+  // 坐定后不再移动：连续两次采样位置必须一致
+  const seatedAt = g.s.blockCnt === 3;
+  if (!seatedAt) h.run(Math.max(0, 5.2 - h.b.time));
+  assert.equal(g.s.blockCnt, 3, 'giant is 坐定 now');
+  const p1 = { x: g.x, y: g.y };
+  h.run(0.8);
+  const p2 = { x: g.x, y: g.y };
+  assert.ok(Math.abs(p1.x - p2.x) < 1e-6 && Math.abs(p1.y - p2.y) < 1e-6, '【覆雪坐定】does not move');
+  checkInvariants(h.b);
+});
+
+test('谢拉格(act3): 雪山巨人落在**可站立且空着的最近格**（业主 2026-11-16「出生点怎么搞的」）', () => {
+  const list = [];
+  for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
+  const giant = enemyRec({ key: 'enemy_9024_acsgnt', hp: 21000, atk: 920, def: 0, res: 0, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
+  giant.talents = { bb: { 'BlockEnemy.block_cnt': 3, 'SwitchMode.interval': 5 }, bbStr: {} };
+  giant.skills = [
+    { prefabKey: 'Switch2Snowy', cooldown: 0, initCooldown: 0, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+    { prefabKey: 'Switch2Giant', cooldown: 9999999, initCooldown: 9999999, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+  ];
+  const chess = Object.fromEntries(list.map(([id, b]) => [id, chessRec({ chessId: id, bonds: b, profession: 'WARRIOR' })]));
+  // 三种摆法都要能出怪，且落点可站立、在我方 rect 内、没人站着
+  for (const cfg of [{ row: 9, col: 2 }, { row: 12, col: 8 }, { row: 10, col: 5 }]) {
+    const h = makeBattle({
+      defs: { chess, enemies: { e_dummy: dummy, enemy_9024_acsgnt: giant } },
+      units: list.map(([id], i) => ({ chessId: id, row: cfg.row, col: cfg.col + i })),
+      enemies: [{ key: 'e_dummy', pos: [9, 2] }],
+      bonds: { kjeragShip: bondOn(6, 30, null, [3, 6]) }, autoFinish: false, timeLimit: 300,
+    });
+    h.step(0.3);
+    const g = giantsOf(h)[0];
+    const tag = `row ${cfg.row} col ${cfg.col}`;
+    assert.ok(g, `${tag}: the giant was summoned`);
+    const R = h.b.rect;
+    assert.ok(g.tileR >= R.r0 && g.tileR <= R.r1 && g.tileC >= R.c0 && g.tileC <= R.c1,
+      `${tag}: lands inside our half (${g.tileR},${g.tileC})`);
+    assert.ok(h.b.grid.canStand(g.tileR, g.tileC), `${tag}: on a standable tile`);
+    // 不能和别人叠在同一格（body-mobile 允许叠，但召唤点不该选已有单位的格）
+    const others = h.b.allyUnits.filter((u) => u !== g && u.alive && u.tileR === g.tileR && u.tileC === g.tileC);
+    assert.equal(others.length, 0, `${tag}: not on top of another unit`);
+  }
+});
+
+test('谢拉格(act3): 雪山巨人会**攻击**（melee，判 rangeKeys 而不是半径）（业主 2026-11-16「怎么不攻击？」）', () => {
+  const list = [];
+  for (let i = 0; i < 6; i++) list.push([`k${i}_a`, ['kjeragShip']]);
+  const giant = enemyRec({ key: 'enemy_9024_acsgnt', hp: 21000, atk: 920, def: 0, res: 0, speed: 0.4, bat: 3, range: 2.4, blockCnt: 0, mass: 5 });
+  giant.talents = { bb: { 'BlockEnemy.block_cnt': 3, 'SwitchMode.interval': 5 }, bbStr: {} };
+  giant.skills = [
+    { prefabKey: 'Switch2Snowy', cooldown: 0, initCooldown: 0, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+    { prefabKey: 'Switch2Giant', cooldown: 9999999, initCooldown: 9999999, spCost: 0, priority: 0, bb: {}, bbStr: {} },
+  ];
+  const h = makeBattle({
+    defs: { chess: Object.fromEntries(list.map(([id, b]) => [id, chessRec({ chessId: id, bonds: b, profession: 'WARRIOR' })])), enemies: { e_dummy: dummy, enemy_9024_acsgnt: giant } },
+    units: list.map(([id], i) => ({ chessId: id, row: 12, col: 3 + i })),
+    // 敌人放在巨人出生点附近但不在射程内 ⇒ 它必须先走过去才能打
+    enemies: [{ key: 'e_dummy', pos: [10, 3] }],
+    bonds: { kjeragShip: bondOn(6, 30, null, [3, 6]) }, autoFinish: false, timeLimit: 300,
+  });
+  h.step(0.3);
+  const g = giantsOf(h)[0];
+  assert.ok(g, 'snow giant summoned');
+  assert.equal(g.profile.noAttack, false, 'the giant is allowed to attack (token with atk > 0)');
+  const e = h.enemies()[0];
+  const hp0 = e.hp;
+  // 走 + 打，10 秒足够（走 ~1 格 + bat 3）
+  h.run(10);
+  assert.ok(e.hp < hp0, `the giant dealt damage (${hp0} → ${e.hp})`);
+  assert.ok(g.lastAttackAt > 0, 'and it went through the attack path (lastAttackAt set)');
+  checkInvariants(h.b);
+});
+test('谢拉格(act3): 每 100 层给 1 件「谢拉格不融冰」，只在盟约激活时发放', () => {
+  // payKjeragIce 读的是盟约记录的 reward buff（layer:100 / count:1 / pool:pool_equip_kjeragbond2）
+  // 直接读生成物 data/bonds.json（build-data 的产物就是玩家读到的那份），比走 harness 的 deps 更贴近实际。
+  const raw = JSON.parse(readFileSync(new URL('../../data/bonds.json', import.meta.url), 'utf8'));
+  const rec = (raw.bondInfoDict || raw).kjeragShip;
+  const rb = rec.buffs.find((b) => b.key === 'bond_layer_added_reward_equip') || {};
+  // layer / count 在 bb 里，pool 在 bbStr 里（官方表的形状）
+  const p = { ...(rb.bb || {}), ...(rb.bbStr || {}) };
+  assert.equal(p.layer, 100, 'milestone every 100 layers');
+  assert.equal(p.count, 1, 'one item per milestone');
+  assert.equal(p.pool, 'pool_equip_kjeragbond2', 'the official pool');
+  // 旧版的三个 storm 键（每 25 秒寒风）在 act3 里必须彻底消失
+  const all = JSON.stringify(rec);
+  assert.ok(!/storm/.test(all), 'act3 removes bond_eff_kjerag[storm].*');
+  assert.equal(rec.effectId, 'bondeffect_kjerag_2', 'act3 effect id');
 });
 
 // ---------------------------------------------------------------------------------------------------------------------

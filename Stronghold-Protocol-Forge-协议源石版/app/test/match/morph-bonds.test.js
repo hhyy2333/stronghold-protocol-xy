@@ -61,13 +61,15 @@ const place = (h, pid, chessId) => {
 };
 const count = (ps, bond) => ps.bonds[bond]?.count ?? 0;
 
-test('缪尔赛思 hands out 变形同构体 on purchase (garrison_76), the bought copy pairs with any bond item', () => {
+test('缪尔赛思 hands out 变形同构体 on purchase (garrison_424), the bought copy pairs with any bond item', () => {
   const h = prep();
   const { m } = h; const ps = h.ps('p_0');
   ps.shop.slots[0] = { kind: 'chess', id: 'chess_char_6_11_a', price: 6, basePrice: 6, sold: false, frozen: false };
   ok(m.handle('p_0', { t: 'g.buy', slot: 0 }));
-  const iso = ps.hand.find((p) => p && p.id === ISO);
-  assert.ok(iso, 'the 变形同构体 is in the hand');
+  // act3 之后装备住**装备整备区**（ps.itemBench + 无界 itemTemp），不再与干员共用 hand/temp
+  // （业主 2026-11-11「act3的装备有个专门的装备放置区」，stow() 按 kind 自动分流）。
+  const iso = [...(ps.itemBench || []), ...ps.itemTemp || []].find((p) => p && p.id === ISO);
+  assert.ok(iso, 'the 变形同构体 is in the 装备整备区');
   const t = give(m, ps, outsider('victoriaShip'), 'hand');
   ok(m.handle('p_0', { t: 'g.equip', itemUid: iso.uid, targetUid: t.uid }));
   ok(m.handle('p_0', { t: 'g.equip', itemUid: giveItem(m, ps, HAMMER).uid, targetUid: t.uid }));
@@ -80,8 +82,11 @@ test('缪尔赛思 hands out 变形同构体 on purchase (garrison_76), the boug
 
 test('every pairing (19 bond items × normal / golden, both 变形同构体): the wearer counts in prep, in the views, in the battle input and in the real battle', () => {
   const grants = Object.values(DATA.items).filter((r) => r.giveBondId);
-  assert.equal(grants.length, 38, '19 bond items × normal / golden');
-  assert.equal(new Set(grants.map((r) => r.giveBondId)).size, 15, '14 bonds of the official talent\'s list + 灵巧 (作者声明: 有限加速器)');
+  // 条数从数据算，不写死：装备总数随版本增长（act3 之后 19 个盟约 / 51 件；维多利亚有 13 件，其余多为 2 件）。
+  // 真正要守的是「每一件给盟约的装备都被这条用例覆盖到」+ 盟约数是官方的 19 条。
+  assert.equal(new Set(grants.map((r) => r.giveBondId)).size, 19,
+    '官方的 19 条盟约（14 条天赋列表 + 灵巧 等作者声明项）');
+  for (const r of grants) assert.ok(r.id && r.giveBondId, `${r.id} 缺 giveBondId`);
   for (const r of grants) {
     const bond = r.giveBondId;
     const iso = r.isGolden ? ISO_B : ISO; // golden bond items with the golden 变形同构体, normal with normal

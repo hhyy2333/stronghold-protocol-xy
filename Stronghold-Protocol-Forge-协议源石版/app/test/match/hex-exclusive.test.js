@@ -1,5 +1,5 @@
 // test/match/hex-exclusive.test.js — 第 7 回合的盟约专属协议抽取（业主 2026-10-26）以及新一批专属卡的备战半段：
-// 抽卡池收窄、锻炉给薄绿/洛洛、燎原 +2 部署位、绿洲的 60/325 层里程碑、冰雪消融的价格 −1。
+// 抽卡池收窄、锻炉给涤火杰西卡、燎原 +2 部署位、绿洲的 60/325 层里程碑、冰雪消融的价格 −1。
 //
 // 抽卡池的三条规则直接打 MatchHexDraft 的两个方法（_isExclusiveHexRound / _hexPoolFor），不需要真的打 7 个回合；
 // 备战半段走真实的 applyHex（server/match/hextech.js），因为 spec 的执行发生在 dispatcher 里。
@@ -68,7 +68,9 @@ test('第 7 回合的抽卡池只放 requiresBond 的盟约专属协议；没有
   m.dispose();
 });
 
-test('锻炉：获得时立即得到薄绿与洛洛（chess.ids 的指定干员形式）', () => {
+// 业主 2026-11-22「协议源石锻炉发的干员改成涤火杰西卡」：卡面从「薄绿 + 洛洛 两名」改成「涤火杰西卡一名」，
+// `chess.ids` 是「点名几个就给几个」的形式，所以那两份 id 一起换成 4_84 —— 只换名字不换 id 会发错人（数据按 id 认人）。
+test('锻炉：获得时立即得到涤火杰西卡（chess.ids 的指定干员形式）', () => {
   const h = fresh();
   const m = h.m;
   const ps = h.ps('p_0');
@@ -76,9 +78,9 @@ test('锻炉：获得时立即得到薄绿与洛洛（chess.ids 的指定干员�
   applyHex(m, ps, DATA.hextech.playerHexes.hex_forge);
   const got = ps.allChess().map((p) => DATA.chess[p.id]).filter(Boolean);
   const names = got.map((c) => c.name);
-  assert.ok(names.includes('薄绿'), '获得薄绿');
-  assert.ok(names.includes('洛洛'), '获得洛洛');
-  assert.ok(!before.has('chess_char_3_08_a') && !before.has('chess_char_2_10_a'), '前提：之前没有这两位');
+  assert.ok(names.includes('涤火杰西卡'), '获得涤火杰西卡');
+  assert.ok(!names.includes('薄绿') && !names.includes('洛洛'), '薄绿与洛洛不再随卡发放');
+  assert.ok(!before.has('chess_char_4_84_a'), '前提：之前没有她');
   m.dispose();
 });
 

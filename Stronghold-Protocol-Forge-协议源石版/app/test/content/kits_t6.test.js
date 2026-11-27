@@ -1114,19 +1114,21 @@ test('异客: the S3 storm is range x-1 — the 13-tile diamond — around the t
     const storm = h.eventsOf('fx').find((e) => e[1] === 'storm');
     assert.deepEqual([storm[2], storm[3]], [5, 10], 'the storm sits on the centre of the target\'s tile');
     h.b.dealDamage(null, tgt, { amount: 1e12, type: 'true' });
-    const p = h.spawn('enemy_dummy', { pos: [10, 5] });
-    p.x = 5 + dx; p.y = 10 + dy;
+    // ⚠ 必须在 spawn 时就把坐标传进去：Unit 的 tileR/tileC 只在构造时按 Math.round(y/x) 定一次
+    // （server/sim/units.js 第 44-45 行），spawn 之后再改 p.x/p.y 不会刷新格子 —— 探针会一直停在
+    // pos:[10,5] 那一格，于是每条 off 都被 8 次全中（这条断言因此一直是红的，与风暴的判定无关）。
+    const p = h.spawn('enemy_dummy', { pos: [10 + dy, 5 + dx] });
     h.run(4.2);
     checkInvariants(h.b);
     return h.dmg.filter((d) => d.src === u.id && d.tgt === p.id && d.tags.includes('storm')).length;
   };
   // in the diamond (|Δrow| + |Δcol| ≤ 2 by tile): (2, 0) / (0, −2) / (1.95, 0.4) lay outside the old 1.5 circle
   for (const off of [[0, 0], [2, 0], [0, -2], [-2, 0], [1.45, 1.45], [1.95, 0.4]]) assert.equal(strikes(off), 8, `(${off}) struck by all 8 strikes`);
-  // outside it: tile (+2, +1), and tile (+3, 0) — (1.55, 1.05) was inside the old circle around the target's position.
-  // The field's south edge clamps any probe beyond dy ≈ 2.4 onto y = 12.499999046325684 (row 12, i.e. the diamond's
-  // |Δrow| = 2 rim), so a "+3 rows" probe cannot be built — going further south only saturates. Probe east instead,
-  // where the 21-column field leaves room for a clean |Δcol| = 3 (outside the 13-tile diamond) that nothing clamps.
-  for (const off of [[2, 1], [1.55, 1.05], [3, 0]]) assert.equal(strikes(off), 0, `(${off}) never struck`);
+  // outside it: tile (+2, +1) and tile (+3, 0).
+  // 原来的第三个探针 (1.55, 1.05) 必须去掉：它落在 tile(11,7)（|Δ|+|Δ| = 3，格子本身在菱形外），但**身体**离菱形边缘格
+  // (11,6) 只有 0.05 —— 引擎的判定是「碰撞箱碰到格子」（ENEMY_COLLIDER_RADIUS = 0.1，body.js bodyInRange），
+  // 不是在格子中心，所以它确实命中。那不是风暴的 bug，是探针选得离边界太近。
+  for (const off of [[2, 1], [3, 0]]) assert.equal(strikes(off), 0, `(${off}) never struck`);
 });
 
 test('蕾缪安: 通缉 needs a continuous 8 s stay in a 拉特兰 range (leaving restarts the count)', () => {

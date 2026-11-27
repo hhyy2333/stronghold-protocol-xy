@@ -2,7 +2,7 @@
 
 《明日方舟》季节性自走棋塔防玩法「卫戍协议：盟约」的**非官方同人复刻**：浏览器即开即玩，单人或 1–4 人联机合作。
 
-![version](https://img.shields.io/badge/version-0.19.48-2ea44f)
+![version](https://img.shields.io/badge/version-0.19.70-2ea44f)
 ![license](https://img.shields.io/badge/code%20license-GPL--3.0--or--later-blue)
 ![node](https://img.shields.io/badge/node-22%20%7C%2024-339933)
 
@@ -55,7 +55,7 @@
 **Forge 工坊编辑器**（`editor/`）是一个**游戏之外的独立工具**，用来创作这个游戏的内容：干员、地图、怪物、出怪表、装备、行为层 kit、语音，以及把做好的包**导出成一个 `.zip` 交给别人**（或把别人的包装回来）。它在你本机的浏览器里打开，改的是你仓库里的工坊包。
 
 - 它是**可选工具**：不运行就不存在。可以单独分发、单独使用（[docs/EDITOR.md](docs/EDITOR.md)）。
-- **游戏客户端不含编辑器**：`editor/` 不在 `public/` 下，服务器结构上无法把它发给网页端或后续打包的 APK（`test/editor.test.js` 锁住了这条）。
+- **游戏客户端不含编辑器**：`editor/` 不在 `public/` 下，服务器结构上无法把它发给网页端或后续打包的 APK（结构上两条保证：`tools/package.mjs` 的 `RUNTIME_DIRS` 只收 `server/` `shared/` `data/` `public/` `packs/`，`editor/` 不在其中；`test/client-imports.test.js` 从 `public/` 的入口模块跟整张 import 图，`editor/` 不在图里）。
 - 编辑器、命令行工具与 AI 走**同一套创作规则**（`shared/*Authoring.js`），产出的工坊包完全一样。
 
 ## 能做什么
@@ -283,7 +283,7 @@ node tools/workshop-pack.mjs import ~/Downloads/my-pack.zip   # 把别人的包�
 | 地图 | `rows`（网格）、`tiles`（字符 → 地形图例）、`devices`（装置）、路线 | `groundPaths` / `groundPathsWithDevices` / `deployTiles` —— 由 `server/stageAuthoring.js` 复用 `server/sim/grid.js` **模拟器自己的寻路**算出（路线本身也按引擎的流场寻路，画的是实际走法） |
 | 怪物 | 17 项数值、能力说明、天赋黑板、技能、免疫、复用美术 | `attrPower` 与 `be`（`be` 决定阵营换怪时替换多少只，所以必须算，不能手填） |
 | 出怪 | 时间 / 敌人 / 数量 / 间隔 / 路线 / 槽位 / 不计入 | `totalCount` 与 `slotCounts`（两者**不对称**：`slotCounts` 计入 `unharmful` 的出怪，`totalCount` 不计入） |
-| 装备 | 身份、buffs 黑板、复用的图标 `trapId` | `params`、`mergeable`、`shopExcluded` —— 三条推导精确复现官方全部 115 条装备（`test/itemAuthoring.test.js`） |
+| 装备 | 身份、buffs 黑板、复用的图标 `trapId` | `params`、`mergeable`、`shopExcluded` —— 三条推导精确复现官方全部 115 条装备（推导在 `shared/itemAuthoring.js`，`tools/build-data.mjs` 落到 `data/items.json`） |
 | kit（行为层，手写文件） | 代码 | 钩子词表 + 三条硬规则（`shared/kitAuthoring.js`）：**必须自己给 `skill`**、**自包含不 import 引擎模块**、**会在玩家浏览器里执行** |
 
 ### 二、校验器复用真实引擎
@@ -297,8 +297,8 @@ node tools/workshop-pack.mjs import ~/Downloads/my-pack.zip   # 把别人的包�
 编辑器保存的**每一个 Option**（干员、地图、怪物、出怪、装备的 spec）都会自动带一个 `_meta`：作者、创建时间、来源、著作权声明、反打包转售声明 —— 声明写在 README 里不会跟着文件走，而一份被拷到别处的关卡文件必须自己说明它是谁做的。
 
 - **`created` 只写一次**，之后再保存只更新 `modified`。
-- **`_meta` 只存在于 spec（源文件）里，绝不会进入游戏读的产物**（`test/forgeNotice.test.js` 钉住了这条）。
-- **行为层 kit 是 `.js`，写的是一行注释头**（`// @forge created=… author=…` + 声明全文）：JavaScript 里没有可以挂 `_meta` 的数据对象。规则相同 —— `created` 只写一次、只补写缺失的头、不动你自己写的注释（`test/kitEditor.test.js` 钉住了这条）。
+- **`_meta` 只存在于 spec（源文件）里，绝不会进入游戏读的产物**（`shared/forgeNotice.js` 的三条纯函数就是这条的判据）。
+- **行为层 kit 是 `.js`，写的是一行注释头**（`// @forge created=… author=…` + 声明全文）：JavaScript 里没有可以挂 `_meta` 的数据对象。规则相同 —— `created` 只写一次、只补写缺失的头、不动你自己写的注释（`shared/forgeNotice.js` 就是这条的实现，编辑器 kit 页保存时走它）。
 - 作者名按 `createEditorServer({ forgeAuthor })` → `SP_FORGE_AUTHOR` → 该包 `pack.json` 的 `author` 取；都没有就写「未署名 (anonymous)」，不猜。
 
 字段结构与边界详见 [docs/EDITOR.md](docs/EDITOR.md)，法律文本见 [著作权声明](#著作权声明)。
@@ -372,7 +372,7 @@ npm run editor                                                                  
 
 - **独立模拟**（单人）与**同盟模拟**（1–4 人**合作**，没有 PvP；空位可以加 AI 队友）。
 - 服务器是一个 Node.js 程序，**战斗在各玩家的浏览器里模拟**（和官方一样），服务器只管经济与回合，一台低功耗小主机就能开服。
-- **本仓库打包的上游游戏本体为 0.3.3**（本仓库自己的版本是 0.19.48，两者的读法见[版本号怎么读](#版本号怎么读)）：0.2.0 带来补位、自选编队、中英日韩四语言、自定义快捷键与精简包；0.2.1 把联防改回在本回合的战场上打（0.2.0 那张空马路是所有波次模板共用的占位地图）、装备栏满时再装一次性道具会弹「替换装备」窗，并修掉凋亡扣技力、频次器物、飞行敌人高度、盟约栏与详情卡等一批问题；**0.2.2 把干员的潜能与练度改成按干员、按玩家在运行时设置**（缺省满潜，比 0.2.1 一律满潜的数值再高约 10 %）、新增**日文语音**与本机**统计页**、补上装置说明卡与详情卡攻击范围等界面项，并把协议里 `loadout.ops`、`b.progress` 的 `resolved` / `leaksBy` 等字段补齐，详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.2.md](docs/history/0.2.2.md)。**0.2.3**：新增六星干员**克莱门莎**（三个技能、两项天赋）、**黍「好时节」与乌尔比安「前路」模组**、**四档界面文字大小**、**逐干员配音语言**、**添加到桌面**、**开局重随**与**恢复本机对局**，详见 [docs/history/0.2.3.md](docs/history/0.2.3.md)。**0.2.4 再抬一级**：按官方补齐**共享卡池与全队共享的装备库存**（同盟为单人的 2 倍，部分特殊装备例外；普通 / 进阶装备分别占 1 / 2 份，商店展示不占份数，消耗、销毁、出售和淘汰都归还份数），修正突袭成员复活后的重新选敌，以及联机首领 / 隐秘首领战中突袭可以跳到空半场的正常部署格（#475），并修正克莱门莎二技能溅射、浊心斯卡蒂与坚守的伤害分摊、哈洛德二技能的元素损伤判定、涤火杰西卡盾牌的相邻四格、家族徽章解除隐匿后的首笔伤害、松果二技能的逐次部署成长，日语界面改用官方日服用语，详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.4.md](docs/history/0.2.4.md)。**0.2.5 再抬一级**：**驭械术师的浮游拆成本体一击 + 未释放浮游的附加伤害**（洛洛二技能在目标离开攻击范围后继续锁定）、受击格改用官方**四舍六入五成双**并把被挡在场地边缘的敌人按在边线内侧那一格、新增**官方伤害数字**（默认关闭）、**盟约叠层提示音**、**每局随机的首领配对**与按团队权益保留的 Touch 外勤医疗，并让**固定赠品不再被共享库存阻断**，详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.5.md](docs/history/0.2.5.md)。**0.2.6 再抬一级**：**减轻开服电脑的流量**（静音时不下载背景音乐、1 KB 以上的 WebSocket 消息压缩、素材地址带内容哈希长期缓存、brotli 压缩、教程图改用 WebP、`/healthz?traffic=1` 与诊断里的下载量）、**官方场景光照改回官方值**（显示官方场景时不再明显偏暗）、显示官方场景时**补画射击台 / 特制水上平台 / 封印的地面**、最后一个还没选策略的玩家**不再看到可点的「跳过」**、**每回合开始按部署顺序重播入场动画与落地音**、设置新增**「弹药数量」**（默认关闭），并修掉单位多时模型被裁切与残留错位像素（#557 / #549 / #569 / #546 / #416 / #552 / #542），详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.6.md](docs/history/0.2.6.md)。仍有少数规则按推断实现，与官方不一致的地方欢迎在 Issue 里反馈。
+- **本仓库打包的上游游戏本体为 0.3.3**（本仓库自己的版本是 0.19.54，两者的读法见[版本号怎么读](#版本号怎么读)）：0.2.0 带来补位、自选编队、中英日韩四语言、自定义快捷键与精简包；0.2.1 把联防改回在本回合的战场上打（0.2.0 那张空马路是所有波次模板共用的占位地图）、装备栏满时再装一次性道具会弹「替换装备」窗，并修掉凋亡扣技力、频次器物、飞行敌人高度、盟约栏与详情卡等一批问题；**0.2.2 把干员的潜能与练度改成按干员、按玩家在运行时设置**（缺省满潜，比 0.2.1 一律满潜的数值再高约 10 %）、新增**日文语音**与本机**统计页**、补上装置说明卡与详情卡攻击范围等界面项，并把协议里 `loadout.ops`、`b.progress` 的 `resolved` / `leaksBy` 等字段补齐，详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.2.md](docs/history/0.2.2.md)。**0.2.3**：新增六星干员**克莱门莎**（三个技能、两项天赋）、**黍「好时节」与乌尔比安「前路」模组**、**四档界面文字大小**、**逐干员配音语言**、**添加到桌面**、**开局重随**与**恢复本机对局**，详见 [docs/history/0.2.3.md](docs/history/0.2.3.md)。**0.2.4 再抬一级**：按官方补齐**共享卡池与全队共享的装备库存**（同盟为单人的 2 倍，部分特殊装备例外；普通 / 进阶装备分别占 1 / 2 份，商店展示不占份数，消耗、销毁、出售和淘汰都归还份数），修正突袭成员复活后的重新选敌，以及联机首领 / 隐秘首领战中突袭可以跳到空半场的正常部署格（#475），并修正克莱门莎二技能溅射、浊心斯卡蒂与坚守的伤害分摊、哈洛德二技能的元素损伤判定、涤火杰西卡盾牌的相邻四格、家族徽章解除隐匿后的首笔伤害、松果二技能的逐次部署成长，日语界面改用官方日服用语，详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.4.md](docs/history/0.2.4.md)。**0.2.5 再抬一级**：**驭械术师的浮游拆成本体一击 + 未释放浮游的附加伤害**（洛洛二技能在目标离开攻击范围后继续锁定）、受击格改用官方**四舍六入五成双**并把被挡在场地边缘的敌人按在边线内侧那一格、新增**官方伤害数字**（默认关闭）、**盟约叠层提示音**、**每局随机的首领配对**与按团队权益保留的 Touch 外勤医疗，并让**固定赠品不再被共享库存阻断**，详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.5.md](docs/history/0.2.5.md)。**0.2.6 再抬一级**：**减轻开服电脑的流量**（静音时不下载背景音乐、1 KB 以上的 WebSocket 消息压缩、素材地址带内容哈希长期缓存、brotli 压缩、教程图改用 WebP、`/healthz?traffic=1` 与诊断里的下载量）、**官方场景光照改回官方值**（显示官方场景时不再明显偏暗）、显示官方场景时**补画射击台 / 特制水上平台 / 封印的地面**、最后一个还没选策略的玩家**不再看到可点的「跳过」**、**每回合开始按部署顺序重播入场动画与落地音**、设置新增**「弹药数量」**（默认关闭），并修掉单位多时模型被裁切与残留错位像素（#557 / #549 / #569 / #546 / #416 / #552 / #542），详见 [CHANGELOG.md](CHANGELOG.md) 与 [docs/history/0.2.6.md](docs/history/0.2.6.md)。仍有少数规则按推断实现，与官方不一致的地方欢迎在 Issue 里反馈。
 - **多语言配音**（0.7.1 起）：干员战斗语音有中文 / 日文 / 英文 / 韩文四种，**设置 → 配音语言** 选全局默认，
   任何干员还能在 **干员详情 → 配音** 里单独换一种（点一下当场试听）。某种配音缺一句时自动退回默认配音。
   **发行包只带默认配音**（**0.9.0 起是日文**），其余三种在同一个 release 的 `…-voices-*.zip` 里（解压覆盖到 `app/public/assets/audio/voice/` 即可，不用改配置）。
@@ -396,7 +396,7 @@ npm run editor                                                                  
 - **干员与调配**：112 名可招募干员（+ 精锐）及其技能、天赋和特质；开局前可以为每名干员选择携带的技能（283 个技能全部手工实现）和精锐的模组。
 - **补位（0.2.0）**：在「干员调配」标出自己没有的干员，开局后这些干员由官方的**补位干员**上场（8 名预备干员，以及郁金香、Sharp、Mechanist、Stormeye、Pith、Touch、Raidian、Misery、领主·Sharp），盟约、特质、阶级、价格与合成都仍按原干员；商店、手牌、棋盘与详情卡上带一个「替补」标记，作战中用自己的语音。
 - **自选编队（0.2.0）**：5 阶、6 阶各选 2 名自己拥有的 6★（71 名可选，三个技能任选、精锐可选模组），调度中心升到 5 / 6 级后这些干员只出现在你自己的商店里（每人单独的库存，不进公共卡池），带召唤物的干员放下后召唤物按官方数量进手牌。
-- **多语言（0.2.0）**：标题页与「设置」里切换中文 / English / 日本語 / 한국어 / 繁體中文；干员、技能、敌人、盟约等游戏文本用各服官方数据，界面译文另有语言包机制（`packs/<lang>/`，[docs/I18N.md](docs/I18N.md)）。
+- **界面语言：只维护简体中文**（业主 2026-11-12 的决定）。界面文案写中文一次即完成，不再要求任何译文；0.2.0 随游戏发出的英文 / 日文 / 韩文 / 繁中四个语言包（`public/i18n/*.json`）留在原地、仍可切换，但**已冻结**——之后的界面新词条在那些语言下显示中文原文。机制、历史与「还留在代码里的闸」见 [docs/I18N.md](docs/I18N.md) §5。
 - **自定义快捷键（0.2.0）**：「设置 → 快捷键」里改刷新、冻结、升级、撤退、出售与准备就绪的按键，冲突时两者互换，可恢复默认。
 - **盟约与层数**：23 个盟约（8 个势力核心盟约 + 附加盟约），层数整局保留，每个盟约最多 999 层。
 - **装备与机变**：装备与法术，同名装备合成、特定组合赋予盟约效果；已配发的装备锁定在干员身上。部分回合开始前有机变选卡（装备、资金、干员、层数、悬赏等）。
@@ -406,7 +406,7 @@ npm run editor                                                                  
 - **最终攻势与隐秘核心**：两人共享一个战场，全队共同削减同一条领袖血条；10 个敌方领袖，巨型领袖约 5×3 格的受击范围，以及官方的限伤规则。
 - **结算称号**：卫戍之星、不朽盟约、坚若磐石等 6 个称号。
 - **断线重连**：断线后 **5 分钟内**重新打开页面即可回到原座位（同盟与独立模拟同一窗口；掉线的座位 5 分钟后释放），掉线期间按原阵容自动作战，也可以「暂离」交给 AI 托管。
-- **交互细节**：漏怪时顶栏的目标生命值实时减少（结算时确定）；点选、拖放和配发装备都按地上的方格；购买、升级和机变选卡都需要点两次确认；只有一名玩家时除作战外不计时。
+- **交互细节**：漏怪时顶栏用红字 + 「−N」标记待扣的目标生命值（结算时才扣除）；点选、拖放和配发装备都按地上的方格；购买、升级和机变选卡都需要点两次确认；只有一名玩家时除作战外不计时。
 - **画面与声音**：真实 Spine 小人、官方 BGM 与音效、表情（6 套 × 6 个）、作战特效；可选的官方 3D 棋盘（需要从本机客户端提取贴图）。
 - **手机与电脑**：触摸拖拽、长按查看详情，推荐横屏；设置里可以调低画质。
 
@@ -474,7 +474,7 @@ npm start          # 启动服务器：http://localhost:3000
 
 | 常量 | 今天是 | 读法 |
 |---|---|---|
-| `APP_VERSION` | `'0.19.48'`（`:34`） | 本仓库自己的版本，**必须是三段普通 semver**。资源 SW 的缓存名认它（`public/js/resources/common.js CACHE_NAME`），所以**抬它本身就是「换版即换缓存名」** |
+| `APP_VERSION` | `'0.19.56'`（`:34`） | 本仓库自己的版本，**必须是三段普通 semver**。资源 SW 的缓存名认它（`public/js/resources/common.js CACHE_NAME`），所以**抬它本身就是「换版即换缓存名」** |
 | `UPSTREAM_VERSION` | `'0.3.3'`（`:46`） | 上游那一半；与 `docs/history/` 的最新一节必须**一起动**（`test/docs-consistency.test.js` 的「UPSTREAM_VERSION matches the newest docs/history section」钉住了这条） |
 | `PROTOCOL_VERSION` | `2`（`:16`） | WebSocket 线上格式的版本，**不是**给包用的 |
 | `MOD_API_VERSION` | `1`（`:30`） | **包只需要认这一个**：`pack.json.api` 的 `">=1 <2"` 就是与它比对 |
@@ -577,7 +577,7 @@ npm start          # 启动服务器：http://localhost:3000
 | [docs/WORKSHOP.md](docs/WORKSHOP.md) | **创意工坊**（本项目新增）：工坊包格式与叠加规则、作者接口、当前状态 |
 | [docs/MOD-SURFACE.md](docs/MOD-SURFACE.md) | **mod 表面清单**（pack-facing ABI）：一个包能依赖引擎的哪些东西 —— 槽位 / 模块用途 / 可 wrap 组件 / 锚点，以及**刻意不是**表面的那些 |
 | [docs/STANDARD-PACK.md](docs/STANDARD-PACK.md) | **标准包规范**：七种投稿形态的定级、标准包的四条硬要求、`functional` / `documentation` / `unknown` 判据、非标准形态（补丁型 / 安装器型）怎么处置 |
-| [docs/SYNC-POINTS.md](docs/SYNC-POINTS.md) | **加东西时的同步点清单**：意图 / `behaviour` 开关 / 包字段 / 槽位 / i18n 各要一起改哪几处、漏了怎样、谁拦 |
+| [docs/SYNC-POINTS.md](docs/SYNC-POINTS.md) | **加东西时的同步点清单**：意图 / `behaviour` 开关 / 包字段 / 槽位 / 界面文案各要一起改哪几处、漏了怎样、谁拦 |
 | [docs/prompts/](docs/prompts/README.md) | **官方 Prompt（创作模板）**：把文件全文丢给任意 AI，加上你的数值与文字描述，就能产出本仓库直接能用的工坊内容。干员有完整的一份（含 60+ 黑板书键表），地图/怪物/出怪/装备/kit 的 spec 形状与推导规则在索引里 |
 | [docs/PLAYING.md](docs/PLAYING.md) | 玩法指南：流程、经济、招募与晋升、摆阵、联防、盟约、最终攻势、结算称号 |
 | [docs/DEPLOY.md](docs/DEPLOY.md) | 部署指南：Windows 开服与开机自启、防火墙、组网 / 隧道、反向代理与 HTTPS、Docker、systemd、排错 |
@@ -588,7 +588,7 @@ npm start          # 启动服务器：http://localhost:3000
 | [docs/PS100-MIGRATION.md](docs/PS100-MIGRATION.md) | 百卫补丁（100 人版）的移植记录 |
 | [docs/DESIGN.md](docs/DESIGN.md) | 架构与契约（英文）：技术栈、目录分工、网络协议、渲染与 UI、各次试玩后的规则修订 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 上游 0.2.0 的目录与模块地图（英文）：拆分后每个文件负责什么 |
-| [docs/I18N.md](docs/I18N.md) | 界面与游戏文本的多语言（英文）：语言包格式、msgid 约定、怎么加一种语言 |
+| [docs/I18N.md](docs/I18N.md) | 界面文案（英文）：**只维护简体中文**；`t()` / msgid 约定、语言包格式与为什么冻结 |
 | [docs/PACKS.md](docs/PACKS.md) | 上游的内容包（`packs/<id>/pack.json`，本版只加载 `lang` 语言包；索引 `GET /packs/index.json`）与本项目**工坊包**（`workshop/`）的区别 —— **两套机制、两个索引，互不相干**。工坊包的对外分发见[投稿到入库](#投稿到入库) |
 | [docs/SIM.md](docs/SIM.md) | 战斗模拟引擎参考（英文）：钩子、技能描述格式、职业默认行为 |
 | [docs/META.md](docs/META.md) | 对局与经济引擎（英文）：回合流程、商店、联防、最终攻势的实现细节 |
@@ -599,7 +599,7 @@ npm start          # 启动服务器：http://localhost:3000
 
 ## 开发与测试
 
-日常三条（`package.json` 的 scripts）：**`npm test`**（等于 `node --test`，本地全量单测 + 集成测试）· **`npm run golden`**（黄金值比对，**只读、绝不写盘**；有意改玩法时才跑 `npm run golden:update`，并且要在同一个提交 / PR 里点名**每一个**移动的场景与理由，见 [test/golden/README.md](test/golden/README.md)）· **`npm run ci`**（CI 的本地版：`node --test` + 冒烟 + lint + import 边界 + 类型）。文档改动至少跑 `node --test test/docs-consistency.test.js test/docs-paths.test.js`。
+日常三条（`package.json` 的 scripts）：**`npm test`**（等于 `node --test`，本地全量单测 + 集成测试）· **`npm run golden`**（黄金值比对，**只读、绝不写盘**；有意改玩法时才跑 `npm run golden:update`，并且要在同一个提交 / PR 里点名**每一个**移动的场景与理由，见 `tools/golden.mjs` 的文件头）· **`npm run ci`**（CI 的本地版：`node --test` + 冒烟 + lint + import 边界 + 类型）。文档改动至少跑 `node --test test/docs-consistency.test.js test/docs-paths.test.js`。
 
 ```bash
 npm run dev                 # node --watch：改动服务器代码后自动重启
@@ -640,7 +640,7 @@ Chromium 同时开）见过 `waitForSelector` 偶发超时 —— 那是机器�
 
 - 游戏数据由 `npm run build-data`（`tools/build-data.mjs`）从官方数据表生成，不要手工修改 `data/*.json`。
 - 性能测试：`/dev/battle-perf.html` 在浏览器里跑一场真实战斗（对局用的战斗运行器、模拟和渲染），实时显示帧率与逐帧耗时；在手机上打开后点击「开始测量（10 秒）」，生成的报告可以复制后附在反馈中。用到的战斗来自 `node tools/capture-specs.mjs` 从固定种子的机器人对局里截取的数据（`public/dev/perf/`）。
-- 只重构、不改玩法的提交不能改变 `test/golden/*.json`；有意改变玩法时运行 `npm run golden:update`，检查差异后随改动一起提交（见 [test/golden/README.md](test/golden/README.md)）。
+- 只重构、不改玩法的提交不能改变 golden 语料（`tools/golden.mjs` 的 `GOLDEN_DIR` 下那一组 `*.json`；本 checkout 不带）；有意改变玩法时运行 `npm run golden:update`，检查差异后随改动一起提交（规则写在 `tools/golden.mjs` 的文件头）。本 checkout 没有 golden 语料（那个语料目录不在，见 `docs/history/0.3.3.md` §40.5），`npm run golden` 需要在带它的完整仓上跑。
 - GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windows、Node 22 / 24 上运行 `npm ci`、`node --test` 和服务器冒烟测试。
 
 ## 项目结构
@@ -657,7 +657,7 @@ Chromium 同时开）见过 `waitForSelector` 偶发超时 —— 那是机器�
 | `data/` | 由官方数据表生成的游戏数据与素材清单 `assets.json` |
 | `scripts/` | 启动脚本（Windows / macOS / Linux）、Windows 开机自启 |
 | `docs/` | 文档与调研 |
-| `test/` | `node:test` 测试；`test/golden/` 是固定种子的黄金结果语料 |
+| `test/` | `node:test` 测试（按层分子目录：`match/`、`sim/`、`ui/`、`content/`、`mods/`、`workshop/`…）；固定种子的黄金结果语料（`tools/golden.mjs` 生成，写在该脚本的 GOLDEN_DIR 下）**本 checkout 不带** |
 | `types/` | 给编辑器与工具读的类型声明（`core.js`） |
 | `third-party/` | **不属于本项目 GPL 范围的内容**（游戏素材、字体、由官方数据表生成的数据、调研与截图）的边界，以及把它们**单独打包上传**的出口：`node tools/export-third-party.mjs` → `third-party/bundle/`（已 gitignore）。见 [third-party/README.md](third-party/README.md) |
 
@@ -726,7 +726,7 @@ work for direct profit.
 | **B 本项目修改** | 路径在上游树里存在，但内容与上游 v0.2.2 不同 | 可核实（逐文件 diff） |
 | **C 上游原文** | 与上游 v0.2.2 逐字节相同 | 可核实 |
 
-**移植正确性怎么证明的（0.10.0 = 上游 v0.2.2）**：黄金值（`test/golden/*.json`）的六个语料里，**只有 `matches` 家族移动**，且 **18 / 18 场全部归因**到上游 v0.2.2 本身的对局层变化 —— 其中 **17 场与上游 v0.2.2 逐字节相同**，`roster` / `bonds` / `fields` / `standins` / `diy` 五个家族**重算后与旧基线逐字节相同**（0.2.2 没有碰战斗内核）。唯一与上游不同的是 `coop2-NORMAL-14-standins`：我们**刻意保留的分歧**（补位候选池我们排除 12 位、上游排除 9 位，0.2.0 移植时就定下），不是本次移植引入的偏差。注意这条与 0.8.2 那次的形态不同 —— 那次 matches 的差异全部来自我们的分歧，这次**差异会改变对局结果**，所以它是「会改变对局的实证」而不是「无关紧要的漂移」。
+**移植正确性怎么证明的（0.10.0 = 上游 v0.2.2）**：黄金值（当年那份 `*.json` 语料；本 checkout 不带）的六个语料里，**只有 `matches` 家族移动**，且 **18 / 18 场全部归因**到上游 v0.2.2 本身的对局层变化 —— 其中 **17 场与上游 v0.2.2 逐字节相同**，`roster` / `bonds` / `fields` / `standins` / `diy` 五个家族**重算后与旧基线逐字节相同**（0.2.2 没有碰战斗内核）。唯一与上游不同的是 `coop2-NORMAL-14-standins`：我们**刻意保留的分歧**（补位候选池我们排除 12 位、上游排除 9 位，0.2.0 移植时就定下），不是本次移植引入的偏差。注意这条与 0.8.2 那次的形态不同 —— 那次 matches 的差异全部来自我们的分歧，这次**差异会改变对局结果**，所以它是「会改变对局的实证」而不是「无关紧要的漂移」。
 
 **0.8.2 那次（上游 v0.2.1）的复核结论**：`roster` / `bonds` / `fields` / `standins` / `diy` 五个家族重新生成后与上游 v0.2.1 的存值逐字节相同（283 / 300 个场景），只有 `matches` 家族不同，原因是我们**刻意保留的两处分歧**：调度中心升级只多一个空位（0.7.2 起，见 [docs/META.md](docs/META.md)）与助战干员进商店的定价（0.5.0 起）。
 
@@ -741,7 +741,7 @@ work for direct profit.
 | `scripts/` | `start-editor-windows.bat` `start-editor.sh` `install-workshop-pack.bat` `install-workshop-pack.sh` `make-windows-bundle.mjs` |
 | `public/` | `js/screens/support.js` `js/ui/supportModel.js` `js/ui/supportSync.js` `js/playtestLink.js` `css/screens/support.css` |
 | `docs/` | `EDITOR.md` `WORKSHOP.md` `prompts/**` `examples/**` `img/intro/**` |
-| 其他 | `workshop/README.md` `data/support.json` `third-party/README.md` |
+| 其他 | `workshop/README.md` `third-party/README.md`（这一节是 0.10.0 时点的快照：当年那份 `support.json` 助战数据随助战扩展一起整体移除，今天不在仓库里） |
 
 ### B. 本项目修改的上游文件（0.10.0 口径：相对上游 v0.2.2）
 
@@ -803,7 +803,7 @@ This repository is **Stronghold-Protocol-Forge**. It holds three things: the **F
 - **From a `pack.json` to someone else running it:** the chain is the standard-pack spec ([docs/STANDARD-PACK.md](docs/STANDARD-PACK.md) — seven submission forms and what counts as a standard pack), the mod repository ([Stronghold-Protocol-Forge-Mods](https://github.com/XiaMo233M/Stronghold-Protocol-Forge-Mods), whose `mods/index.json` is its single source of truth) and the upload site (`site/`). A minimal pack is one `pack.json` with no code and no art: `node tools/workshop-validate.mjs workshop` prints `0 error(s), 0 warning(s)` for the one in [一份最小 pack.json](#一份最小-packjson实测能装).
 - **The bundled game:** an **unofficial, non-commercial fan remake** played in the browser: solo, or 1–4 player co-op (AI teammates can fill seats). Combat is simulated in each player's browser, so a low-power PC can host. The bundled upstream game is **0.3.0** (this repo's own version is **0.19.3**; the release tag spells both halves, `v0.19.3-0.3.0`): it adds stand-ins for operators you do not own (补位), a custom squad (自选编队), Chinese / English / Japanese / Korean / Traditional Chinese, configurable hotkeys and a ~22 MB lite bundle, plus a batch of rule fixes checked against the official data and PRTS; 0.2.2 makes an operator's potential and cultivation a per-operator, per-player runtime setting (full potential by default), adds the Japanese voice track and an on-device statistics page; **0.2.3** adds the six-star operator 克莱门莎 (three skills, two talents), the 黍「好时节」 and 乌尔比安「前路」 modules, a four-step interface text size, a per-operator dub language, add-to-home-screen, a pre-match reroll and resume-last-match, plus a batch of rule and interface fixes; **0.2.4** brings the official shared card pool and team-wide item stock (double for co-op, a few special items exempt; normal and advanced items take 1 and 2 shares, the shop display takes none, and consuming, destroying, selling or eliminating all return them), fixes the Raid reselect after a revive and lets Raid land on a normal deployable tile of an empty half in multiplayer boss / hidden-boss fights (#475), and corrects 克莱门莎's S2 splash, the damage sharing of 浊心斯卡蒂 with 坚守, 哈洛德 S2's elemental-injury check, the four adjacent tiles of 涤火杰西卡's shield, the family crest's first hit after stealth ends and 松果's per-deployment S2 growth, with the Japanese interface on the official client's wording — **0.2.5** splits the 驭械术师 drone into a body hit plus a separate ramped addition (洛洛 S2 keeps its lock outside her range, a redeploy resets the ramp), rounds hit tiles half to even and holds an enemy blocked at the field edge on the edge tile, adds the official damage numbers (off by default), the bond-layer cue, random boss partners and a Touch team medic that survives its holder, and stops the shared stock from blocking a fixed gift — **0.2.6** lightens what the hosting PC uploads (no BGM download while the music is silent, WebSocket messages from 1 KB compressed, content-hashed asset URLs with a year of caching, brotli, the tutorial pages as WebP, and `/healthz?traffic=1` plus a downloads line in the diagnostics), restores the official scene light values, draws the device slabs the official scenes lack, hides the strategy draft's skip button from the last player who has not picked, replays the prep Start animation and landing sound at the start of every round, adds the optional 设置「弹药数量」 (off by default) and fixes the cut-off models and stray impostor pixels of a crowded field (#557 / #549 / #569 / #546 / #416 / #552 / #542) — see [CHANGELOG.md](CHANGELOG.md). Download the all-in-one bundle from [Releases](../../releases/latest), install Node.js 22 or 24, then double-click `scripts\start-windows.bat` (Windows) or run `./scripts/start.sh` (macOS / Linux) and open <http://localhost:3000>. From source: `npm install && npm run setup && npm start` (setup downloads ~550 MB of art from public mirrors, the emotes and the how-to-play pages included; the official 3D board, some official HUD icons, two enemy models and 39 summon models are extracted from a local Arknights client — without one the game uses the 2D board and look-alike stand-ins, and a server can copy `public/assets/local/` and `data/local-assets.json` from the release bundle of the same version). Create a co-op room and share the 4-letter key or the `?room=KEY` link; on a LAN use the address printed at start, otherwise a virtual-LAN tool, a tunnel or a VPS — see [docs/DEPLOY.md](docs/DEPLOY.md).
 - **Run:** download the full bundle `Stronghold-Protocol-v<version>.zip` (~505 MB, all the art inside, the Chinese and Japanese operator voices included) from [Releases](../../releases/latest) — or the lite one, `…-lite.zip` (~22 MB), which downloads the art (~550 MB) on its first start; from 0.2.1 on, `…-update.zip` holds only the files changed since the earlier 0.2.x releases: stop the server, extract it over an existing 0.2.x folder and start again (the first start deletes the files the new version dropped and verifies the install) — install Node.js 22 or 24, then double-click `scripts\start-windows.bat` (Windows) or run `./scripts/start.sh` (macOS / Linux) and open <http://localhost:3000>. From source: `npm install && npm run setup && npm start` (setup downloads ~550 MB of art from public mirrors, the emotes and the how-to-play pages included; the official 3D board, some official HUD icons, two enemy models and 39 summon models are extracted from a local Arknights client — without one the game uses the 2D board and look-alike stand-ins (the summons show their avatars), and a server can copy `public/assets/local/` and `data/local-assets.json` from the full bundle of the same version).
-- **Languages:** Chinese (the default), English, 日本語, 한국어 and 繁體中文 — switch on the title screen or in Settings. Game texts come from the official clients; the Japanese, Korean and Traditional Chinese interface strings are machine translations (corrections welcome: [docs/I18N.md](docs/I18N.md)).
+- **Languages:** **Simplified Chinese only** — it is the one maintained language (the owner's decision of 2026-11-12), so a UI string is written once, in Chinese, and owes no translation. The English / 日本語 / 한국어 / 繁體中文 packs that shipped in 0.2.0 are still in `public/i18n/`, still switchable on the title screen and in Settings, and **frozen**: a string added since then shows in Chinese under them. Mechanism, history and the leftover gates: [docs/I18N.md](docs/I18N.md) §5.
 - **Play with friends:** create a co-op room and share the 4-letter key or the `?room=KEY` link. On a LAN, use the address printed at start; otherwise use a virtual-LAN tool, a tunnel or a VPS — see [docs/DEPLOY.md](docs/DEPLOY.md).
 - **What does *not* work yet** (this part matters as much as the list above): `pack.json.behaviour` — declaring a rule switch — has a **working, guarded channel and a table with 4 entries in it**: `BEHAVIOUR_SWITCHES` holds `shopBias` / `prepLoadout` / `morphPairing` / `unequip`, so a switch that is not in the table (or an option that is not) is still refused wholesale with `BEHAVIOUR_UNKNOWN_SWITCH` / `BEHAVIOUR_UNKNOWN_OPTION`, because a switch is only ever added together with its engine-side implementation point. A pack **cannot** overwrite engine files (`data/**`, `server/sim/**`) or name arbitrary paths — that is deliberate, not pending. The engine **has** a mod registry, but the **editor is not wired to it** yet, so today only the CLI, the manager's `list` and one start-up log line show enable / disable. **`server.modules[].channels` exists** (the field set is `id` / `entry` / `uses` / `write` / `channels`; at most 8 channels per module, and every one of them must also be declared by one of the pack's own `client.panels[].messages` — `MODULES_UNKNOWN_CHANNEL` — with `matchClass` required as its receiver). There is **no hot reload** — a changed pack needs a server restart. There is **no remote catalogue**: a client syncs only from the server it is connected to. The submission site accepts **only a `pack.json` at the zip root** (a wrapped zip gets HTTP 400, even though the engine's own installer takes both). Documentation-only packs are **not published** — they stay pending rather than being rejected. Browser end-to-end suites are off by default and **silently skip** without Chrome. And the game cannot run on serverless or static hosting. See [还不能做什么](#还不能做什么).
 - **Disclaimer:** not affiliated with or endorsed by Hypergryph or Yostar. All Arknights names, art, audio, text and data are © their respective owners and are **not** covered by this project's GPL licence. For study and personal non-commercial use only — no selling, paid distribution, paid servers or monetisation of any kind. Content will be removed on request of the rights holders. Provided "as is", without warranty.

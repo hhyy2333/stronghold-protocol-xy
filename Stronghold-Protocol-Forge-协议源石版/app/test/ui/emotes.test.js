@@ -269,7 +269,7 @@ describe('public/js/ui/emotes.js helpers', () => {
 
   test('pager helpers: clamp, swipe threshold, remembered theme', async () => {
     const { clampPage, swipeStep, themeIndex, lastThemeIndex, rememberTheme } = await import('../../public/js/ui/emotes.js');
-    assert.deepEqual([clampPage(-3), clampPage(2), clampPage(99), clampPage('x'), clampPage(2.7)], [0, 2, 5, 0, 2]);
+    assert.deepEqual([clampPage(-3), clampPage(2), clampPage(99), clampPage('x'), clampPage(2.7)], [0, 2, 8, 0, 2]); // 9 pages: the official 6 + this fork's 3 (test/ui/emotes-custom.test.js)
     assert.deepEqual([swipeStep(-60), swipeStep(60), swipeStep(-10), swipeStep(0), swipeStep(-40)], [1, -1, 0, 0, 1]);
     assert.equal(themeIndex('emoticon_foolsday_amiya'), 4);
     assert.equal(themeIndex('nope'), 0);
@@ -501,7 +501,8 @@ describe('public/js/ui/emotes.js helpers', () => {
     assert.equal(Number.isFinite(panel), true, '.ewheel__panel declares a z-index');
     // every ambient panel that shares the bottom-left corner (or any other HUD panel) must sit below the popup
     const AMBIENT = [
-      ['public/css/screens/game.css', '.chatpanel', 'the free-text chat log'],
+      // 局内聊天（业主 2026-10-16）：真正的挂载点是 game.js 的 `.gm__chatlog`（复用 room 屏的 ChatPanel）
+      ['public/css/screens/game.css', '.gm__chatlog', 'the free-text chat log'],
       ['public/css/screens/game-panels.css', '.dmgrep', 'the damage report (same corner)'],
       ['public/css/screens/game-panels.css', '.tarena', 'the test-field panel'],
       ['public/css/screens/game-panels.css', '.dpanel', 'the operator detail card'],

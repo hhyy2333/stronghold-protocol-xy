@@ -77,8 +77,14 @@ test('merge with a full hand and a full temp: the elite takes its deployed copy\
   const itA = giveItem(m, ps, 'chess_item_1_01_e_a');
   const itB = giveItem(m, ps, 'chess_item_2_04_e_a');
   ps.hand.fill(null);
+  // act3（业主 2026-11-11）：装备住【装备专用整备区】itemBench / itemTemp（官方教程 key_auto_chess_hand_equip_tile：
+  // 「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）—— `giveItem` 不再把它们放进干员手牌，所以旧写法的
+  // `ps.hand.fill(null)` 根本清不掉，同一 uid 会既在整备区又挂在干员身上（invariants: duplicate uid / owns 2 copies）。
+  // 这里显式把它们从整备区搬到两名干员身上，保持这条测试原本的 setup（两件随干员被消耗、随合并返还的装备）。
+  for (const it of [itA, itB]) { const loc = ps.find(it.uid); if (loc) ps._detach(loc); }
   a.items.push(itA);
   b.items.push(itB);
+  ps.recompute();
   const fillers = [2, 3, 4].flatMap((t) => chessOfTier(t)).filter((c) => m.pool.has(c) && c !== id);
   assert.ok(fillers.length >= 15);
   for (let i = 0; i < 10; i++) give(m, ps, fillers[i], 'hand', i);
@@ -97,8 +103,15 @@ test('merge with a full hand and a full temp: the elite takes its deployed copy\
   // `stow`（手牌 / 无限长的临时整备区），**不**挂在精英身上。这句原先断言「kept on it」，是移植前那棵树的行为
   // （业主 2026-10-21「查」）。
   assert.deepEqual(elite.items, [], 'the returned equipment does not stay on the elite');
-  const returned = [...ps.hand, ...ps.temp].filter((p) => p && ['chess_item_1_01_e_a', 'chess_item_2_04_e_a'].includes(p.id)).map((p) => p.id).sort();
-  assert.deepEqual(returned, ['chess_item_1_01_e_a', 'chess_item_2_04_e_a'], 'both returned items are stowed (hand or the overflow queue)');
+  // act3（业主 2026-11-11）语义 3：卖干员 / 晋级 / 合并回收的装备回【装备专用整备区】，不再与干员共用一个存放区。
+  // 官方教程 key_auto_chess_hand_equip_tile：「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」。
+  // 旧断言只在 hand / temp 里找这两件，于是它们看起来"凭空消失"了（装备现在住 itemBench / itemTemp）。
+  const returned = ps.itemPieces().filter((p) => ['chess_item_1_01_e_a', 'chess_item_2_04_e_a'].includes(p.id)).map((p) => p.id).sort();
+  assert.deepEqual(returned, ['chess_item_1_01_e_a', 'chess_item_2_04_e_a'], 'both returned items are stowed in the equipment bench');
+  for (const it of ps.itemPieces()) if (['chess_item_1_01_e_a', 'chess_item_2_04_e_a'].includes(it.id)) {
+    assert.equal(ps.find(it.uid).area, 'itembench', `${it.id} sits in the visible bench`);
+  }
+  assert.equal([...ps.hand, ...ps.temp].filter((x) => x && x.kind === 'item').length, 0, 'no equipment in the operator hand / temp');
   checkInvariants(m);
   m.dispose();
 });
@@ -268,7 +281,7 @@ test('garrisonHooks widens a garrison to extra hooks ("<进入休整期时><休�
   m.dispose();
 });
 
-test('ctx.offerItems queues an item offer; g.reward takes the item (a full hand refuses it, also when it would merge)', () => {
+test('ctx.offerItems queues an item offer; g.reward takes it into the equipment bench (a full operator hand no longer refuses it)', () => {
   const reg = builtins();
   const { m, ps } = prepSolo({ seed: 913, registry: reg });
   const ctx = makeCtx(m, ps, { kind: 'band', key: 'band:test' }, 'onLevelUp');
@@ -276,18 +289,27 @@ test('ctx.offerItems queues an item offer; g.reward takes the item (a full hand 
   assert.equal(ctx.offerItems(['nope']), false);
   const view = ps.privateView().shop.rewardOffer;
   assert.deepEqual(view.slots.map((s) => [s.kind, s.id, s.price]), [['item', 'chess_item_1_01_e_a', 0], ['item', 'chess_item_2_03_e_a', 0]]);
+  // 干员手牌塞满 10 张（HAND_SIZE）——旧口径下装备奖励在这里就该 HAND_FULL
   const fillers = chessOfTier(1).filter((c) => m.pool.has(c));
   for (let i = 0; i < 9; i++) give(m, ps, fillers[i], 'hand', i);
-  giveItem(m, ps, 'chess_item_1_01_e_a', 'hand', 9);
-  assert.equal(ps.completesItemMerge('chess_item_1_01_e_a'), true);
-  assert.equal(m.handle('p_0', { t: 'g.reward', idx: 0 }).error, 'HAND_FULL', 'refused although it would merge (PRTS 卫戍协议/帮助 §手牌区)');
-  ps.hand[0] && ps.returnCopies(ps.hand[0]);
-  ps.hand[0] = null;
-  ps.recompute();
-  assert.deepEqual(m.handle('p_0', { t: 'g.reward', idx: 1 }), { ok: true });
-  assert.ok(ps.hand.some((p) => p && p.id === 'chess_item_2_03_e_a'));
-  assert.equal(ps.offers.length, 0);
+  give(m, ps, chessOfTier(1).find((c) => m.pool.has(c) && !fillers.slice(0, 9).includes(c)), 'hand', 9);
+  assert.equal(ps.hand.filter(Boolean).length, 10, 'the operator hand is full');
+  const handBefore = ps.hand.filter(Boolean).map((x) => x.uid).join(',');
+  // act3（业主 2026-11-11）语义 4：买装备 / 装备奖励 / 复制卡复制的装备都不受干员手牌满限制 —— 装备有自己的整备区。
+  // 官方教程 key_auto_chess_hand_equip_tile：「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」。
+  // 旧断言「手牌满 ⇒ HAND_FULL（哪怕会合成）」是共用存放区时代的规则，已作废。
+  assert.deepEqual(m.handle('p_0', { t: 'g.reward', idx: 0 }), { ok: true }, 'a full operator hand no longer refuses an equipment reward');
+  const got = ps.itemBench.filter(Boolean).find((x) => x.id === 'chess_item_1_01_e_a');
+  assert.ok(got, 'the reward landed in the visible equipment bench');
+  assert.equal(ps.find(got.uid).area, 'itembench', 'its region is the equipment bench, not the hand');
+  assert.equal(ps.hand.filter(Boolean).map((x) => x.uid).join(','), handBefore, 'the operator hand is untouched (装备不占干员手牌)');
+  // 一次 offer 只取一件（pick 之后整张 offer 出队），第二张必须重新上架 —— 再取一次同样不受满手牌限制
+  assert.equal(ps.offers.length, 0, 'the offer left the queue after the pick');
+  assert.ok(!ps.itemPieces().some((x) => x.id === 'chess_item_2_03_e_a'), 'the other slot of that offer was not taken');
   assert.equal(m.handle('p_0', { t: 'g.reward', idx: 0 }).error, 'BAD_TARGET', 'the offer is gone');
+  assert.equal(ctx.offerItems(['chess_item_2_03_e_a']), true);
+  assert.deepEqual(m.handle('p_0', { t: 'g.reward', idx: 0 }), { ok: true }, 'a second equipment reward still needs no hand slot');
+  assert.ok(ps.itemBench.some((x) => x && x.id === 'chess_item_2_03_e_a'), 'the second reward is in the bench too');
   checkInvariants(m);
   m.dispose();
 });
@@ -432,6 +454,38 @@ test('the rule auditor flags an LP loss that does not match the leaks (engine re
   assert.ok(audit.checks > 10);
   m.dispose();
 });
+
+// 背水一战（协议源石 hex_lastditch）的「锁血」窗口：settle.js 的 lpLockedIn 在这几回合把 LP 损失压成 0，审计必须读同一条
+// 规则（hextech.js lpLockUntilOf 读 ps.effects 里 params.lastDitch.window，由 applyHexExtras 在选卡时写入）。
+// 旧口径「loss 恒等于 min(cap, counted)」会把一个合法的锁定回合报成 lost-LP bug（seed 933 R4 就是这样红的：p_0 在 R3
+// 抽到背水一战 ⇒ window 4，R4 漏 1 只却扣 0 LP）。
+test('the rule auditor honours 背水一战 锁血: a locked round charges no LP, and a charge inside it is flagged', () => {
+  const script = (b) => (b.kind === 'normal' ? { leaks: Object.fromEntries(b.players.map((p) => [p, 2])) } : {});
+  // ① 锁血回合（window 1 = R1）：漏 2 只，LP 必须一动不动，且审计不报
+  const h1 = makeMatch({ mode: 'coop', humans: 2, seed: 924, fake: true, script }).start();
+  h1.ps('p_0').effects.push({ key: 'hex:hex_lastditch', params: { lastDitch: { window: 1 } } });
+  const a1 = attachAudit(h1.m);
+  h1.toPrep(1);
+  const lp0 = h1.ps('p_0').lp;
+  h1.drive(() => h1.m.phase === PHASE.PREP && h1.m.round === 2);
+  assert.equal((h1.m.lastResults.get('p_0').leaked || []).filter((l) => l.counted !== false).length, 2, 'the locked round had 2 counted leaks');
+  assert.equal(h1.ps('p_0').lp, lp0, 'the locked round charged no LP');
+  assert.deepEqual(a1.violations, [], a1.violations.join('\n'));
+  h1.m.dispose();
+  // ② 同一个锁定回合里真扣了 LP：审计必须报（否则锁血会变成掩盖引擎回归的挡箭牌）
+  const h2 = makeMatch({ mode: 'coop', humans: 2, seed: 924, fake: true, script }).start();
+  h2.ps('p_0').effects.push({ key: 'hex:hex_lastditch', params: { lastDitch: { window: 1 } } });
+  const m2 = h2.m;
+  const orig = m2.settle.bind(m2);
+  m2.settle = (plan, res) => { const r = orig(plan, res); h2.ps('p_0').lp -= 1; return r; };
+  const a2 = attachAudit(m2);
+  h2.toPrep(1);
+  h2.drive(() => m2.phase === PHASE.PREP && m2.round === 2);
+  assert.ok(a2.violations.some((x) => /p_0: lost 1 LP in a 锁血 round/.test(x)), a2.violations.join('\n'));
+  assert.ok(!a2.violations.some((x) => x.includes('p_1')), 'p_1 is fine');
+  m2.dispose();
+});
+
 
 test('audited FakeBattle matches (all phases incl. 联防, 机变, Final Assault) report no violations', () => {
   for (const [n, seed] of [[1, 930], [2, 931], [3, 932], [4, 933]]) {

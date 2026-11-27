@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import { makeMatch, give, giveItem, DATA } from '../match/harness.js';
 import { createRegistry } from '../../server/match/effectsMeta.js';
 import { triggerGainEffects } from '../../server/sim/content/garrisons.js';
+// act3 乌啾 303 的转化在战斗收尾做：临时层数住在【乌萨斯】盟约模块里
+import { makeBattle, chessRec, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
+import { tempLayersOf } from '../../server/sim/content/bonds/ursus.js';
 
 const QUIET = { warn() {}, error() {}, info() {} };
 const REG = createRegistry({ log: QUIET });
@@ -67,7 +70,10 @@ function setup(seed = 70) {
   const gainsNow = () => Object.fromEntries(Object.entries(gains).filter(([, v]) => v > 0));
   return { h, m, ps, activate, active, L, G, gainsNow, prepEnd, roundStart, acquire, sell };
 }
-const handItems = (ps) => [...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item').map((p) => p.id);
+// 装备住在【装备专用整备区】（业主 2026-11-11「act3的装备有个专门的装备放置区，不再与干员共用一个存放区」；
+// 官方教程 key_auto_chess_hand_equip_tile「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）：
+// 可见 itemBench 5 格 + 无界 itemTemp；干员的 hand / temp 里永远没有装备。
+const handItems = (ps) => [...ps.itemBench, ...ps.itemTemp, ...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item').map((p) => p.id);
 const handChess = (ps) => [...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'chess').map((p) => p.id);
 /** Normal-item equivalents of `itemId` held (a golden item counts as its merge count). */
 function itemUnits(ps, itemId) {
@@ -247,6 +253,9 @@ test('SERVER_ADD_BOND_CHESS_ALL at prep start / end (赫默 / 蒂比 80, 伊内�
     for (const { gid, g, owners } of idsOf(ev, 'SERVER_ADD_BOND_CHESS_ALL')) {
       for (const owner of owners) {
         const bonds = CH(owner).bonds;
+        // 退出 act3 的棋子（tools/act3-bonds.mjs 的 ACT3_RETIRED_CHESS，例如 蒂比 80）被隐藏且 bondIds 清空，
+        // 她们对这条特质没有「自身盟约」可加 —— 覆盖由同 id 的其它持有者（赫默 chess_char_2_02_a）提供。
+        if (!bonds.length) { cover(gid); continue; }
         const s = setup();
         give(s.m, s.ps, owner, 'board', [10, 4]);
         s.activate(...bonds.slice(0, 1));
@@ -295,6 +304,39 @@ test('SERVER_ADD_BOND_METHOD round_gain_char (小满 31, 山 34, 夕 119): opera
   s.prepEnd();
   const onGain = s.ps.shop.level + (CH('chess_char_1_02_a').bonds.includes('yanShip') ? 2 : 0); // 惊蛰 / 角峰 获得时
   assert.deepEqual([s.G('arcaneShip'), s.G('yanShip')], [8, 8 + onGain], '2 gained × 4');
+});
+
+test('风絮 316（real data）: round_gain_char 按**本回合累计**封顶 16 / 32（不是单次），且每回合重置', () => {
+  for (const [gid, owner, multi, cap] of [['garrison_316_a', 'chess_char_3_80_a', 2, 16], ['garrison_316_b', 'chess_char_3_80_b', 4, 32]]) {
+    // 记录（真数据）：add_method / bond 清单 / multi / 上限键都照读
+    assert.equal(GR(gid).bbStr.add_method, 'round_gain_char', gid);
+    assert.equal(GR(gid).bb.max, cap, `${gid}: 上限写在 bb.max`);
+    assert.equal(GR(gid).bb.multi, multi, gid);
+    const bonds = ids(GR(gid).bbStr.bond);
+    assert.deepEqual(bonds, ['yanShip', 'docShip'], gid);
+    const s = setup();
+    give(s.m, s.ps, owner, 'board', [10, 4]);
+    s.activate(...bonds);
+    const total = (n) => Object.fromEntries(bonds.map((b) => [b, n]));
+    // 本回合 3 名 → 3 × multi（还没到上限）
+    s.ps.round.gainedChess = 3;
+    s.prepEnd();
+    onlyGains(s, total(3 * multi), `${gid}: 3 名`);
+    // 同一回合涨到 10 名 → 累计 min(10×multi, cap)，只补差额
+    s.ps.round.gainedChess = 10;
+    s.prepEnd();
+    onlyGains(s, total(Math.min(10 * multi, cap)), `${gid}: 同一回合涨到 10 名，累计封顶 ${cap}`);
+    // 再涨到 12 名：已经在上限，一分不加
+    s.ps.round.gainedChess = 12;
+    s.prepEnd();
+    onlyGains(s, total(cap), `${gid}: 已到上限，不再涨`);
+    // 下一回合：计数器归零 → 又能加（2 名 × multi）
+    s.m.round = 2;
+    s.ps.round = { refreshes: 0, buys: 0, sells: 0, spent: 0, gainedChess: 2, arts: 0, fundsGained: 0 };
+    s.prepEnd();
+    onlyGains(s, total(cap + 2 * multi), `${gid}: 新回合重置后再加 ${2 * multi}`);
+    cover(gid);
+  }
 });
 
 test('SERVER_ADD_BOND_METHOD same_bond_diff_lv (薄绿 48, 维娜 53 维多利亚 / 54 奇迹): distinct tiers on the board × multi', () => {
@@ -386,22 +428,43 @@ test('号角 61: the top active bond + multi per distinct tier of its members on
   assert.deepEqual([GR('garrison_61_a').bb.multi, GR('garrison_61_b').bb.multi], [2, 4]);
 });
 
-test('流明 57: every hand operator adds +N to each of its ACTIVE bonds', () => {
-  for (const { gid, g, owners } of idsOf('SERVER_PREP_FIN', 'SERVER_ADD_BOND_IN_HAND')) {
-    for (const owner of owners) {
-      const s = setup();
-      give(s.m, s.ps, owner, 'board', [10, 4]);
-      give(s.m, s.ps, 'chess_char_1_03_a', 'hand');                  // 惊蛰 炎
-      give(s.m, s.ps, 'chess_char_2_04_a', 'hand');                  // 小满 炎 + 灵巧 (inactive)
-      s.activate('yanShip');
-      s.prepEnd();
-      onlyGains(s, { yanShip: 2 * g.bb.count }, `${gid} ${owner}`);
-    }
+test('流明 340 SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR（显式盟约清单）: 战斗结束时按存活干员数给【伊比利亚】【聚合】加层，无上限', () => {
+  // 数据侧把流明的「手牌计数」换成了和 318 同一族的口径：bbStr.bond 写成**具体两条**（不是 SELF），也没有 max_count
+  for (const gid of ['garrison_340_a', 'garrison_340_b']) {
+    assert.equal(GR(gid).effectKey, 'SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR', gid);
+    assert.equal(GR(gid).eventType, 'SERVER_BATTLE_FIN', gid);
+    assert.deepEqual(ids(GR(gid).bbStr.bond), ['iberiaShip', 'docShip'], gid);
+    assert.equal(GR(gid).bb.max_count, undefined, `${gid}: 没有每场上限`);
     cover(gid);
   }
-  assert.deepEqual([GR('garrison_57_a').bb.count, GR('garrison_57_b').bb.count], [2, 4]);
+  const run = (gid, alive) => {
+    const chess = {};
+    const units = [];
+    chess.lumen_a = { ...chessRec({ id: 'lumen_a', bonds: ['iberiaShip'], skill: null, stats: { atk: 0, maxHp: 100000, def: 0 } }), garrisonIds: [gid] };
+    units.push({ chessId: 'lumen_a', row: 12, col: 2 });
+    for (let i = 1; i < alive; i++) {
+      const id = `l${i}_a`;
+      chess[id] = chessRec({ id, bonds: ['iberiaShip'], skill: null, stats: { atk: 0, maxHp: 100000, def: 0 } });
+      units.push({ chessId: id, row: 12, col: 2 + i });
+    }
+    const h = makeBattle({
+      seed: 5, autoFinish: false, timeLimit: 60,
+      defs: { chess, enemies: { e_dummy: enemyRec({ key: 'e_dummy', hp: 1e8, speed: 0 }) } },
+      units,
+      bonds: { iberiaShip: { count: 3, active: true, tier: 1, layers: 0 }, docShip: { count: 3, active: true, tier: 2, layers: 0 }, yanShip: { count: 3, active: true, tier: 1, layers: 0 } },
+      enemies: [{ key: 'e_dummy', time: 0, pos: [9, 9] }],
+    });
+    h.step(1);
+    h.b.forceEnd('forced');
+    const b = h.b.getPlayer('p1').bonds;
+    return { iberia: b.iberiaShip.layers, doc: b.docShip.layers, yan: b.yanShip.layers };
+  };
+  // 3 名存活：a +1×3 = 3；b +2×3 = 6；记录里没写到的盟约（yanShip）不动
+  assert.deepEqual(run('garrison_340_a', 3), { iberia: 3, doc: 3, yan: 0 }, '340_a: 3 名存活');
+  assert.deepEqual(run('garrison_340_b', 3), { iberia: 6, doc: 6, yan: 0 }, '340_b: 3 名存活');
+  // 没有 max_count ⇒ 不封顶（棋盘一行 9 格 ⇒ 9 名存活 → 9 / 18，都超过 318 那档的 9 上限口径）
+  assert.deepEqual(run('garrison_340_a', 9), { iberia: 9, doc: 9, yan: 0 }, '340_a: 无上限（9 名存活 ⇒ 9 层）');
 });
-
 test('SERVER_ADD_BOND_POSITION (断崖 / 见行者 47 behind, 引星棘刺 79 front, 空弦 150 front at round start): each target operator', () => {
   for (const [ev, run] of [['SERVER_PREP_FIN', 'prepEnd'], ['SERVER_PREP_START', 'roundStart']]) {
     for (const { gid, g, owners } of idsOf(ev, 'SERVER_ADD_BOND_POSITION')) {
@@ -465,16 +528,99 @@ test('coin / refresh counters: 溯光星源 121 per 3 spent, 阿罗玛 122 / 安
     }
     cover(gid);
   }
+  // 【伊比利亚】新一批特质（官方 act3）：322 海沫（自身售出价格递增）、326 温蒂（售出价格固定）、
+  // 324 旅骨（自身与身前一格按售出价格加层）、332 棘刺（场上售出价格之和加层，每回合上限）。
+  // 售出口径：基础价 = `gd.sellPrice(id)`（经济表 chessSell，本作每阶 1）。
+  const sellGain = (s, piece) => {
+    const before = s.ps.funds;
+    s.sell(piece);
+    return s.ps.funds - before;
+  };
+  const pick = (s, id) => [...s.ps.board.values()].find((q) => q && q.kind === 'chess' && q.id === id);
+
+  // 322 海沫：<休整期结束时>自身售出价格 +count，加价上限 bb.max（a：+1 至多 3 ⇒ 最高 4；b：+2 至多 7 ⇒ 最高 8）
+  for (const [gid, owner, per, cap, top] of [['garrison_322_a', 'chess_char_3_90_a', 1, 3, 4], ['garrison_322_b', 'chess_char_3_90_b', 2, 7, 8]]) {
+    assert.equal(GR(gid).bb.count, per, gid);
+    assert.equal(GR(gid).bb.max, cap, gid);
+    // 一次休整期结束：卖出价 = 基础 1 + per
+    const s = setup();
+    give(s.m, s.ps, owner, 'board', [10, 4]);
+    s.prepEnd();
+    assert.equal(sellGain(s, pick(s, owner)), 1 + per, `${gid}: 一次 +${per}`);
+    // 叠到上限就不再涨（至多 top）
+    const t = setup();
+    give(t.m, t.ps, owner, 'board', [10, 4]);
+    for (let i = 0; i < 6; i++) t.prepEnd();
+    assert.equal(sellGain(t, pick(t, owner)), top, `${gid}: 封顶在 ${top}`);
+    cover(gid);
+  }
+
+  // 326 温蒂：售出价格固定为 bb.price（3 / 精锐 6）
+  for (const [gid, owner, price] of [['garrison_326_a', 'chess_char_4_60_a', 3], ['garrison_326_b', 'chess_char_4_60_b', 6]]) {
+    assert.equal(GR(gid).bb.price, price, gid);
+    const s = setup();
+    give(s.m, s.ps, owner, 'board', [10, 4]);
+    assert.equal(sellGain(s, pick(s, owner)), price, `${gid}: 固定 ${price}`);
+    cover(gid);
+  }
+
+  // 324 旅骨：<休整期结束时>自身 + 身前一格，各按自己的售出价格 × multi 加层
+  for (const [gid, owner, multi] of [['garrison_324_a', 'chess_char_3_91_a', 1], ['garrison_324_b', 'chess_char_3_91_b', 2]]) {
+    assert.equal(GR(gid).bb.multi, multi, gid);
+    const s = setup();
+    give(s.m, s.ps, owner, 'board', [10, 4]);
+    give(s.m, s.ps, 'chess_char_5_60_a', 'board', [10, 5]); // 身前一格（同行右边）
+    give(s.m, s.ps, 'chess_char_6_14_a', 'board', [11, 8]); // 远处，不该被算
+    s.activate('iberiaShip');
+    s.prepEnd();
+    // 两人各自售出价 1 ⇒ 各 +1×1×multi
+    assert.equal(s.G('iberiaShip'), 2 * multi, `${gid}: 自身 + 身前一格各 ${multi} 层`);
+    // 身前一格没人：只加自己
+    const alone = setup();
+    give(alone.m, alone.ps, owner, 'board', [10, 4]);
+    alone.activate('iberiaShip');
+    alone.prepEnd();
+    assert.equal(alone.G('iberiaShip'), multi, `${gid}: 身前一格没人 → 只加自己`);
+    cover(gid);
+  }
+
+  // 332 棘刺：<休整期结束时>场上所有干员售出价格之和 × multi，每回合至多 bb.max
+  for (const [gid, owner, multi, cap] of [['garrison_332_a', 'chess_char_5_61_a', 1, 12], ['garrison_332_b', 'chess_char_5_61_b', 2, 24]]) {
+    assert.equal(GR(gid).bb.multi, multi, gid);
+    assert.equal(GR(gid).bb.max, cap, gid);
+    const s = setup();
+    give(s.m, s.ps, owner, 'board', [10, 4]);
+    const fillers = plain((c) => c !== owner).slice(0, 4);
+    for (let i = 0; i < fillers.length; i++) give(s.m, s.ps, fillers[i], 'board', [10 + (i % 3), 6 + i]);
+    s.activate('iberiaShip');
+    const pieces = [...s.ps.board.values()].filter((q) => q && q.kind === 'chess').length;
+    s.prepEnd();
+    assert.equal(s.G('iberiaShip'), Math.min(pieces * multi, cap), `${gid}: ${pieces} 名 × ${multi}`);
+    // 同一回合再触发一次：每回合累计已到上限，一分不加
+    s.prepEnd();
+    assert.equal(s.G('iberiaShip'), Math.min(pieces * multi, cap), `${gid}: 同回合不重复加`);
+    // 封顶
+    const big = setup();
+    give(big.m, big.ps, owner, 'board', [10, 4]);
+    const many = plain((c) => c !== owner).slice(0, 13);
+    for (let i = 0; i < many.length; i++) give(big.m, big.ps, many[i], 'board', [10 + (i % 3), 6 + (i % 4)]);
+    big.activate('iberiaShip');
+    big.prepEnd();
+    assert.equal(big.G('iberiaShip'), cap, `${gid}: 封顶 ${cap}`);
+    cover(gid);
+  }
   for (const { gid, g, owners } of idsOf('SERVER_REFRESH_SHOP', 'SERVER_GAIN_BOND_LAYER_BY_REFRESH_CNT')) {
     for (const owner of owners) {
       for (const where of ['hand', 'board']) {
         const s = setup();
         give(s.m, s.ps, owner, where, where === 'board' ? [10, 4] : null);
-        s.activate(g.bbStr.bond);
+        // bbStr.bond 可能是逗号分隔的多个盟约（act3 复奏 311 = 叙拉古 + 莱塔尼亚），每个都 +layer
+        const bonds = ids(g.bbStr.bond);
+        s.activate(...bonds);
         assert.deepEqual(s.m.handle('p_0', { t: 'g.refresh' }), { ok: true });
-        assert.equal(s.G(g.bbStr.bond), g.bb.layer, `${gid} ${where}`);
+        for (const b of bonds) assert.equal(s.G(b), g.bb.layer, `${gid} ${where} ${b}`);
         s.m.handle('p_0', { t: 'g.refresh' });
-        assert.equal(s.G(g.bbStr.bond), g.bb.layer, 'only the first refresh of the round');
+        for (const b of bonds) assert.equal(s.G(b), g.bb.layer, 'only the first refresh of the round');
       }
     }
     cover(gid);
@@ -787,12 +933,14 @@ test('regression: 瑰盐 82 (hidden) triggers the top-most (highest row: row 0 i
   for (const { gid, owners } of idsOf('SERVER_CHESS_SOLD', 'SERVER_TRIGGER_ANOTHER')) {
     for (const owner of owners) {
       const u = setup();
-      give(u.m, u.ps, 'chess_char_2_17_a', 'board', [11, 3]);         // 折桠 坚守 +4 — upper row
+      // 折桠（chess_char_2_17_a）已按 act3 换成 garrison_184（转化临时层数），不再是「给某个盟约加层」的休整期特质，
+      // 这里改用这一轮新增的 折光（garrison_310：<休整期结束时>【莱塔尼亚】+4）当最上面那一格。
+      give(u.m, u.ps, 'chess_char_2_71_a', 'board', [11, 3]);         // 折光 莱塔尼亚 +4 — upper row
       give(u.m, u.ps, 'chess_char_1_20_a', 'board', [10, 9]);         // 雷蛇 不屈 +1 — lower row, further right
-      give(u.m, u.ps, 'chess_char_1_06_a', 'board', [11, 2]);         // 刺玫 upper row, left of 折桠
-      u.activate('steadShip', 'indomShip', 'victoriaShip');
+      give(u.m, u.ps, 'chess_char_1_06_a', 'board', [11, 2]);         // 刺玫 upper row, left of 折光
+      u.activate('lethaniaShip', 'indomShip', 'victoriaShip');
       u.sell(give(u.m, u.ps, owner, 'hand'));
-      onlyGains(u, { steadShip: 4 }, gid);
+      onlyGains(u, { lethaniaShip: 4 }, gid);
     }
     cover(gid);
   }
@@ -803,10 +951,11 @@ test('塞雷娅 99 / 白面鸮 86: the copier runs the front operator\'s prep-en
     for (const owner of owners) {
       const v = setup();
       give(v.m, v.ps, owner, 'board', [10, 4]);
-      give(v.m, v.ps, 'chess_char_2_17_b', 'board', [10, 5]);         // 折桠 精锐 坚守 +8
-      v.activate('steadShip');
+      // 折桠已换成 garrison_184（转化临时层数），这里同样改用 折光 精锐（garrison_310_b：<休整期结束时>【莱塔尼亚】+8）
+      give(v.m, v.ps, 'chess_char_2_71_b', 'board', [10, 5]);         // 折光 精锐 莱塔尼亚 +8
+      v.activate('lethaniaShip');
       v.prepEnd();
-      assert.equal(v.G('steadShip'), 16, `${gid}: 折桠 8 + copied 8`);
+      assert.equal(v.G('lethaniaShip'), 16, `${gid}: 折光 8 + copied 8`);
       const w = setup();
       give(w.m, w.ps, owner, 'board', [10, 4]);
       give(w.m, w.ps, 'chess_char_4_14_a', 'board', [10, 5]);         // 莱恩哈特 "自身已激活的盟约 +5" → the copier's own bonds
@@ -859,6 +1008,182 @@ test('风丸 93: only 2 copies merge into the elite', () => {
   s.acquire('chess_char_2_11_a');
   assert.ok([...s.ps.hand, ...s.ps.temp].some((p) => p && p.id === 'chess_char_2_11_b'));
   assert.equal(GR('garrison_93_a').eventType, 'IN_BATTLE');
+});
+
+test('act3 乌啾 303 SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR: 进入休整期时把临时层转成固定层（MetaFormat 不搬层，转化在战斗收尾那一刻）', () => {
+  // 记录本身：eventType 是 SERVER_BATTLE_FIN（本引擎的 GARRISON_HOOK 没有这一档），effectKey 必须有归属
+  for (const gid of ['garrison_303_a', 'garrison_303_b']) {
+    assert.equal(GR(gid).eventType, 'SERVER_BATTLE_FIN', gid);
+    assert.equal(GR(gid).bbStr.bond, 'ursusShip', gid);
+    assert.ok(REG.has('garrison:SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR'), `${gid}: 有注册的处理器`);
+    cover(gid);
+  }
+  // meta 侧不搬层：临时层数只活在战斗里（bonds/ursus.js 的 battle-scoped store），这里再搬一次就是双算
+  const s = setup();
+  give(s.m, s.ps, 'chess_char_3_70_a', 'board', [10, 4]);
+  s.activate('ursusShip');
+  s.prepEnd();
+  assert.deepEqual(s.gainsNow(), {}, 'meta 侧一层都不加');
+
+  // 战斗侧：击倒叠临时层 → battleEnd 时按「在场乌萨斯人数 × count」转化（多出来的临时层留着不转）
+  const run = (chessId, kills) => {
+    const h = makeBattle({
+      seed: 5, autoFinish: false, timeLimit: 60,
+      units: [
+        { chessId, row: 10, col: 4 },
+        { chessId: 'chess_char_2_17_a', row: 10, col: 5 },
+        { chessId: 'chess_char_2_70_a', row: 11, col: 4 },
+      ],
+      bonds: { ursusShip: { count: 3, active: true, tier: 1, layers: 0 } },
+      defs: { enemies: { e_dummy: enemyRec({ key: 'e_dummy', hp: 1e8, speed: 0 }) } },
+      enemies: [{ key: 'e_dummy', time: 0, pos: [9, 8] }],
+    });
+    h.step(1);
+    const killer = h.b.allyUnits.find((u) => u.kind === 'op' && u.defId === chessId);
+    const victim = h.b.units.find((u) => u.side === 'enemy');
+    for (let i = 0; i < kills; i++) h.b.emit('kill', { killer, victim });
+    const before = tempLayersOf(h.b, 'p1');
+    h.b.forceEnd('forced');
+    return { h, before, after: tempLayersOf(h.b, 'p1'), layers: h.b.getPlayer('p1').bonds.ursusShip.layers };
+  };
+  const a = run('chess_char_3_70_a', 2); // 2 层/杀 → 4 层临时；count 1 × 3 人 = 3 层可转
+  assert.equal(a.before, 4, '两杀 = 4 层临时');
+  assert.equal(a.layers, 3, '303_a: 转 3 层（3 名在场乌萨斯 × 1）');
+  assert.equal(a.after, 1, '剩下的 1 层临时层留着，不超转');
+  const b = run('chess_char_3_70_b', 2); // 303_b count 2 × 3 人 = 6 层可转
+  assert.equal(b.layers, 4, '303_b: 4 层临时全转（4 ≤ 3 × 2）');
+  assert.equal(b.after, 0, '临时层清零');
+  checkInvariants(a.h.b);
+  checkInvariants(b.h.b);
+});
+
+test('折桠 184 SERVER_CONVERT_TEMP_BOND: 休整期把 2 / 4 层临时层转成固定层（不足按实际、持有者不在场不转）', () => {
+  // 记录本身：eventType 是 SERVER_BATTLE_FIN（本引擎没有这一档派发），effectKey 必须有归属
+  for (const gid of ['garrison_184_a', 'garrison_184_b']) {
+    assert.equal(GR(gid).eventType, 'SERVER_BATTLE_FIN', gid);
+    assert.equal(GR(gid).effectKey, 'SERVER_CONVERT_TEMP_BOND', gid);
+    assert.equal(GR(gid).bbStr.bond, 'ursusShip', gid);
+    assert.ok(REG.has('garrison:SERVER_CONVERT_TEMP_BOND'), `${gid}: 有注册的处理器`);
+    cover(gid);
+  }
+  assert.equal(GR('garrison_184_a').bb.count, 2);
+  assert.equal(GR('garrison_184_b').bb.count, 4);
+  // meta 侧只登记、不搬层（临时层只活在战斗里）
+  const s = setup();
+  give(s.m, s.ps, 'chess_char_2_17_a', 'board', [10, 4]);
+  s.activate('ursusShip');
+  s.prepEnd();
+  assert.deepEqual(s.gainsNow(), {}, 'meta 侧一层都不加');
+
+  /**
+   * 一场战斗：折桠（holder 棋子）+ 两名乌萨斯成员（击倒叠临时层）+ 一个打不死的假人。
+   * kills 次击倒 → 临时层（一档 2 层/杀），然后结束战斗看转化。`holderDown` = 持有者被击倒（不在场）。
+   */
+  const run = (chessId, kills, { holderDown = false } = {}) => {
+    const h = makeBattle({
+      seed: 5, autoFinish: false, timeLimit: 60,
+      units: [
+        { chessId, row: 10, col: 4 },
+        // 真理（302 价格）/ 维伊（306 attrByBond）：两条都不加层，保证「临时层 = 击杀叠出来的那几层」干净
+        { chessId: 'chess_char_2_70_a', row: 10, col: 5 },
+        { chessId: 'chess_char_4_71_a', row: 11, col: 4 },
+      ],
+      bonds: { ursusShip: { count: 3, active: true, tier: 1, layers: 0 } },
+      defs: { enemies: { e_dummy: enemyRec({ key: 'e_dummy', hp: 1e8, speed: 0 }) } },
+      enemies: [{ key: 'e_dummy', time: 0, pos: [9, 8] }],
+    });
+    h.step(1);
+    const holder = h.b.allyUnits.find((u) => u.kind === 'op' && u.defId === chessId);
+    const killer = h.b.allyUnits.find((u) => u.kind === 'op' && u.defId === 'chess_char_4_71_a');
+    const victim = h.b.units.find((u) => u.side === 'enemy');
+    for (let i = 0; i < kills; i++) h.b.emit('kill', { killer, victim });
+    if (holderDown) h.b.kill(holder, null);
+    const before = tempLayersOf(h.b, 'p1');
+    h.b.forceEnd('forced');
+    return { before, after: tempLayersOf(h.b, 'p1'), layers: h.b.getPlayer('p1').bonds.ursusShip.layers, h };
+  };
+  // 184_a：count 2
+  const a1 = run('chess_char_2_17_a', 1); // 2 层临时 → 全转
+  assert.equal(a1.before, 2, '一杀 = 2 层临时');
+  assert.equal(a1.layers, 2, '184_a：转 2 层');
+  assert.equal(a1.after, 0, '临时层扣干净');
+  const a2 = run('chess_char_2_17_a', 2); // 4 层临时 → 只转 2，余 2
+  assert.equal(a2.before, 4);
+  assert.equal(a2.layers, 2, '184_a：最多转 2 层');
+  assert.equal(a2.after, 2, '多出来的临时层留着');
+  // 184_b：count 4
+  const b2 = run('chess_char_2_17_b', 2);
+  assert.equal(b2.layers, 4, '184_b：转 4 层');
+  assert.equal(b2.after, 0);
+  // 临时层不足：184_b 只有 2 层 → 按实际转 2
+  const b1 = run('chess_char_2_17_b', 1);
+  assert.equal(b1.before, 2);
+  assert.equal(b1.layers, 2, '184_b：不足 4 层按实际值转');
+  assert.equal(b1.after, 0);
+  // 持有者不在场（被击倒）→ 不转
+  const off = run('chess_char_2_17_a', 2, { holderDown: true });
+  assert.equal(off.layers, 0, '持有者不在场：不转化');
+  assert.equal(off.after, off.before, '临时层原样保留');
+  checkInvariants(off.h.b);
+});
+
+test('夜莺 318 SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR: 战斗结束时每有一名存活的我方干员，已激活的每条盟约 +1/+2（封顶 9/18）', () => {
+  for (const gid of ['garrison_318_a', 'garrison_318_b']) {
+    assert.equal(GR(gid).eventType, 'SERVER_BATTLE_FIN', gid);
+    assert.equal(GR(gid).effectKey, 'SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR', gid);
+    assert.equal(GR(gid).bbStr.bond, 'SELF', gid);
+    assert.equal(GR(gid).bbStr.conditionkey, 'character_target_inboard', gid);
+    assert.ok(REG.has('garrison:SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR'), `${gid}: 有注册的处理器`);
+    cover(gid);
+  }
+  assert.deepEqual([GR('garrison_318_a').bb.count, GR('garrison_318_a').bb.max_count], [1, 9]);
+  assert.deepEqual([GR('garrison_318_b').bb.count, GR('garrison_318_b').bb.max_count], [2, 18]);
+  // meta 侧不搬层（层数取决于「战斗结束时还活着几名干员」，那是战斗侧的事实）
+  const s = setup();
+  give(s.m, s.ps, 'chess_char_4_80_a', 'board', [10, 4]);
+  s.activate('docShip', 'yanShip');
+  s.prepEnd();
+  assert.deepEqual(s.gainsNow(), {}, 'meta 侧一层都不加');
+
+  const BOND_STATE = (count = 3) => ({
+    docShip: { count, active: true, tier: count >= 3 ? 2 : 1, layers: 0 },
+    yanShip: { count, active: true, tier: 1, layers: 0 },
+    emptyShip: { count: 0, active: false, tier: 0, layers: 0 }, // 未激活：不该动
+  });
+  /** 一场战斗：`holder` 带特质，`alive` 名我方干员全在场；`holderDown` = 持有者被击倒后结束。 */
+  const run = (gid, alive, { holderDown = false } = {}) => {
+    const chess = {};
+    const units = [];
+    chess.holder_a = { ...chessRec({ id: 'holder_a', bonds: ['docShip'], skill: null, stats: { atk: 0, maxHp: 100000, def: 0 } }), garrisonIds: [gid] };
+    units.push({ chessId: 'holder_a', row: 12, col: 2 });
+    for (let i = 1; i < alive; i++) {
+      const id = `a${i}_a`;
+      chess[id] = chessRec({ id, bonds: ['docShip'], skill: null, stats: { atk: 0, maxHp: 100000, def: 0 } });
+      units.push({ chessId: id, row: 12, col: 2 + i });
+    }
+    const h = makeBattle({
+      seed: 5, autoFinish: false, timeLimit: 60,
+      defs: { chess, enemies: { e_dummy: enemyRec({ key: 'e_dummy', hp: 1e8, speed: 0 }) } },
+      units,
+      bonds: BOND_STATE(Math.min(3, alive)),
+      enemies: [{ key: 'e_dummy', time: 0, pos: [9, 9] }],
+    });
+    h.step(1);
+    const holder = h.b.allyUnits.find((u) => u.defId === 'holder_a');
+    if (holderDown) h.b.kill(holder, null);
+    h.b.forceEnd('forced');
+    const p = h.b.getPlayer('p1').bonds;
+    return { doc: p.docShip.layers, yan: p.yanShip.layers, empty: p.emptyShip.layers };
+  };
+  // 3 名存活：a +1×3 = 3，b +2×3 = 6（每条已激活盟约各一次）
+  assert.deepEqual(run('garrison_318_a', 3), { doc: 3, yan: 3, empty: 0 }, '318_a: 3 名存活');
+  assert.deepEqual(run('garrison_318_b', 3), { doc: 6, yan: 6, empty: 0 }, '318_b: 3 名存活');
+  // 封顶：12 名存活 → a 只到 9、b 只到 18
+  assert.deepEqual(run('garrison_318_a', 12), { doc: 9, yan: 9, empty: 0 }, '318_a: 封顶 9');
+  assert.deepEqual(run('garrison_318_b', 12), { doc: 18, yan: 18, empty: 0 }, '318_b: 封顶 18');
+  // 持有者不在场 → 不加
+  assert.deepEqual(run('garrison_318_a', 3, { holderDown: true }), { doc: 0, yan: 0, empty: 0 }, '持有者不在场不加');
+  // 未激活的盟约一层都不动（上面 emptyShip 一直 0）
 });
 
 test('every SERVER_* effectKey of the data has a registered handler', () => {

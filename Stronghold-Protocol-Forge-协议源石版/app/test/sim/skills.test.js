@@ -434,6 +434,51 @@ test('spCostMul changes (绝技-style) keep SP within bounds and convert overflo
   assert.ok(u.skill.sp <= u.skill.spCost);
 });
 
+test('SP cost reduced to 0 or below stops at 1, so the skill can still charge and cast (owner rule 2026-11-12)', () => {
+  // 绝技 (×0.7) / 炎 / 协议源石 multiply the cost and hextech / 可靠怀表 subtract from it. At a cost of 0 or below gainSp
+  // returned before charging anything, so a skill whose cost was cut mid-battle never filled its bar again: the player saw
+  // a skill that could not be cast for the rest of the battle. The floor is 1 ("干员技力消耗最少为1"); a skill authored
+  // spCost 0 (the deploy-timed duration skills) is untouched and stays free — see the deployment tests above.
+  const mk = (setup) => makeBattle({
+    defs: { chess: { t_sn: sniperWith({ spCost: 10, initSp: 0, duration: 3 }) }, enemies: { enemy_dummy: dummy() } },
+    units: [{ chessId: 't_sn', row: 10, col: 4 }], enemies: [{ key: 'enemy_dummy', pos: [10, 7] }], content: 'generic',
+    setup,
+  });
+  // a multiplier that would leave 0 (or less): 10 × 0 ⇒ 1
+  const h = mk((b) => b.on('battleStart', () => { for (const u of b.allyUnits) if (u.skill) u.skill.spCostMul = 0; }));
+  h.b.start();
+  const u = h.unit('t_sn');
+  assert.equal(u.skill.spCost, 1, '10 × 0 ⇒ at least 1');
+  h.runUntil(() => u.skill.activations > 0, 30);
+  assert.equal(u.skill.activations, 1, 'the bar fills to the floored cost and the skill casts');
+  h.invariants();
+
+  // a flat cut (hextech spCostFlat / 可靠怀表 write the unit stat): 10 − 10 ⇒ 1
+  const a = mk((b) => b.on('battleStart', () => {
+    for (const u of b.allyUnits) if (u.skill) b.addBuff(u, { key: 't:cost', mods: { spCostFlat: -10 } });
+  }));
+  a.b.start();
+  const ua = a.unit('t_sn');
+  assert.equal(ua.skill.spCost, 1, '10 − 10 ⇒ at least 1');
+  a.runUntil(() => ua.skill.activations > 0, 30);
+  assert.equal(ua.skill.activations, 1);
+  a.invariants();
+
+  // a cost authored 0 in the data is designed free, not floored: one charge per deployment, cast on deploy as before
+  const z = makeBattle({
+    defs: { chess: { t_deploy: sniperWith({ spCost: 0 }, { id: 't_deploy' }) } },
+    units: [{ chessId: 't_deploy', row: 10, col: 4 }],
+    kits: { t_deploy: () => ({ skill: {
+      kind: 'duration', activateOnDeploy: true, duration: 4, spCost: 0, spType: 'none', trigger: 'NEVER', mods: { atkPct: 1 },
+    } }) },
+  });
+  z.b.start();
+  const uz = z.unit('t_deploy');
+  assert.equal(uz.skill.spCost, 0, 'authored free stays free');
+  assert.equal(uz.skill.activations, 1);
+  z.invariants();
+});
+
 test('a deploy-time passive fires the skill animation window; a deploy-timed skill runs its duration (PR #109)', () => {
   // 琳琅诗怀雅 S1 仗义疏财 / S2 “见面礼”: kind 'passive', no duration — the sim used to start them silently, so the
   // client got no 'skill' event and never played the clip the manifest carries (player report follow-up). The window is

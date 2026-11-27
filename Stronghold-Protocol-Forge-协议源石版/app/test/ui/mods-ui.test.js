@@ -8,7 +8,7 @@
 // it owns nothing and its switch is HIDDEN: the window must render exactly one row, for the mod that still has content.
 //
 // The data store reads the real data/ files from disk (like the other UI tests), so the assertions are about the real
-// build and the real 72-operator pool (0.2.3 adds 克莱门莎).
+// build and the real 64-operator pool (0.2.3 adds 克莱门莎；0.19.x 的 8 名 6★ 与 棘刺/温蒂/艾丽妮 进商店池后 75 → 64).
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -92,7 +92,7 @@ describe('the client filters its data by the room\'s mods', () => {
     assert.equal(data.get('assets').chars[FIXED], undefined, 'its art alias is gone (the client filters assets)');
     assert.ok(Object.hasOwn(data.get('chess'), FIXED_CHESS[0]), 'the raw chess table is the server\'s to filter');
     // the official pool is untouched
-    assert.equal(data.get('backups').diy.ownedPool.length, 72);
+    assert.equal(data.get('backups').diy.ownedPool.length, 64);   // 0.19.x：8 名 6★ 进商店池 + 棘刺/温蒂/艾丽妮，75 → 64
     assert.ok(data.get('backups').diy.ownedPool.includes('char_112_siege'), 'an official operator is still there');
     assert.ok(unitOf('char_112_siege'), 'and its body resolves');
   });

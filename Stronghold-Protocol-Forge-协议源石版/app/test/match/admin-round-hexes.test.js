@@ -40,7 +40,7 @@ test('管理员2 / 管理员3 are hand-authored strategies with the new round-gr
   assert.match(a3.desc, /潘多拉/);
   // they are drafts-able like the original 管理员: no icon art, all three mode types
   for (const b of [a2, a3]) assert.deepEqual(b.modeTypeList, ['LOCAL', 'SINGLE', 'MULTI']);
-  assert.equal(Object.keys(DATA.bands).length, 43, '40 official + 管理员 / 管理员2 / 管理员3');
+  assert.equal(Object.keys(DATA.bands).length, 75, '71 official + 管理员 / 管理员2 / 管理员3 / 普瑞赛斯');
 });
 
 test('玩偶批发商: one doll on gain AND one at every round start', () => {
@@ -50,7 +50,8 @@ test('玩偶批发商: one doll on gain AND one at every round start', () => {
   const dolls = ['chess_item_2_05_e_a', 'chess_item_2_07_e_a'];
   assert.deepEqual(card.effect.onPick.randomItem.ids, dolls);
   assert.deepEqual(card.effect.onRoundStart.randomItem.ids, dolls, 'the per-round half is back');
-  const dollCount = () => (ps.hand || []).filter((p) => p && p.kind === 'item' && dolls.includes(p.id)).length;
+  // 装备住【装备整备区】(itemBench / itemTemp)：数装备一律走 ps.itemPieces()（业主 2026-11-11）
+  const dollCount = () => ps.itemPieces().filter((p) => dolls.includes(p.id)).length;
 
   const before = dollCount();
   applyHex(m, ps, card);

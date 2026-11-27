@@ -1,36 +1,49 @@
-// test/content/op_heyak.test.js — the 自选 operator kit of 霍尔海雅 (char_4027_heyak, 6★ 中坚术师; kit
-// server/sim/content/kits/ops/op-heyak.js), fielded the production way (a DIY slot + its `diy` pick, simdata getDiy) in
-// every form: tiers 5 / 6, normal (E2 Lv1, skill rank 4, no module) and elite (E2 Lv60, rank 7) with no module, CCR-X
-// “图书馆”, CCR-Y “羽蛇的时间博物馆” or ISW-A “霍尔海雅特限证章” at stage 1 (tier 5) / 3 (tier 6). Every number is read back from
-// data/backups.json (the form of that slot status); the fidelity checklist of kits/README.md item by item.
+// test/content/op_heyak.test.js — the operator kit of 霍尔海雅 (char_4027_heyak, 6★ 中坚术师; kit
+// server/sim/content/kits/ops/op-heyak.js), fielded the production way through her own shop chess rows
+// (chess_char_4_81_a / _b, tools/act3-bonds.mjs 的 ACT3_KAZIMIERZ_CHESS, 转发 kit chess_char_4_81-heyak.js)。
+//
+// Route note (2026-11-13，卡西米尔换 act3): 霍尔海雅 现在是**店铺棋子** —— build-data 的 legal6 把每个有
+// charShopChessDatas 行的 6★ 挡在 `diy.ownedPool` 之外，所以 data/backups.json 不再有 `units[ID]`，原来的
+// 「自选槽 + diy pick」路线（simdata getDiy）已经不成立。与 op_irene.test.js 同一条改法：
+//   普通行 chess_char_4_81_a = E2 Lv1 / 技能 4 级 / equipLevel 0（无模组）；
+//   精锐行 chess_char_4_81_b = E2 Lv60 / 7 级 / equipLevel **1** ⇒ 模组数据只有**第 1 阶**，且行上写着
+//   `modules`（CCR-X / CCR-Y / ISW-A 全部可选，ISW-A 在这里**不**被拒 —— 自选名册才会拒它）。
+// 因此下面每个断言都改成读这两行（`statsBase` 是不含模组的那份），「tier 5 / tier 6 两种槽位」这一层消失了。
+// 逐项对 kits/README.md 的保真清单。
 // Run: node --test test/content/op_heyak.test.js
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { KITTED_CHARS, FORWARDED_KITS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
+import { diyPool } from '../../shared/diy.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
 const ID = 'char_4027_heyak';
-const FORMS = BACKUPS.units[ID].forms;
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
+const A = 'chess_char_4_81_a', B = 'chess_char_4_81_b';   // her shop rows: normal / elite
 const CCRX = 'uniequip_002_heyak', CCRY = 'uniequip_003_heyak', ISWA = 'uniequip_004_heyak';
 const S1 = 'skchr_heyak_1', S2 = 'skchr_heyak_2', S3 = 'skchr_heyak_3';
-const formOf = (tier, elite) => FORMS[elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0'];
-const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
-const modOf = (tier, mod) => (mod ? formOf(tier, true).modules.find((m) => m.uniEquipId === mod) : null);
+/** The shop row of a form: `_a` normal (E2 Lv1 rank 4, no module) / `_b` elite (E2 Lv60 rank 7, equipLevel 1). */
+const rowOf = (tier) => CHESS[tier === 5 ? A : B];
+/** The row as the old "form" (it carries stats / talents / modules of that status). */
+const formOf = (tier) => ({ ...rowOf(tier), stats: rowOf(tier).statsBase ?? rowOf(tier).stats });
+const skillOf = (tier, elite, id) => rowOf(elite ? 6 : 5).skills.find((s) => s.skillId === id);
+/** The elite row's module of that id (its status is equipLevel 1, so the row carries stage-1 numbers). */
+const modOf = (tier, mod) => (mod ? (rowOf(6).modules ?? []).find((m) => m.uniEquipId === mod) : null);
 const approx = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${msg}: ${a} vs ${b}`);
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, ...o });
 const ENEMIES = {
   enemy_dummy: dummy('enemy_dummy'), enemy_fly: dummy('enemy_fly', { motion: 'FLY' }), enemy_heavy: dummy('enemy_heavy', { mass: 2 }),
   enemy_r50: dummy('enemy_r50', { res: 50 }), enemy_elite: dummy('enemy_elite', { rank: 'ELITE' }), enemy_boss: dummy('enemy_boss', { rank: 'BOSS' }),
 };
-/** Every 自选 form: [tier, elite, module]. */
-const FORMS_ALL = [[5, false, null], [6, false, null], ...[5, 6].flatMap((t) => [null, CCRX, CCRY, ISWA].map((m) => [t, true, m]))];
+/**
+ * Every form she can be fielded in: [tier, elite, module]，tier 5 = 普通行 chess_char_4_81_a（无模组），
+ * tier 6 = 精锐行 chess_char_4_81_b（模组只有第 1 阶，三件全可选）。
+ */
+const FORMS_ALL = [[5, false, null], [6, true, null], ...[CCRX, CCRY, ISWA].map((m) => [6, true, m])];
 const label = ([tier, elite, mod]) => `T${tier} ${elite ? 'elite' : 'normal'} ${mod ?? 'none'}`;
 
 /** A battle with 霍尔海雅 as uid 1 at (row, col) facing RIGHT, plus `others`. */
@@ -38,7 +51,7 @@ function field({ tier = 5, elite = false, mod = null, skill = 2, row = 10, col =
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 900, autoFinish: false, seed,
     flags: { dpPerSec: 0, dpMax: 999 }, hooks: ['damaged', 'skillStart', 'skillEnd', 'statusApplied', 'spGain'], captureNoisy: true,
-    units: [{ uid: 1, diy: { slot: SLOT[tier], charId: ID, skillIndex: skill, uniEquipId: mod }, elite, row, col }, ...others],
+    units: [{ uid: 1, chessId: elite ? B : A, skillIndex: skill, ...(elite ? { moduleId: mod ?? 'none' } : {}), row, col }, ...others],
     setup,
   });
   h.step();
@@ -64,30 +77,34 @@ test('霍尔海雅 in every 自选 form: her operator kit (all three skills auth
     for (const skill of [0, 1, 2]) {
       const { h, u } = field({ tier, elite, mod, skill });
       const form = formOf(tier, elite), m = elite ? modOf(tier, mod) : null;
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource], [ID, SLOT[tier], form.skills[skill].skillId, false, 'skills'], label(f));
+      assert.deepEqual([u.def.charId, u.def.id, u.skill.id, !!u.kit.generic, u.kit.skillSource], [ID, elite ? B : A, form.skills[skill].skillId, false, 'skills'], label(f));
       assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res], [form.stats.maxHp + (m?.attr.maxHp ?? 0), form.stats.atk + (m?.attr.atk ?? 0), form.stats.def + (m?.attr.def ?? 0), 20], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.dmgType, u.profile.canHitFly, u.profile.groundOnly, u.base.bat], [1, 'ranged', 'arts', true, false, 1.6], `${label(f)}: 中坚术师`);
       assert.deepEqual(u.liveRangeGrid, form.rangeGrid, `${label(f)}: 3-1`);
-      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds, u.def.raw.tokens], [['emptyShip'], [], []], `${label(f)}: bonds / 特质 / no summon`);
+      // 店铺行带自己的盟约与特质（tools/act3-bonds.mjs 的 ACT3_KAZIMIERZ_CHESS / ACT3_KAZIMIERZ_GARRISONS）
+      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds, u.def.raw.tokens], [['arcaneShip', 'preciShip'], [elite ? 'garrison_346_b' : 'garrison_346_a'], []], `${label(f)}: bonds / 特质 / no summon`);
       assert.ok(!u.s.flags.liftoff && !u.s.flags.camou && !u.s.flags.stealth && !u.s.flags.untargetable, `${label(f)}: ground enemies target her`);
       done(h);
     }
   }
-  // E2 Lv1 1380 / 552 / 116, E2 Lv60 1639 / 624 / 125; CCR-X +120 / +40 → +175 / +65, CCR-Y +105 / +32 / +15 → +140 / +45 /
-  // +25, ISW-A +100 / +55 → +130 / +80
-  assert.deepEqual([FORMS['2/1/4/0'].stats.maxHp, FORMS['2/1/4/0'].stats.atk, FORMS['2/60/7/1'].stats.maxHp, FORMS['2/60/7/1'].stats.atk], [1380, 552, 1639, 624]);
-  assert.deepEqual([modOf(5, CCRX).attr, modOf(6, CCRX).attr, modOf(5, CCRY).attr, modOf(6, CCRY).attr, modOf(5, ISWA).attr, modOf(6, ISWA).attr],
-    [{ maxHp: 120, atk: 40 }, { maxHp: 175, atk: 65 }, { maxHp: 105, atk: 32, def: 15 }, { maxHp: 140, atk: 45, def: 25 }, { maxHp: 100, atk: 55 }, { maxHp: 130, atk: 80 }]);
+  // 行的本体：普通 E2 Lv1 1380 / 552 / 116，精锐 E2 Lv60 1639 / 624 / 125（statsBase，不含模组）；
+  // 模组只有第 1 阶（精锐行 equipLevel 1）：CCR-X +120 / +40，CCR-Y +105 / +32 / +15，ISW-A +100 / +55
+  assert.deepEqual([rowOf(5).stats.maxHp, rowOf(5).stats.atk, rowOf(6).statsBase.maxHp, rowOf(6).statsBase.atk], [1380, 552, 1639, 624]);
+  assert.deepEqual([CCRX, CCRY, ISWA].map((m) => modOf(6, m).attr),
+    [{ maxHp: 120, atk: 40 }, { maxHp: 105, atk: 32, def: 15 }, { maxHp: 100, atk: 55 }]);
 });
 
-test('a 自选 pick: 霍尔海雅 is offered at tiers 5 and 6 and a roster with her passes validateDiyPicks (ISW-A, a 集成战略 module, is refused)', () => {
+test('a shop chess: 霍尔海雅 has no 自选 pick any more (her charShopChessDatas row keeps her out of diy.ownedPool), and her row carries the whole module list — ISW-A included, which a 自选 roster would have refused', () => {
   const data = { chess: CHESS, backups: BACKUPS };
   assert.ok(KITTED_CHARS.includes(ID));
-  for (const t of [5, 6]) assert.ok(diyPool(t, { data, kitted: KITTED_CHARS }).includes(ID), `tier ${t}`);
-  assert.equal(validateDiyPicks({ [SLOT[6]]: { charId: ID, skillIndex: 2, uniEquipId: ISWA } }, { data, kitted: KITTED_CHARS }).error, 'BAD_TARGET',
-    'a 集成战略 module (ISW-A) is not a 自选 choice (shared/diy.js, W5K)');
-  assert.deepEqual(validateDiyPicks({ [SLOT[6]]: { charId: ID, skillIndex: 2, uniEquipId: CCRX } }, { data, kitted: KITTED_CHARS }),
-    { ok: true, picks: { [SLOT[6]]: { charId: ID, skillIndex: 2, uniEquipId: CCRX } } });
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(ID), `tier ${t}`);
+  assert.equal(BACKUPS.units[ID], undefined, 'build-data legal6: a shop chess carries no 自选 form');
+  assert.deepEqual([rowOf(5).charId, rowOf(6).charId, rowOf(6).baseId], [ID, ID, A]);
+  assert.deepEqual(rowOf(6).modules.map((m) => m.uniEquipId), [CCRX, CCRY, ISWA], 'the shop row offers every module (a 自选 roster drops ISW-A)');
+  // 她的 kit 现在由转发文件注册：一个角色一份实现，键仍是 charId
+  assert.equal(typeof FORWARDED_KITS[ID], 'function', 'the op kit file is still the one implementation');
+  assert.equal(typeof KITS[A], 'function', 'chess_char_4_81_a 由 chess_char_4_81-heyak.js 转发到同一份实现');
+  assert.equal(OPERATOR_KITS[ID], undefined, '不在自选注册表里（他已经是店铺棋子）');
 });
 
 test('S1 但为求索 (AUTO, 1 / 2 charges, data DEFAULT): the next attack hits two enemies at 200 % / 240 % ATK arts; with one enemy only it lifts it 2.5 / 3 s — before 传承终焉, so that hit is × 1.23 and silences', () => {
@@ -263,8 +280,9 @@ test('T1 传承终焉: hits on air units × 1.23 and silence 3 s (CCR-X stage 3:
   for (const f of FORMS_ALL) {
     const [tier, elite, mod] = f;
     const [ts, sil] = t0Of(tier, elite, elite ? mod : null);
-    const want = elite && tier === 6 && mod === CCRX ? [1.38, 5] : elite && tier === 6 && mod === ISWA ? [1.48, 5] : [1.23, 3];
-    assert.deepEqual([ts, sil], want, `${label(f)}: the data`);
+    // 店铺精锐行的 status 是 equipLevel **1** ⇒ 只有第 1 阶的模组数据，传承终焉一律 1.23 / 3 s
+    // （第 3 阶的 1.38 / 5 s、1.48 / 5 s 属于「自选 tier 6」那条路线，本树已不再提供）
+    assert.deepEqual([ts, sil], [1.23, 3], `${label(f)}: the data`);
     const { h, u } = field({ tier, elite, mod, skill: 2 });
     const fly = h.spawn('enemy_fly', { pos: [10, 6] });
     const n0 = hitsBy(h, u).length;
@@ -289,7 +307,8 @@ test('T1 传承终焉: hits on air units × 1.23 and silence 3 s (CCR-X stage 3:
 test('T2 曾有羽翼: 失重 (weight −1) on every enemy of her range above 80 % HP, gone below it or out of range, never on top of another 失重; CCR-Y stage 3: above 50 %, and 20 % 【法术脆弱】 below 50 %', () => {
   for (const f of FORMS_ALL) {
     const [tier, elite, mod] = f;
-    const y3 = elite && tier === 6 && mod === CCRY;
+    // 第 1 阶的 CCR-Y 没有「50 % 以上」与【法术脆弱】（那是第 3 阶）；店铺行的模组只到第 1 阶
+    const y3 = false;
     const thr = y3 ? 0.5 : 0.8;
     const { h, u } = field({ tier, elite, mod, skill: 1 });
     const inR = h.spawn('enemy_heavy', { pos: [10, 6] }), out = h.spawn('enemy_heavy', { pos: [10, 10] });
@@ -322,8 +341,10 @@ test('T2 曾有羽翼: 失重 (weight −1) on every enemy of her range above 80
     assert.equal(inR.findBuff('heyak:weightless'), null, `${label(f)}: gone when she leaves`);
     done(h);
   }
-  const hp = formOf(6, true).modules.find((m) => m.uniEquipId === CCRY).talentChanges;
-  assert.deepEqual([hp.find((t) => t.talentIndex === 1).bb, hp.find((t) => t.talentIndex === -1).bb], [{ hp_ratio: 0.5 }, { damage_scale: 1.2, hp_ratio: 0.5 }]);
+  // 第 1 阶的 CCR-Y 不改天赋（talentChanges 为空）：50 % 档与【法术脆弱】都是第 3 阶的事，
+  // 店铺精锐行只带 equipLevel 1 ⇒ 天赋仍是行本体那一条（80 % 失重）
+  assert.deepEqual((rowOf(6).modules ?? []).find((m) => m.uniEquipId === CCRY).talentChanges, []);
+  assert.deepEqual(rowOf(6).talents.find((t) => t.index === 1).bb, { hp_ratio: 0.8 });
 });
 
 test('modules: CCR-X "无视目标10点法术抗性" (stages 1 and 3); CCR-Y "普通攻击命中精英或领袖敌人时获得1点技力"; ISW-A (集成战略 only): no RES ignore, no SP, no goal-tile 浮空, no radius-1.1 skill splash — its stats and 传承终焉 numbers only', () => {

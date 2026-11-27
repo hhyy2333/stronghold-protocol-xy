@@ -7,8 +7,8 @@ client-side combat: [design/network.md](design/network.md); §9 rendering: [desi
 per-release revisions and their evidence in `docs/history/`;
 the details in [SIM.md](SIM.md) (battle engine, hooks, SkillSpec), [META.md](META.md) (match engine, prep-phase
 effects), [DATA.md](DATA.md) (generated data), [ASSETS.md](ASSETS.md) (art and audio), [I18N.md](I18N.md)
-(languages) and [PLUGINS.md](PLUGINS.md) (plugins and the content hash; [PLUGIN-GUIDE.md](PLUGIN-GUIDE.md) the beginner's guide to
-making one, in Chinese). How to set up, test and send a change: [CONTRIBUTING.md](../CONTRIBUTING.md).
+(interface strings — Simplified Chinese only) and [PLUGINS.md](PLUGINS.md) (plugins and the content hash;
+[PLUGIN-GUIDE.md](PLUGIN-GUIDE.md) the beginner's guide to making one, in Chinese). How to set up, test and send a change: [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## 1. What runs where
 
@@ -38,6 +38,9 @@ making one, in Chinese). How to set up, test and send a change: [CONTRIBUTING.md
   the host's browser test AI teammates' layouts before battle (META §1.5). If the host cannot finish, the server does
   the work. A gameplay-plugin room stays on the server. Actual battles and human seats under AI 托管 are unchanged.
   DESIGN §14.
+- **The server-wide AI cap.** `LOBBY_DEFAULTS.maxBots` (12) bounds the AI seats every room of one server may hold
+  at once; the boot value comes from `SP_MAX_BOTS` and the per-room one from `SP_MAX_BOTS_PER_ROOM`, `0` meaning
+  uncapped (`server/lobby.js botCapFrom`). Asking for one more is refused with `ERR.BOT_LIMIT`; DESIGN §6.6.
 - **Determinism** is what makes this work: fixed 1/30 s ticks, a seeded PRNG (`server/sim/rng.js`), no wall clock,
   no `Math.random` and only correctly rounded arithmetic in the sim, so the same spec and data give the same battle on
   every machine, bit for bit. ECMA-262 leaves `Math.hypot`, `sin`, `cos`, `atan2`, `pow` (and `**`) implementation-
@@ -90,7 +93,7 @@ so old imports keep working: `public/js/ui/gameLogic.js` (`public/js/ui/gameLogi
 | `server/net.js` | sessions and reconnect tokens, rate limits, message validation |
 | `server/lobby.js` | rooms, seats, AI seats, spectators; starts a `Match` |
 | `server/data.js` | loads `data/*.json` once (frozen) |
-| `server/packs.js` | the content packs (PACKS.md): finds the language packs of `public/i18n/` and the pack folders of `packs/`, validates them, answers `/packs/index.json` and which pack files may be served; re-reads the folders when they change |
+| `server/packs.js` | the content packs (PACKS.md): finds the language packs of `public/i18n/` (the four shipped ones are frozen, docs/I18N.md §5) and the pack folders of `packs/`, validates them, answers `/packs/index.json` and which pack files may be served; re-reads the folders when they change |
 | `server/update.js` | the update package on the player's machine (DEPLOY.md §1.5): before the server starts, an extracted `UPDATE.json` is finished — the install verified against `MANIFEST.json`, the files the new version dropped deleted, or the start refused when the install is another version; doctor's `MANIFEST.json` check |
 | `server/match/Match.js` | one match: the phase machine, timers, the round loop, co-op, the views; its methods are in `server/match/match/` (`phases.js`, `prep.js`, `combat.js`, `clientCombat.js`, `reports.js`, `unitePhase.js`, `bossRounds.js`, `settle.js`, `views.js`, `intents.js` …) |
 | `server/match/PlayerState.js` | one player's shop, hand, board, items, bonds and LP, and every prep intent; its methods are in `server/match/player/` (`economy.js`, `acquire.js`, `placement.js`, `items.js`, `pieces.js`, `prep.js`, `round.js`, `diy.js`, `views.js` …) |
@@ -103,7 +106,7 @@ so old imports keep working: `public/js/ui/gameLogic.js` (`public/js/ui/gameLogi
 | `server/sim/content/garrisons/`, `items/`, `bands/` | 特质, equipment and strategies: `battle.js` is the battle side, `meta.js` the prep side (`registerMeta`, META §2) |
 | `server/sim/content/bonds/` | the 23 bonds: `core.js` the 8 core bonds (both sides), `server/sim/content/bonds/addon/` the 15 add-on bonds (`battle.js`, `meta.js`) |
 | `server/sim/content/` (the rest) | `tokens.js` (summons), `devices.js` (terrain and stage devices), `generic.js` (the kit built from a skill's data when a chess has none), `choices.js` (机变 cards in battle), `traitMods.js` (the module trait line the engine applies to every operator: 「攻击范围内存在N名及以上敌人时攻击速度+X」) |
-| `shared/` | imported by the server and the browser: `protocol.js`, `constants.js`, `i18n.js`, `i18nData.js` and `i18nPacks.js` (languages), `packs.js` (the content-pack format), `standIn.js` (补位), `diy.js` (自选编队), `highGround.js`, `loadoutRecord.js` |
+| `shared/` | imported by the server and the browser: `protocol.js`, `constants.js`, `customEmotes.js` (this fork's own 18 emotes — the 3 wheel pages after the official 6; committed art under `public/emotes/`), `i18n.js`, `i18nData.js` and `i18nPacks.js` (languages), `packs.js` (the content-pack format), `standIn.js` (补位), `diy.js` (自选编队), `highGround.js`, `loadoutRecord.js` |
 
 ### Client (`public/`)
 
@@ -115,18 +118,18 @@ so old imports keep working: `public/js/ui/gameLogic.js` (`public/js/ui/gameLogi
 | `public/js/screens/` | `title.js`, `lobby.js`, `room.js`, `loadout.js` (干员调配), `cultivation.js` (its 潜能 / 练度 controls), `ownership.js` (干员持有), `diy.js` (自选编队), `briefing.js`, `bandDraft.js`, `game.js` with `public/js/screens/game/`, `result.js` |
 | `public/js/ui/` | the HUD components (`hud.js`, `shopBar.js`, `detailPanel.js`, `bondStrip.js`, `teamPanel.js` …); `public/js/ui/gameLogic/` the pure in-match logic, unit-tested in Node; `public/js/ui/extensions.js` the mod layer's C-layer registration point (`pack.json.client.panels`, DESIGN §28.8) |
 | `public/js/render/` | the field view: `app.js` with `public/js/render/app/`, `units.js` and `spine.js` (models), `tiles.js`, `projection.js`, `interp.js`, `pick.js`, `drag.js`, `public/js/render/fx/` (effects; `kinds.js` maps the fx kinds), `public/js/render/board3d/` (the official 3D board) |
-| `public/css/`, `public/i18n/<code>.json` | the styles; the UI strings of each language pack (English ships) |
+| `public/css/`, `public/i18n/<code>.json` | the styles; the UI strings of each language pack — the four shipped packs (`en` / `ja` / `ko` / `zh-TW`) are frozen since 2026-11-12, and the source strings live in Chinese in the code |
 
 ### Data, tools, tests
 
 | path | what |
 |---|---|
-| `data/*.json` | generated by `tools/build-data.mjs` and committed — never edited by hand (DATA.md); `data/backups.json` holds the 补位 and 自选 data, `data/i18n/<code>.json` the game texts of a language pack (English), `data/assets.json` the art manifest |
+| `data/*.json` | generated by `tools/build-data.mjs` and committed — never edited by hand (DATA.md); `data/backups.json` holds the 补位 and 自选 data, `data/i18n/<code>.json` the game texts of a language pack (frozen, no longer rebuilt for a new string), `data/assets.json` the art manifest |
 | `packs/` | content packs installed as folders, `packs/<id>/pack.json` + files (PACKS.md); empty in the repository but for its readme |
 | `plugins/` | a server's plugins, `plugins/<id>/plugin.json` + files (PLUGINS.md); git-ignored but for its readme, its guide for AI agents (`plugins/AGENTS.md`) and the templates (`plugins/_template/cosmetic/`, `plugins/_template/content/`, `plugins/_template/script/`, `plugins/_template/ui/`) |
 | `schemas/` | JSON Schemas of manifests, asset overlays, compact records, DSL, UI messages and community catalogues (PLUGINS.md §15), for editors and AI agents |
-| `tools/` | `build-data.mjs`, `build-i18n.mjs`, `i18n.mjs` (UI strings, language packs), `packs.mjs` (content packs), `plugin.mjs` (plugins: list, check, pack, new, test, errors, surface, import-forge, install, catalog), `setup.mjs` / `fetch-assets.mjs` / `tools/assets/` (art and audio), `tools/local-extract/` (art from a local game client), `vendor.mjs`, `golden.mjs`, `check-imports.mjs`, `package.mjs` / `package-update.mjs` (the release zips, the update package, the example asset pack), `doctor.mjs`; sweeps: `matchrun.mjs`, `simrun.mjs`, `botbench.mjs`, `balance.mjs` |
-| `test/` | `node:test` suites by area: `test/content/` (kits, enemies, bonds, items), `test/sim/` (the engine), `test/match/` (match engine, bots), `test/ui/`, `test/render/`, `test/golden/` (the stored digests), `test/plugins/` and `test/studio/` (the plugin system, the studio), `test/helpers/` (`battleHarness.js`; `designDocs.js`, the design document in § order for the doc tests), `test/e2e/` (browser and bot runs) |
+| `tools/` | `build-data.mjs`, `build-i18n.mjs`, `i18n.mjs` (UI strings, language packs: extraction and coverage, not a gate), `packs.mjs` (content packs), `plugin.mjs` (plugins: list, check, pack, new, test, errors, surface, import-forge, install, catalog), `setup.mjs` / `fetch-assets.mjs` / `tools/assets/` (art and audio), `tools/local-extract/` (art from a local game client), `vendor.mjs`, `golden.mjs`, `check-imports.mjs`, `package.mjs` / `package-update.mjs` (the release zips, the update package, the example asset pack), `doctor.mjs`; sweeps: `matchrun.mjs`, `simrun.mjs`, `botbench.mjs`, `balance.mjs` |
+| `test/` | `node:test` suites by area: `test/content/` (kits, enemies, bonds, items), `test/sim/` (the engine), `test/match/` (match engine, bots), `test/ui/`, `test/render/`, `test/assets/`, `test/shared/`, `test/tools/`, `test/mods/` (the plugin system) and `test/workshop/` (the workshop's field store and exchange), `test/helpers/` (`battleHarness.js`; `designDocs.js`, the design document in § order for the doc tests), `test/e2e/` (browser and bot runs); the golden suite is the single file `test/golden.test.js` at the root of `test/`, and its **corpus directory is not in this checkout** (the tool and the suite are: `tools/golden.mjs`, `test/golden.test.js`) |
 | `types/` | JSDoc typedefs of the type-checked slice (`types/README.md`) |
 | `docs/` | the documents; `docs/DESIGN.md` the index of the design document, `docs/design/` its current rules, `docs/history/` its per-release revisions; `docs/research/` the research on the official mode |
 
@@ -153,11 +156,12 @@ public/assets/ ─────────▶ public/js/render/, public/js/audio
   the sim through `server/sim/simdata.js`, which turns every record into a frozen engine def.
 - **In the browser**, `public/js/data.js` fetches the same files once per page for the UI, and the battle runner loads
   its own frozen copies for the sim (`loadBrowserSim` → `setSimData`), so both sides simulate from the same data.
-- **Languages.** Chinese is the source language; every other language is a pack — `public/i18n/<code>.json` (UI
-  strings) and optionally `data/i18n/<code>.json` (game texts), listed by the server at `/packs/index.json`
-  (`server/packs.js`; PACKS.md). The English game texts come from the official EN client (`tools/build-i18n.mjs` →
-  `data/i18n/en.json`, applied by `public/js/data.js`); UI strings are wrapped in `t('…')` and translated in the packs
-  (`tools/i18n.mjs` lists what is missing); server messages travel as message ids. I18N.md.
+- **Languages.** **Simplified Chinese is the only maintained language** (2026-11-12): a UI string is written once,
+  in Chinese, through `t('…')`, and owes no translation. Chinese is the source language; a pack (`public/i18n/<code>.json`
+  for UI strings, optionally `data/i18n/<code>.json` for game texts) is optional, listed by the server at
+  `/packs/index.json` (`server/packs.js`; PACKS.md), and the four shipped ones (`en`, `ja`, `ko`, `zh-TW`) are frozen —
+  a string they lack falls back to the Chinese msgid. Server messages travel as message ids the client translates.
+  `tools/i18n.mjs` still extracts and checks; its "missing" verdict is no longer a gate. I18N.md.
 - **Content identity.** At start `server/plugins/identity.js` hashes the bytes the server serves — the sim, the
   shared code, the `/data.js` stand-in and the gameplay `data/*.json` — into the content hash `cs`
   (`shared/plugins/identity.js`, with `shared/sha256.js` in the browser); two machines with the same `cs` run the same
@@ -169,12 +173,14 @@ public/assets/ ─────────▶ public/js/render/, public/js/audio
 
 ## 5. Safety nets
 
-- **Golden results** (`tools/golden.mjs`, `test/golden/`, `test/golden.test.js`): a fixed corpus of seeded scenarios —
+- **Golden results** (`tools/golden.mjs`, `test/golden.test.js`; the corpus directory itself is not in this checkout —
+  `docs/history/0.3.3.md` §40.5): a fixed corpus of seeded scenarios —
   every chess with every skill and module, every bond, every leader and 联防 field, whole bot matches, every 补位
   stand-in and every 自选 operator — reduced to digests. `npm test` checks a fast subset; `npm run golden` or
   `GOLDEN_FULL=1 node --test test/golden.test.js` checks everything. A refactor must never change them; a gameplay
   change runs `npm run golden:update` and commits the new digests with the change, naming the scenarios that moved
-  and why (`test/golden/README.md`).
+  and why (`docs/history/0.3.3.md` §40.5 records that a fresh checkout must recompute the whole corpus in the
+  complete repository before a release).
 - **Import boundaries** (`tools/check-imports.mjs`, `npm run check:imports`): `server/sim/` is served to browsers, so it
   may not import the match, the lobby, the server entry, the net layer (`ws`, `node:http` …), `public/` or any Node
   builtin; `server/match/` may not import `public/` or the net layer. The one listed exception is
@@ -203,11 +209,11 @@ public/assets/ ─────────▶ public/js/render/, public/js/audio
 | data from the official tables | `tools/build-data.mjs` | rebuild `--offline`, JSON compare, DATA.md, golden |
 | a screen or a HUD panel | `public/js/screens/`, `public/js/ui/`; pure logic in `public/js/ui/gameLogic/` | `test/ui/` |
 | battle visuals | `public/js/render/fx/kinds.js`, `public/js/render/units.js`, `public/js/render/spine.js` | `test/render/` |
-| a UI text | `t('…')` in the code, the English in `public/i18n/en.json` | I18N.md |
-| a language | `public/i18n/<code>.json` (`node tools/i18n.mjs template <code>`), no code | I18N.md "Adding a language", PACKS.md |
+| a UI text | `t('…')` in the code, in Chinese — no pack entry owed | I18N.md |
+| a language pack (optional, nobody owes it) | `public/i18n/<code>.json` (`node tools/i18n.mjs template <code>`), no code | I18N.md §5, PACKS.md |
 | a cosmetic plugin (art, models, voices, music) | `/studio/` of a running server, or `node tools/plugin.mjs new` | docs/PLUGIN-GUIDE.md, PLUGINS.md §9 / §15 |
 | data / DSL / script plugin behavior | `shared/plugins/`, `server/plugins/contentSet.js`, `server/sim/content/dsl/`, `shared/plugins/sdk.js` | PLUGINS.md §10–§13, PLUGIN-DSL.md, PLUGIN-API.md |
-| studio wizard, trial or import/install | `server/studio/`, `public/studio/js/`, `server/plugins/install.js`, `server/plugins/forgeImport.js` | `test/studio/`, `test/plugins/` |
+| studio wizard, trial or import/install | `server/studio/`, `public/studio/js/`, `server/plugins/install.js`, `server/plugins/forgeImport.js` | `test/mods/`, `test/workshop/`, `test/ui/mods-ui.test.js`, `test/mods.test.js` |
 | HTTP, headers, static routes | `server/http/` | `test/version.test.js`, `test/client-static.test.js` |
 
 Before changing a rule, read the DESIGN section that owns it (module headers cite their sections; the table in

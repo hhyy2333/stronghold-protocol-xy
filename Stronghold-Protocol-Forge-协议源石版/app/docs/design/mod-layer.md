@@ -1009,6 +1009,9 @@ fifth row in the table below:
   overlay takes). The declared files are hashed into the pack identity exactly like `client.panels[*].module`
   (a translation is bytes that change what the player sees), so a pack that declares no `i18n` keeps its hash
   byte-for-byte. Details for authors: `docs/WORKSHOP.md` §1.10.
+  **Still a pack-author surface, never an engine obligation** (2026-11-12): the engine's own interface is Simplified
+  Chinese only, so no string the engine adds owes an entry here (docs/I18N.md §5). A pack uses this field for the
+  strings **its own** panel brings.
 
 **The shapes, with the one decision each carries.**
 
@@ -3388,17 +3391,19 @@ bug（`server/match/invariants.js` 写的是收棋子的形状、其余写的是
 | ② | `server/match/match/intents.js` 的 `switch` 分支 | 类型认了、**没人处理**（静默丢弃，客户端一直等到超时） |
 | ③ | **`test/match/fuzz.test.js` 的 `randomIntent`** | **全量当场两条红**：它按 `C2S` 表逐个类型造随机载荷，并钉住「造出来的每一条都合法」；新类型没进它的 `switch` 就掉进 `default`（`{t}`，缺字段）⇒ `validateC2S` 回 `bad field …`。补一行 `case`（**断言一字不用动**）之后这条意图才真的进模糊覆盖 —— 第 8 刀第四格 `g.unequip` 就是这么被抓住的 |
 | ④ | 客户端**意图→动作映射**（`public/js/ui/gameActions.js` 的音效表 + `act()` 包装） | 类型通了、UI 发不出去（或发出去了没有成功反馈） |
-| ⑤ | 若带新文案 ⇒ **i18n 词条**（`public/i18n/*.json`，`node tools/i18n.mjs check --all --strict`） | 新字面量的 msgid 不进包 ⇒ `check` 报 missing。**这是加类型的第一个隐藏成本**（第二个是 ③） |
+| ⑤ | 若带新文案 ⇒ 代码里写 `t('中文')` | 不走 `t()` 的中文会被 `test/i18n.test.js` 的「未包裹字面量」那条抓住。**不欠语言包**：`public/i18n/*.json` 自 2026-11-12 冻结（docs/I18N.md §5） |
 
-⇒ ⑤ 的规模要说清：本刀为 `g.unequip` 加了两个词条（按钮文案 + 去掉半句的提示），**四个包都要写**
-（en / ja / ko / zh-TW）。基线本来就 ja / ko / zh-TW 各缺 57 条（**既有缺口**，不是本层造成的），但
-**新词条必须四个包齐全**，否则缺失数就从基线往上走。
+⇒ ⑤ 的规模要说清：本刀为 `g.unequip` 加了两个词条（按钮文案 + 去掉半句的提示）。**当时的规则**是四个包
+（en / ja / ko / zh-TW）都要写、基线 ja / ko / zh-TW 各缺 57 条；那条规则 2026-11-12 起撤销 —— 新文案只写中文一次，
+不再有「缺失数从基线往上走」这回事（`test/unequip.test.js` 里钉四个包的那条断言随之成为历史库存，
+见 docs/I18N.md §5「还留在代码里的闸」）。
 
 **缺省档逐字节不变**：`unequipAllowed` 为假 ⇒ 回 `ERR.BAD_TARGET` + 文案 `'equipped items are locked'`，
 **与 `destroy`（`items.js` 里今天那一句）逐字同一句** ⇒ 一个不声明这一格的房间在 `g.unequip` 上的行为与
 「这条意图不存在」等价，**没有任何 `golden:update`**；客户端**一个按钮都不画**（`ItemRow` 的 `canDetach` 要求
 `onUnequip` 且 `unequipAllowed()`），`ItemDetail` 那句「配发后无法取下」也**只在 `allow` 档**换成不带那半句的版本
-（官方档那句话是对的，`test/unequip.test.js` 用源码级断言钉住它还在，并钉住四个 i18n 包都有两个新词条）。
+（官方档那句话是对的，`test/unequip.test.js` 用源码级断言钉住它还在；它当年还钉住四个 i18n 包都有那两个新词条，
+自 2026-11-12 起语言包冻结，这一半成为历史库存）。
 
 **原子性（这一格最容易做坏的地方）**：`_detach` 之后 `stow(piece, { allowTemp: true })` 可能返回 `null`
 （手牌与临时整备区都满）。那时按**原下标**把它塞回 `holder.items` 并回 `ERR.HAND_FULL` —— 先摘后塞没有回滚的话
@@ -3479,8 +3484,8 @@ bug（`server/match/invariants.js` 写的是收棋子的形状、其余写的是
    `editable` 时画**。便宜且**不需要新 i18n 词条**（`LoadoutButton` 的默认 label 就是既有的 `t('干员调配')`），
    缺省（没声明）⇒ **一个按钮都不画** ⇒ 缺省渲染逐字节不变。
 2. **投稿 `8b4e5da55c58` 的 UX**：在详情面板的技能 / 模组段里直接加切换按钮（它那份 `detailPanel.js` 的
-   `dloadout-pick`）。更贴近投稿，但要**新 i18n 词条**（「切换为 {name}」「当前技能」…四个包都要写）+ 一个新的
-   `prep` 档渲染分支。
+   `dloadout-pick`）。更贴近投稿，但要**新文案**（「切换为 {name}」「当前技能」…，写中文一次即可，
+   语言包已冻结）+ 一个新的 `prep` 档渲染分支。
 
 **状态**：**未做，记账在此**（业主"站上 8 条全部做"的口径由"记账 + 待办"满足，不让它悄悄丢掉）。做的时候
 **必须**遵守 §28.43.1 那三条（缺省 = 引擎今天的行为、非缺省档由引擎实现、一格一个测试文件 + 一节文档）与

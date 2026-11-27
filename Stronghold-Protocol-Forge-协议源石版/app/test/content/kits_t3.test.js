@@ -8,6 +8,10 @@ import { effectiveProfile } from '../../server/sim/ai.js';
 import { TIER_KITS } from '../../server/sim/content/kits/index.js';
 import { COLS } from '../../server/sim/constants.js';
 import { FIXED_CHESS_IDS } from '../../tools/custom-ops.mjs';
+import { ACT3_VISIBLE_CHESS_IDS } from '../../tools/act3-bonds.mjs';
+import { YG2_NEW_CHESS } from '../../tools/act3-yg2.mjs';
+import { YG_NEW_CHESS } from '../../tools/act3-yg.mjs';
+import { IBERIA_CHESS_IDS } from '../../tools/custom-ops.mjs';
 
 const KITS = TIER_KITS[2];
 
@@ -25,9 +29,26 @@ const done = (h) => { assert.deepEqual(h.b.errors.map((e) => `${e.label} ${e.mes
 const noGarrison = (...ids) => Object.fromEntries(ids.map((id) => [id, { ...ds.rawChess(id), garrisonIds: [] }]));
 
 test('tier3 kit registry covers every tier-3 chess (19 visible + 2 hidden, plus every 固定 operator of that tier)', () => {
-  const ids = ds.chessIds().filter((id) => /^chess_char_3_\d+_a$/.test(id));
-  // the official season ships 21 tier-3 records; a 固定 operator (tools/custom-ops.mjs FIXED_CHESS) adds one when it is tier 3
-  assert.equal(ids.length, 21 + FIXED_CHESS_IDS.filter((id) => /^chess_char_3_\d+_a$/.test(id)).length);
+  // **工坊包**加进来的棋子（packChess：yana-addition 的娅娜 chess_char_3_22_a）不算 —— 它们不是本仓库的内容，
+  // 装不装包看运行环境；算进来这条断言会随环境红。
+  const own = (id) => !ds.rawChess(id)?.packChess;
+  const ids = ds.chessIds().filter((id) => /^chess_char_3_\d+_a$/.test(id) && own(id));
+  // the official season ships 21 tier-3 records; a 固定 operator (tools/custom-ops.mjs FIXED_CHESS) adds one when it is tier 3;
+  // act3 带来的新棋子也按 id 前缀算进来（ACT3_VISIBLE_CHESS_IDS 里 tier 3 的那些）。
+  // 2026-11-14：菲莱 chess_char_3_06_a / 流星 chess_char_3_17_a 被退役 —— 行还在（隐藏），所以条数不变。
+  // 三个来源都要算：官方 21 + act3 的新棋子（3_70/71/72/80/81）+ 【伊比利亚】（3_90/91）+ 固定干员（妮娅 3_22）。
+  // 官方 21 条之外**每一个**来源都要算，漏一个这条就红：
+  //   act3 的新棋子（3_70/71/72/80/81/82/83）、【伊比利亚】（3_90/91）、
+  //   上一批业主点名的两张 tier-3（3_84 水灯心 / 3_85 极光，tools/act3-yg.mjs 的 YG_NEW_CHESS）、
+  //   本批的罗比菈塔（3_86，tools/act3-yg2.mjs 的 YG2_NEW_CHESS）。
+  // 全部从模块读，不写死数字 —— 下次再加 tier-3 新卡时会自动跟上。
+  const t3Count = (list) => list.filter((id) => /^chess_char_3_\d+_a$/.test(id)).length;
+  assert.equal(ids.length, 21
+    + t3Count(FIXED_CHESS_IDS)
+    + t3Count(IBERIA_CHESS_IDS)
+    + t3Count(ACT3_VISIBLE_CHESS_IDS)
+    + t3Count(Object.keys(YG_NEW_CHESS))
+    + t3Count(YG2_NEW_CHESS));
   for (const id of ids) assert.equal(typeof KITS[id], 'function', id);
   for (const id of ids) for (const v of [id, id.replace(/_a$/, '_b')]) {
     const d = D(v);
@@ -768,7 +789,9 @@ test('3_17 流星 / 3_19 伺夜 with their 特质 弱点伤害: kit damage is re
   done(h);
   // 伺夜: vs DEF 300 / RES 40, phys after 狼群天性 (A − 125) beats arts (0.6 A) — only if the garrison sees the ignore
   const vid = 'chess_char_3_19_a', t1 = TB(vid, 1), tb = TR(vid);
-  assert.ok(ds.rawChess(vid).garrisonIds.includes('garrison_01_a'), 'real data: 伺夜 carries 弱点伤害');
+  // 2026-11-14「伺夜的盟约和特质改成 act3」：弱点伤害那条从 garrison_01_a 换成官方 act3 的 garrison_75，
+  // 新号 garrison_381_a（本作的 garrison_75 是「部署时【卡西米尔】+1」，不能照抄）。
+  assert.ok(ds.rawChess(vid).garrisonIds.includes('garrison_381_a'), 'real data: 伺夜 carries 弱点伤害');
   const g = makeBattle({
     defs: { enemies: { enemy_d: dummy('enemy_d', { def: 300, res: 40 }) } }, timeLimit: 60, hooks: ['damaged'], captureNoisy: true, flags: { dpPerSec: 0 },
     units: [{ chessId: vid, row: 10, col: 3 }], enemies: [{ key: 'enemy_d', pos: [9, 3], time: 0.5 }],
@@ -1231,21 +1254,46 @@ test('忍冬 迷彩: after a kill during 隐狐之艺 ranged enemies stop target
 });
 
 test('every tier-3 variant (normal + 精锐) fights and casts in a real battle without content errors', () => {
-  const ids = ds.chessIds().filter((id) => /^chess_char_3_\d+_[ab]$/.test(id)).sort();
-  assert.equal(ids.length, 42 + FIXED_CHESS_IDS.filter((id) => /^chess_char_3_\d+_[ab]$/.test(id)).length);
+  const ids = ds.chessIds().filter((id) => /^chess_char_3_\d+_[ab]$/.test(id) && !ds.rawChess(id)?.packChess).sort();
+  // 42 = 官方 21 张 × 普通 + 精锐；再加上 act3 / 伊比利亚 / 固定干员 / 两批业主点名的各自两条
+  // （与上面那条「tier3 kit registry covers…」同一套来源，漏一个就红）。
+  const pairCount = (list) => list.filter((id) => !/_b$/.test(id))
+    .flatMap((id) => [id, id.replace(/_a$/, '_b')])
+    .filter((id) => /^chess_char_3_\d+_[ab]$/.test(id)).length;
+  assert.equal(ids.length, 42
+    + pairCount(FIXED_CHESS_IDS)
+    + pairCount(IBERIA_CHESS_IDS)
+    + pairCount(ACT3_VISIBLE_CHESS_IDS)
+    + pairCount(Object.keys(YG_NEW_CHESS))
+    + pairCount(YG2_NEW_CHESS));
   for (const id of ids) {
     const melee = D(id).position === 'MELEE';
     const h = makeBattle({
       defs: { enemies: { enemy_w: enemyRec({ key: 'enemy_w', hp: 2e4, speed: 1, def: 100, res: 10, atk: 200, bat: 1.5 }), enemy_fl: enemyRec({ key: 'enemy_fl', hp: 5000, speed: 1, motion: 'FLY', atk: 50 }) } },
       timeLimit: 25, seed: 11, autoFinish: false,
-      units: [{ chessId: id, row: melee ? 9 : 10, col: 6 }],
+      // 治疗型干员多带一名队友（同一行右一格）——她的 heal 技能需要一个受伤的友方才能放（见下面 healSkill 分支）
+      units: D(id).subProfessionId === 'chainhealer' || D(id).attackKind === 'heal'
+        ? [{ chessId: id, row: melee ? 9 : 10, col: 6 }, { chessId: 'chess_char_3_16_a', row: melee ? 9 : 10, col: 7 }]
+        : [{ chessId: id, row: melee ? 9 : 10, col: 6 }],
       enemies: [{ key: 'enemy_w', route: 0, count: 4, interval: 3 }, { key: 'enemy_fl', route: 2, time: 2 }],
     });
     const u = h.unit(id);
+    // 治疗型干员的 heal 技能按 DEFAULT 规则只在「初始攻击范围内有**受伤的友方**」时才放
+    // （server/sim/skills.js _defaultCondition 的 healSkill 分支）。这一条原本只上阵一名干员、没有别人可治
+    // ⇒ 乌啾（chess_char_3_70_a，链愈师）永远不满足条件，与 kit 写了什么无关。
+    // units 里已为治疗型多带一名队友（chess_char_3_16_a），这里把他打成半血。
+    // 必须在**部署之后**改 hp：部署会把 hp 重置回满血（battle/deploy.js），而 injuredAlliesInKeys 还要求
+    // 目标 deployed/alive —— 所以先跑半秒让部署结算完，再改血量。
+    if (u.skill.healSkill) {
+      h.run(0.5);
+      const mate = h.b.allyUnits.find((x) => x !== u && x.alive);
+      if (mate) mate.hp = mate.s.maxHp * 0.5;
+    }
     for (let t = 0; t < 20; t++) { h.run(1); if (t % 5 === 1 && u.alive && u.skill.kind !== 'passive') u.skill.gainSp(u.skill.spCost, 'test'); }
     if (u.skill.kind === 'passive') assert.ok(u.skill.active, `${id} passive on`);
     else assert.ok(u.skill.activations >= 1, `${id} cast (${u.skill.activations})`);
-    assert.ok(u.stats.dmg > 0 || u.skill.spec.attack?.noAttack, `${id} dealt damage`);
+    // 治疗型干员本来就不造成伤害（她治人）：判据改成「治过人 / 造成过伤害 / 技能声明不需要攻击」三者之一。
+    assert.ok(u.stats.dmg > 0 || u.stats.heal > 0 || u.skill.spec.attack?.noAttack, `${id} dealt damage or healed`);
     done(h);
   }
 });

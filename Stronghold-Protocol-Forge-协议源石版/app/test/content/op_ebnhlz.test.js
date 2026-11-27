@@ -1,8 +1,17 @@
-// test/content/op_ebnhlz.test.js — the 自选 operator kit of 黑键 (char_4046_ebnhlz, 6★ 秘术师; kit
+// test/content/op_ebnhlz.test.js — the operator kit of 黑键 (char_4046_ebnhlz, 6★ 秘术师; kit
 // server/sim/content/kits/ops/op-ebnhlz.js) and of his S2 summon 旧日残影 (token_10024_ebnhlz_rcube), fielded the
-// production way (a DIY slot + its `diy` pick, simdata getDiy) in every form: tiers 5 / 6, normal (E2 Lv1, skill rank 4,
-// no module) and elite (E2 Lv60, rank 7) with no module, MSC-X 源石骰子收纳盒, MSC-Y “乐理阐释者” or MSC-Δ 朽坏传承 at stage 1
-// (tier 5) / 3 (tier 6). Numbers from data/backups.json; the fidelity checklist of kits/README.md.
+// production way through his own shop chess rows (data/chess.json through simdata getChess, the way
+// test/content/chess_char_4_72-*.test.js does it): chess_char_4_72_a (E2 Lv1, skill rank 4, no module) and
+// chess_char_4_72_b (E2 Lv60, rank 7) with no module, MSC-X 源石骰子收纳盒, MSC-Y “乐理阐释者” or MSC-Δ 朽坏传承 at stage 1
+// (the module of the row's own status) / 3 (data/moduleLevels.json, 【特限恢复】: `moduleLevel: 3`).
+//
+// Route note (the 盟约 content): 黑键 is a SHOP chess now — build-data's legal6 (tools/build-data.mjs 1418–1438) keeps
+// every 6★ that has a charShopChessDatas row out of `diy.ownedPool`, so data/backups.json carries no `units[EBN]` and the
+// 自选 route of this file (a DIY slot + its `diy` pick, simdata getDiy) can no longer field him. The floor that follows:
+// the 自选 slot's status picked the form (tier 5 → module stage 1, tier 6 → stage 3, and the slot's 特质-free bonds); the
+// shop row has ONE status (E2 Lv60, rank 7, module stage 1) plus the row's own bonds / 特质, and stage 3 is asked for
+// explicitly. Every number below is read back from the row / data/moduleLevels.json. The fidelity checklist of
+// kits/README.md.
 // Run: node --test test/content/op_ebnhlz.test.js
 
 import { test } from 'node:test';
@@ -10,40 +19,60 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { diyPool } from '../../shared/diy.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
+const MODLEVELS = load('moduleLevels');
 const EBN = 'char_4046_ebnhlz';
 const REMNANT = 'token_10024_ebnhlz_rcube';
-const FORMS = BACKUPS.units[EBN].forms;
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
+const A = 'chess_char_4_72_a', B = 'chess_char_4_72_b';   // the shop rows: normal / elite
 const MX = 'uniequip_002_ebnhlz', MY = 'uniequip_003_ebnhlz', MD = 'uniequip_004_ebnhlz';
 const S1 = 'skchr_ebnhlz_1', S2 = 'skchr_ebnhlz_2', S3 = 'skchr_ebnhlz_3';
-const statusOf = (tier, elite) => (elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0');
-const formOf = (tier, elite) => FORMS[statusOf(tier, elite)];
-const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
-const modOf = (tier, mod) => (mod ? formOf(tier, true).modules.find((m) => m.uniEquipId === mod) : null);
+const rec = (id) => CHESS[id];
+/** The shop row of a form: `_a` normal (E2 Lv1 rank 4, no module) / `_b` elite (E2 Lv60 rank 7). */
+const rowOf = (elite) => rec(elite ? B : A);
+const skillOf = (elite, id) => rowOf(elite).skills.find((s) => s.skillId === id);
+/** The elite row's module at stage 1 (the data of the row's own status) or 3 (data/moduleLevels.json). */
+const modOf = (elite, mod, lv = 1) => {
+  if (!elite || !mod) return null;
+  const m = (rowOf(true).modules ?? []).find((x) => x.uniEquipId === mod);
+  if (!m || lv === 1) return m;
+  const up = MODLEVELS[mod];
+  return up ? { ...m, attr: up.attr, talentChanges: up.talentChanges, traitOverride: up.traitOverride ?? m.traitOverride } : m;
+};
+/** The row's talents / trait / stats without the module (build-data writes the elite row's `*Base` fields). */
+const talentsOf = (elite) => rowOf(elite).talentsBase ?? rowOf(elite).talents;
+const statsOf = (elite) => rowOf(elite).statsBase ?? rowOf(elite).stats;
 /** The composed talent `i` of a form + module (the module's change replaces the base talent). */
-const talentOf = (tier, elite, mod, i) => modOf(tier, mod)?.talentChanges.find((t) => t.talentIndex === i)?.bb ?? formOf(tier, elite).talents[i].bb;
-const traitOf = (tier, elite, mod) => modOf(tier, mod)?.traitOverride?.bb ?? formOf(tier, elite).trait.bb;
-const hiddenOf = (tier, mod) => Object.assign({}, ...(modOf(tier, mod)?.talentChanges ?? []).filter((t) => t.talentIndex === -1).map((t) => t.bb));
+const talentOf = (elite, mod, lv, i) => modOf(elite, mod, lv)?.talentChanges.find((t) => t.talentIndex === i)?.bb ?? talentsOf(elite)[i].bb;
+const traitOf = (elite, mod, lv) => modOf(elite, mod, lv)?.traitOverride?.bb ?? (elite ? rowOf(true).traitBase ?? rowOf(true).trait : rowOf(false).trait).bb;
+const hiddenOf = (elite, mod, lv) => Object.assign({}, ...(modOf(elite, mod, lv)?.talentChanges ?? []).filter((t) => t.talentIndex === -1).map((t) => t.bb));
 const approx = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${msg}: ${a} vs ${b}`);
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, ...o });
 const ENEMIES = {
   enemy_dummy: dummy('enemy_dummy'), enemy_elite: dummy('enemy_elite', { rank: 'ELITE' }), enemy_boss: dummy('enemy_boss', { rank: 'BOSS' }),
   enemy_fly: dummy('enemy_fly', { motion: 'FLY' }), enemy_heavy: dummy('enemy_heavy', { mass: 3 }),
 };
-const FORMS_ALL = [[5, false, null], [6, false, null], ...[5, 6].flatMap((t) => [null, MX, MY, MD].map((m) => [t, true, m]))];
-const label = ([tier, elite, mod]) => `T${tier} ${elite ? 'elite' : 'normal'} ${mod ?? 'none'}`;
+/** Every form he can be fielded in: [elite, module, module stage]. */
+const FORMS_ALL = [
+  { elite: false }, { elite: true },
+  ...[1, 3].flatMap((lv) => [MX, MY, MD].map((mod) => ({ elite: true, mod, modLv: lv }))),
+];
+const label = ({ elite, mod, modLv = 1 }) => `${elite ? 'elite' : 'normal'} ${mod ? `${mod === MX ? 'MSC-X' : mod === MY ? 'MSC-Y' : 'MSC-Δ'}@${modLv}` : 'no module'}`;
 
 /** 黑键 as uid 1 at (row, col) facing `dir` (default RIGHT), plus `others`. */
-function field({ tier = 5, elite = false, mod = null, skill = 0, row = 10, col = 4, dir = 'RIGHT', others = [], seed = 5 } = {}) {
+function field({ elite = false, mod = null, modLv = 1, skill = 0, row = 10, col = 4, dir = 'RIGHT', others = [], seed = 5 } = {}) {
+  const unit = { uid: 1, chessId: elite ? B : A, skillIndex: skill, row, col, dir };
+  if (elite) {
+    unit.moduleId = mod ?? 'none';
+    if (mod && modLv === 3) unit.moduleLevel = 3;
+  }
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 900, autoFinish: false, seed,
     flags: { dpPerSec: 0, dpMax: 999 }, hooks: ['damaged', 'skillStart', 'skillEnd', 'statusApplied', 'attack', 'death'], captureNoisy: true,
-    units: [{ uid: 1, diy: { slot: SLOT[tier], charId: EBN, skillIndex: skill, uniEquipId: mod }, elite, row, col, dir }, ...others],
+    units: [unit, ...others],
   });
   h.step();
   return { h, u: h.unit(1) };
@@ -76,28 +105,28 @@ function storeUp(h, u, n, e, max = 60) {
   return log;
 }
 
-test('黑键 in every 自选 form: his operator kit (all three skills authored), the form\'s stats + module attributes, 3-14, ranged arts every 3 s that hits air units, blocks 1, ground-targetable, the data\'s DEFAULT triggers (S2: the kit casts it), 空 bond, no 特质', () => {
+test('黑键 in every form of his shop row: his operator kit (all three skills authored), the stats of the row + module attributes, 3-14, ranged arts every 3 s that hits air units, blocks 1, ground-targetable, the data DEFAULT triggers (S2: the kit casts it), 【莱塔尼亚】/【谢拉格】 bonds and his 特质', () => {
   assert.equal(OPERATOR_KITS[EBN], KITS[EBN]);
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
+    const { elite, mod, modLv } = f;
     for (const skill of [0, 1, 2]) {
-      const { h, u } = field({ tier, elite, mod, skill });
-      const form = formOf(tier, elite), m = elite ? modOf(tier, mod) : null;
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource], [EBN, SLOT[tier], form.skills[skill].skillId, false, 'skills'], label(f));
+      const { h, u } = field({ elite, mod, modLv, skill });
+      const row = rowOf(elite), m = modOf(elite, mod, modLv ?? 1), base = statsOf(elite);
+      assert.deepEqual([u.def.charId, u.def.id, u.skill.id, !!u.kit.generic, u.kit.skillSource], [EBN, elite ? B : A, row.skills[skill].skillId, false, 'skills'], label(f));
       assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res, u.base.aspd],
-        [form.stats.maxHp + (m?.attr.maxHp ?? 0), form.stats.atk + (m?.attr.atk ?? 0), form.stats.def + (m?.attr.def ?? 0), form.stats.res + (m?.attr.res ?? 0), 100 + (m?.attr.aspd ?? 0)], `${label(f)}: stats`);
+        [base.maxHp + (m?.attr.maxHp ?? 0), base.atk + (m?.attr.atk ?? 0), base.def + (m?.attr.def ?? 0), base.res + (m?.attr.res ?? 0), 100 + (m?.attr.aspd ?? 0)], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.dmgType, u.profile.canHitFly, u.base.bat], [1, 'ranged', 'arts', true, 3], `${label(f)}: 秘术师`);
-      assert.deepEqual(u.liveRangeGrid, form.rangeGrid, `${label(f)}: 3-14`);
+      assert.deepEqual(u.liveRangeGrid, row.rangeGrid, `${label(f)}: 3-14`);
       assert.equal(u.skill.rule, skill === 1 ? 'NEVER' : 'DEFAULT', `${label(f)}: the data's trigger (S2: the kit's own cast)`);
-      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds], [['emptyShip'], []], `${label(f)}: bonds / 特质`);
-      assert.ok(!u.s.flags.liftoff && !u.s.flags.camou && !u.s.flags.stealth, `${label(f)}: ground enemies target him`);
+      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds], [['lethaniaShip', 'preciShip'], [elite ? 'garrison_313_b' : 'garrison_313_a']], `${label(f)}: bonds / 特质`);
+      assert.ok(!u.s.flags.liftoff && !u.s.camou && !u.s.flags.stealth, `${label(f)}: ground enemies target him`);
       done(h);
     }
   }
-  // the numbers (zh_CN, full potential): E2 Lv1 1359 / 1186 / 120 / 20, E2 Lv60 1570 / 1362 / 130 / 20; MSC-X +58 ATK +3 ASPD → +90 / +5,
-  // MSC-Y +80 HP +88 ATK → +175 / +135, MSC-Δ +76 ATK +4 RES → +124 / +5
-  assert.deepEqual([FORMS['2/1/4/0'].stats.maxHp, FORMS['2/1/4/0'].stats.atk, FORMS['2/60/7/1'].stats.atk], [1359, 1186, 1362]);
-  assert.deepEqual([modOf(5, MX).attr, modOf(6, MX).attr, modOf(5, MY).attr, modOf(6, MY).attr, modOf(5, MD).attr, modOf(6, MD).attr],
+  // the numbers (zh_CN, full potential): E2 Lv1 1359 / 1186 / 120 / 20, E2 Lv60 1570 / 1362 / 130 / 20; MSC-X +58 ATK +3 ASPD →
+  // +90 / +5, MSC-Y +80 HP +88 ATK → +175 / +135, MSC-Δ +76 ATK +4 RES → +124 / +5 (stage 3, data/moduleLevels.json)
+  assert.deepEqual([rec(A).stats.maxHp, rec(A).stats.atk, statsOf(true).atk], [1359, 1186, 1362]);
+  assert.deepEqual([MX, MY, MD].flatMap((mod) => [modOf(true, mod, 1).attr, modOf(true, mod, 3).attr]),
     [{ atk: 58, aspd: 3 }, { atk: 90, aspd: 5 }, { maxHp: 80, atk: 88 }, { maxHp: 175, atk: 135 }, { atk: 76, res: 4 }, { atk: 124, res: 5 }]);
   // he hits a flyer
   const { h, u } = field({ skill: 2 });
@@ -107,19 +136,19 @@ test('黑键 in every 自选 form: his operator kit (all three skills authored),
   done(h);
 });
 
-test('a 自选 pick: 黑键 is offered at tiers 5 and 6 (he has a kit) and a roster with him passes validateDiyPicks', () => {
+test('a shop chess: 黑键 has no 自选 pick any more (his charShopChessDatas row keeps him out of diy.ownedPool), and the kit he fields with is still registered', () => {
   const data = { chess: CHESS, backups: BACKUPS };
   assert.ok(KITTED_CHARS.includes(EBN));
-  for (const t of [5, 6]) assert.ok(diyPool(t, { data, kitted: KITTED_CHARS }).includes(EBN), `tier ${t}`);
-  assert.deepEqual(validateDiyPicks({ [SLOT[6]]: { charId: EBN, skillIndex: 1, uniEquipId: MD } }, { data, kitted: KITTED_CHARS }),
-    { ok: true, picks: { [SLOT[6]]: { charId: EBN, skillIndex: 1, uniEquipId: MD } } });
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(EBN), `tier ${t}`);
+  assert.equal(BACKUPS.units[EBN], undefined, 'build-data legal6: a shop chess carries no 自选 form');
+  assert.deepEqual([rec(A).charId, rec(B).charId, rec(B).baseId], [EBN, EBN, A]);
 });
 
 test('trait + T1 强弱法: no target ⇒ one energy per attack interval (an attack action — PRTS 分支特性信息), up to times (3; MSC-X 4), then the one elite-only energy, then idle; MSC-Y: ASPD +30 while he holds any', () => {
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const { h, u } = field({ tier, elite, mod, skill: 0 });
-    const N = traitOf(tier, elite, mod).times, E = talentOf(tier, elite, mod, 0).times_2;
+    const { elite, mod, modLv } = f;
+    const { h, u } = field({ elite, mod, modLv, skill: 0 });
+    const N = traitOf(elite, mod, modLv).times, E = talentOf(elite, mod, modLv, 0).times_2;
     assert.deepEqual([N, E], [mod === MX ? 4 : 3, 1], `${label(f)}: times / times_2`);
     assert.deepEqual(stored(u), { n: 1, e: 0 }, `${label(f)}: the first at once (his attack is ready at deployment)`);
     const first = [h.b.time, u.atkCd];
@@ -127,7 +156,7 @@ test('trait + T1 强弱法: no target ⇒ one energy per attack interval (an att
     const log = [first, ...storeUp(h, u, N, E)];
     assert.equal(log.length, N + E, `${label(f)}: ${N} + ${E} stores`);
     for (let i = 1; i < log.length; i++) approx(log[i][0] - log[i - 1][0], log[i - 1][1], `${label(f)}: store ${i + 1} one interval after the last`, 0.02);
-    const aspd = hiddenOf(tier, mod).attack_speed ?? 0;
+    const aspd = hiddenOf(elite, mod, modLv).attack_speed ?? 0;
     assert.equal(aspd, mod === MY ? 30 : 0, `${label(f)}: MSC-Y attack_speed`);
     approx(u.s.aspd, u.base.aspd + aspd, `${label(f)}: ASPD while holding energy`);
     const before = h.b.time;
@@ -140,11 +169,11 @@ test('trait + T1 强弱法: no target ⇒ one energy per attack interval (an att
 
 test('the volley: his next attack releases every normal energy at its target, ATK × atk_scale (1.35; MSC-X stage 3 1.43) arts attack hits landing with the main bolt; the elite energy only at an elite or leader target', () => {
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const { h, u } = field({ tier, elite, mod, skill: 0 });
-    const N = traitOf(tier, elite, mod).times, E = talentOf(tier, elite, mod, 0).times_2;
-    const scale = talentOf(tier, elite, mod, 0).atk_scale;
-    assert.equal(scale, mod === MX && tier === 6 ? 1.43 : 1.35, `${label(f)}: 强弱法 scale`);
+    const { elite, mod, modLv } = f;
+    const { h, u } = field({ elite, mod, modLv, skill: 0 });
+    const N = traitOf(elite, mod, modLv).times, E = talentOf(elite, mod, modLv, 0).times_2;
+    const scale = talentOf(elite, mod, modLv, 0).atk_scale;
+    assert.equal(scale, mod === MX && modLv === 3 ? 1.43 : 1.35, `${label(f)}: 强弱法 scale`);
     storeUp(h, u, N, E);
     holdSkill(u);
     const e = h.spawn('enemy_dummy', { pos: [10, 6] });
@@ -168,7 +197,7 @@ test('the volley: his next attack releases every normal energy at its target, AT
     done(h);
   }
   // a leader (BOSS rank) takes it too
-  const { h, u } = field({ tier: 6, elite: true });
+  const { h, u } = field({ elite: true });
   storeUp(h, u, 3, 1);
   holdSkill(u);
   h.spawn('enemy_boss', { pos: [10, 6] });
@@ -179,13 +208,13 @@ test('the volley: his next attack releases every normal energy at its target, AT
 
 test('T2 倚音: per projectile (the main bolt and every energy) a target with no other enemy within range_radius 1.1 takes ATK × atk_scale arts (17 %; MSC-Y 22 %, MSC-Δ 32 % at stage 3); with one there: nothing — MSC-Y stage 3 ATK × 36 % arts splash on the others instead; MSC-Δ stage 3: + ATK × 30 % 元素伤害 on a target in its 凋亡 burst', () => {
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const t1 = talentOf(tier, elite, mod, 1);
+    const { elite, mod, modLv } = f;
+    const t1 = talentOf(elite, mod, modLv, 1);
     assert.equal(t1.range_radius, 1.1);
-    assert.equal(t1.atk_scale, tier === 6 && mod === MY ? 0.22 : tier === 6 && mod === MD ? 0.32 : 0.17, `${label(f)}: atk_scale`);
+    assert.equal(t1.atk_scale, modLv === 3 && mod === MY ? 0.22 : modLv === 3 && mod === MD ? 0.32 : 0.17, `${label(f)}: atk_scale`);
     // alone: the main bolt + 2 energies ⇒ 3 additions
     {
-      const { h, u } = field({ tier, elite, mod, skill: 0 });
+      const { h, u } = field({ elite, mod, modLv, skill: 0 });
       storeUp(h, u, 2, 0);
       holdSkill(u);
       const e = h.spawn('enemy_dummy', { pos: [10, 6] });
@@ -198,7 +227,7 @@ test('T2 倚音: per projectile (the main bolt and every energy) a target with n
     }
     // not alone: an enemy 1.0 away (within 1.1)
     {
-      const { h, u } = field({ tier, elite, mod, skill: 0 });
+      const { h, u } = field({ elite, mod, modLv, skill: 0 });
       holdSkill(u);
       clearEnergy(u);
       const a = h.spawn('enemy_dummy', { pos: [10, 6] });
@@ -217,8 +246,8 @@ test('T2 倚音: per projectile (the main bolt and every energy) a target with n
     }
     // MSC-Δ stage 3: a target in its 凋亡 burst
     if (t1.element_atk_scale > 0) {
-      assert.deepEqual([tier, mod, t1.element_atk_scale], [6, MD, 0.3]);
-      const { h, u } = field({ tier, elite, mod, skill: 0 });
+      assert.deepEqual([mod, modLv, t1.element_atk_scale], [MD, 3, 0.3]);
+      const { h, u } = field({ elite, mod, modLv, skill: 0 });
       holdSkill(u);
       clearEnergy(u);
       const e = h.spawn('enemy_dummy', { pos: [10, 6] });
@@ -235,10 +264,10 @@ test('T2 倚音: per projectile (the main bolt and every energy) a target with n
 
 test('MSC-Δ 朽坏传承: every arts damage of his (attacks, energies, 倚音) and of his 旧日残影 attaches 8 % of it as 凋亡损伤; none without the module', () => {
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const ratio = hiddenOf(tier, mod).ep_damage_ratio ?? 0;
+    const { elite, mod, modLv } = f;
+    const ratio = hiddenOf(elite, mod, modLv).ep_damage_ratio ?? 0;
     assert.equal(ratio, mod === MD ? 0.08 : 0, label(f));
-    const { h, u } = field({ tier, elite, mod, skill: 0 });
+    const { h, u } = field({ elite, mod, modLv, skill: 0 });
     holdSkill(u);
     const e = h.spawn('enemy_dummy', { pos: [10, 6] });
     assert.ok(h.runUntil(() => mainHits(h, u).length > 0, 5));
@@ -249,7 +278,7 @@ test('MSC-Δ 朽坏传承: every arts damage of his (attacks, energies, 倚音) 
     done(h);
   }
   // the remnant's blast too
-  const { h, u } = field({ tier: 6, elite: true, mod: MD, skill: 1 });
+  const { h, u } = field({ elite: true, mod: MD, skill: 1 });
   u.skill.gainSp(999);
   const e = h.spawn('enemy_dummy', { pos: [10, 7] });
   assert.ok(h.runUntil(() => h.hooksOf('damaged').some((c) => c.source?.defId === REMNANT), 5), 'a remnant blast');
@@ -262,10 +291,10 @@ test('MSC-Δ 朽坏传承: every arts damage of his (attacks, energies, 倚音) 
 
 test('S1 渐快急板 (MANUAL, data DEFAULT): 5 s, range 4-1, attack interval ×0.2, every attack 35 % / 40 % ATK arts — the energies released meanwhile 35 % / 40 % × 强弱法; all back after', () => {
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const sk = skillOf(tier, elite, S1);
+    const { elite, mod, modLv } = f;
+    const sk = skillOf(elite, S1);
     assert.deepEqual([sk.duration, sk.bb['attack@atk_scale'], sk.bb.base_attack_time, sk.rangeId, sk.spCost, sk.initSp], [5, elite ? 0.4 : 0.35, 0.2, '4-1', elite ? 19 : 22, 5], label(f));
-    const { h, u } = field({ tier, elite, mod, skill: 0 });
+    const { h, u } = field({ elite, mod, modLv, skill: 0 });
     const own = () => u.base.bat * 100 / u.s.aspd;
     u.skill.gainSp(999);
     h.run(1);
@@ -280,36 +309,37 @@ test('S1 渐快急板 (MANUAL, data DEFAULT): 5 s, range 4-1, attack interval ×
     approx(main.amount, u.s.atk * sk.bb['attack@atk_scale'], `${label(f)}: ${sk.bb['attack@atk_scale']} ATK`, 1e-3);
     const en = energyHits(h, u).filter((c) => c.dmg.attackId === main.dmg.attackId);
     assert.equal(en.length, 1);
-    approx(en[0].amount, u.s.atk * sk.bb['attack@atk_scale'] * talentOf(tier, elite, mod, 0).atk_scale, `${label(f)}: the energy at the skill's scale`, 1e-3);
+    approx(en[0].amount, u.s.atk * sk.bb['attack@atk_scale'] * talentOf(elite, mod, modLv, 0).atk_scale, `${label(f)}: the energy at the skill's scale`, 1e-3);
     // the 4-1 reaches 4 tiles ahead (3-14 only 3)
     const far = h.spawn('enemy_dummy', { pos: [10, 8] });
     h.b.kill(e, null);
     assert.ok(h.runUntil(() => mainHits(h, u).some((c) => c.target === far), 2), `${label(f)}: the 4-1's far tile`);
     h.runUntil(() => !u.skill.active, 6);
-    assert.deepEqual(u.liveRangeGrid, formOf(tier, elite).rangeGrid, `${label(f)}: 3-14 back`);
+    assert.deepEqual(u.liveRangeGrid, rowOf(elite).rangeGrid, `${label(f)}: 3-14 back`);
     approx(u.s.interval, own(), `${label(f)}: interval back`, 1e-6);
     done(h);
   }
 });
 
 test('S2 荒芜回响 (AUTO: full SP and one free placeable tile in his range, no enemy needed — PRTS 备注, prefab _minTileNum 1): spends every energy (elite first) on energies + 1 旧日残影 on free tiles of his range — the enemy\'s tile first, then the nearest; fewer tiles ⇒ fewer spent; no free tile ⇒ no cast', () => {
-  for (const [tier, elite, mod] of [[5, false, null], [6, true, MX]]) {
-    const sk = skillOf(tier, elite, S2);
+  for (const f of [{ elite: false }, { elite: true, mod: MX, modLv: 3 }]) {
+    const { elite, mod, modLv } = f;
+    const sk = skillOf(elite, S2);
     assert.deepEqual([sk.skillType, sk.bb.atk_scale, sk.bb.force, sk.spCost, sk.initSp], ['AUTO', elite ? 2 : 1.7, 1, elite ? 14 : 15, 0]);
     // no enemy on the field: it casts as soon as its SP is full
     {
-      const { h, u } = field({ tier, elite, mod, skill: 1 });
+      const { h, u } = field({ elite, mod, modLv, skill: 1 });
       assert.equal(u.skill.rule, 'NEVER', 'the kit casts it');
       let before = stored(u);
       for (let i = 0; i < (sk.spCost + 1) * 30 && u.skill.activations === 0; i++) { before = stored(u); h.step(); }
       assert.equal(u.skill.activations, 1, 'cast at full SP with no enemy anywhere');
-      approx(h.b.time, sk.spCost, `T${tier}: at ${sk.spCost} s`, 0.2);
+      approx(h.b.time, sk.spCost, `${label(f)}: at ${sk.spCost} s`, 0.2);
       assert.equal(h.b.allyUnits.filter((t) => t.kind === 'token' && t.defId === REMNANT && t.alive).length, before.n + before.e + 1, 'the energies stored meanwhile + 1 remnants');
       assert.deepEqual(stored(u), { n: 0, e: 0 }, 'every energy spent');
       done(h);
     }
-    const { h, u } = field({ tier, elite, mod, skill: 1 });
-    const N = traitOf(tier, elite, mod).times;
+    const { h, u } = field({ elite, mod, modLv, skill: 1 });
+    const N = traitOf(elite, mod, modLv).times;
     holdSkill(u);
     storeUp(h, u, N, 1);
     const e = h.spawn('enemy_dummy', { pos: [10, 7] });
@@ -327,7 +357,7 @@ test('S2 荒芜回响 (AUTO: full SP and one free placeable tile in his range, n
   }
   // the flat stage's edge (col 2: RANGED tiles; cols 0–1 none): facing LEFT from (10, 2) no tile of his range is free
   {
-    const { h, u } = field({ tier: 5, skill: 1, row: 10, col: 2, dir: 'LEFT' });
+    const { h, u } = field({ skill: 1, row: 10, col: 2, dir: 'LEFT' });
     holdSkill(u);
     storeUp(h, u, 3, 1);
     h.spawn('enemy_dummy', { pos: [10, 1] });
@@ -340,7 +370,7 @@ test('S2 荒芜回响 (AUTO: full SP and one free placeable tile in his range, n
   }
   // fewer free tiles than energies + 1: facing LEFT from (10, 3) only (10, 2) and (11, 2) are placeable
   {
-    const { h, u } = field({ tier: 5, skill: 1, row: 10, col: 3, dir: 'LEFT' });
+    const { h, u } = field({ skill: 1, row: 10, col: 3, dir: 'LEFT' });
     holdSkill(u);
     storeUp(h, u, 3, 1);
     let atEnd = null;
@@ -357,9 +387,9 @@ test('S2 荒芜回响 (AUTO: full SP and one free placeable tile in his range, n
 });
 
 test('旧日残影: a selectable ground enemy within 1.35 activates it; 0.93 s later every ground enemy within 1.35 takes 黑键\'s ATK × 170 % / 200 % arts from it and a 中力 inward push, then it withdraws; never flyers; 30 s life; it leaves with 黑键', () => {
-  for (const [tier, elite] of [[5, false], [6, true]]) {
-    const sk = skillOf(tier, elite, S2);
-    const { h, u } = field({ tier, elite, skill: 1 });
+  for (const elite of [false, true]) {
+    const sk = skillOf(elite, S2);
+    const { h, u } = field({ elite, skill: 1 });
     u.skill.gainSp(999);
     const e = h.spawn('enemy_dummy', { pos: [10, 7] });
     assert.ok(h.runUntil(() => u.skill.activations === 1, 5));
@@ -379,7 +409,7 @@ test('旧日残影: a selectable ground enemy within 1.35 activates it; 0.93 s l
   }
   // an inward push: a light enemy 1 tile off is drawn towards it
   {
-    const { h, u } = field({ tier: 6, elite: true, skill: 1 });
+    const { h, u } = field({ elite: true, skill: 1 });
     u.skill.gainSp(999);
     const e = h.spawn('enemy_dummy', { pos: [10, 7] });
     assert.ok(h.runUntil(() => u.skill.activations === 1, 5));
@@ -393,7 +423,7 @@ test('旧日残影: a selectable ground enemy within 1.35 activates it; 0.93 s l
   }
   // life 30 s (no enemy near), and gone with 黑键
   {
-    const { h, u } = field({ tier: 5, skill: 1 });
+    const { h, u } = field({ skill: 1 });
     storeUp(h, u, 3, 1);
     u.skill.gainSp(999);
     const e = h.spawn('enemy_dummy', { pos: [10, 7] });
@@ -409,7 +439,7 @@ test('旧日残影: a selectable ground enemy within 1.35 activates it; 0.93 s l
     done(h);
   }
   {
-    const { h, u } = field({ tier: 5, skill: 1 });
+    const { h, u } = field({ skill: 1 });
     u.skill.gainSp(999);
     const e = h.spawn('enemy_dummy', { pos: [10, 7] });
     assert.ok(h.runUntil(() => u.skill.activations === 1, 5));
@@ -423,12 +453,13 @@ test('旧日残影: a selectable ground enemy within 1.35 activates it; 0.93 s l
 });
 
 test('S3 寂静之声 (MANUAL, data DEFAULT): 30 s, ASPD +50 / +60, ATK +43 % / +50 %; attacks only elite or leader enemies (with none he stores elite energy); energies turn elite at its start, deal × talent_scale_multiplier (1.23 / 1.30); at its end one stays elite, the rest normal', () => {
-  for (const [tier, elite, mod] of [[5, false, null], [6, false, null], [5, true, MY], [6, true, MX]]) {
-    const sk = skillOf(tier, elite, S3);
+  for (const f of [{ elite: false }, { elite: true, mod: MY, modLv: 1 }, { elite: true, mod: MX, modLv: 3 }]) {
+    const { elite, mod, modLv } = f;
+    const sk = skillOf(elite, S3);
     assert.deepEqual([sk.duration, sk.bb.attack_speed, sk.bb.atk, sk.bb.talent_scale_multiplier, sk.spCost, sk.initSp],
       [30, elite ? 60 : 50, elite ? 0.5 : 0.43, elite ? 1.3 : 1.23, elite ? 22 : 24, elite ? 8 : 6]);
-    const { h, u } = field({ tier, elite, mod, skill: 2 });
-    const N = traitOf(tier, elite, mod).times;
+    const { h, u } = field({ elite, mod, modLv, skill: 2 });
+    const N = traitOf(elite, mod, modLv).times;
     storeUp(h, u, 2, 0);
     u.skill.gainSp(999);
     let atCast = null;
@@ -447,7 +478,7 @@ test('S3 寂静之声 (MANUAL, data DEFAULT): 30 s, ASPD +50 / +60, ATK +43 % / 
     assert.equal(main.target, el);
     const en = energyHits(h, u).filter((c) => c.dmg.attackId === main.dmg.attackId);
     assert.equal(en.length, N + 1);
-    const scale = talentOf(tier, elite, mod, 0).atk_scale * sk.bb.talent_scale_multiplier;
+    const scale = talentOf(elite, mod, modLv, 0).atk_scale * sk.bb.talent_scale_multiplier;
     approx(en[0].amount, u.s.atk * scale, `energies × ${scale}`, 1e-3);
     approx(u.s.aspd, u.base.aspd + sk.bb.attack_speed, 'ASPD');
     // at the end: one elite stays, the rest normal

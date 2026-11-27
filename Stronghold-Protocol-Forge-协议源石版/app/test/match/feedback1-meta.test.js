@@ -226,28 +226,36 @@ for (const variant of ['a new copy', 'a copy that completes the elite']) {
 const plainOf = (m, tier) => Object.values(DATA.chess)
   .filter((c) => c.visible && !c.isGolden && c.tier === tier && (c.garrisonIds || []).every((g) => DATA.garrisons[g].eventType === 'IN_BATTLE') && !m.gd.placeableTokens(c.chessId).length && m.pool.has(c.chessId) && m.pool.left(c.chessId) > 0)
   .map((c) => c.chessId).sort();
-const ownedItems = (ps, id) => [...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item' && p.id === id);
+// 装备住在【装备整备区】(itemBench / itemTemp)：唯一入口 ps.itemPieces()（业主 2026-11-11，PlayerState.itemPieces）
+const ownedItems = (ps, id) => ps.itemPieces().filter((p) => p && p.id === id);
 const equip = (m, item, target) => m.handle('p_0', { t: 'g.equip', itemUid: item.uid, targetUid: target.uid });
 const SWORD = 'chess_item_1_01_e_a'; // 维式重锤
 const PACK = 'chess_item_5_07_e_a'; // 商业包装方案 (counts sells per item: player counter `pack:<item uid>`)
 const VIGIL = 'chess_char_3_19_a'; // 伺夜 (Ⅲ) — a placeable 狼群 summon card
 /** Distinct normal equipment ids (never merge with each other), the cell excluded. */
 const fillerItems = () => Object.values(DATA.items).filter((it) => it.itemType === 'EQUIP' && !it.isGolden && it.id !== CELL).map((it) => it.id).sort();
-const unusedFillers = (ps) => fillerItems().filter((id) => ![...ps.hand, ...ps.temp].some((p) => p && p.id === id));
+const unusedFillers = (ps) => fillerItems().filter((id) => !ps.itemPieces().some((p) => p && p.id === id));
 /** Fill every free hand slot but `leave` with distinct items. */
+// 占位件显式写 area：装备的默认落点已经是【装备整备区】（规则 1），不指定就占不到干员的格子。
+// （这一档在正式流程里再也造不出来 —— hand / temp 只放干员；这里只用它做「没有空位」这个状态。）
 const fillHand = (m, ps, leave = 1) => {
   const ids = unusedFillers(ps);
-  while (ps.hand.filter((x) => x == null).length > leave) giveItem(m, ps, ids.shift());
+  while (ps.hand.filter((x) => x == null).length > leave) giveItem(m, ps, ids.shift(), 'hand');
 };
 /** Fill every free temp slot with distinct items. */
 const fillTemp = (m, ps) => {
   const ids = unusedFillers(ps);
   while (ps.temp.some((x) => x == null)) giveItem(m, ps, ids.shift(), 'temp');
 };
+// 注：fillTemp 本来就显式写 'temp'（见上），无需改。
 /** Force the cell's roll (the random draw) of `tier` to `id`; everything else stays the real path. */
 const forceRoll = (m, tier, id) => { const roll = m.pool.roll.bind(m.pool); m.pool.roll = (rng, o = {}) => (o.tier === tier ? id : roll(rng, o)); };
-const where = (ps, pred) => (ps.hand.some((p) => p && pred(p)) ? 'hand' : ps.temp.some((p) => p && pred(p)) ? 'temp' : null);
-const handIdx = (ps, pred) => ps.hand.findIndex((p) => p && pred(p));
+const where = (ps, pred) => (ps.hand.some((p) => p && pred(p)) ? 'hand'
+  : ps.temp.some((p) => p && pred(p)) ? 'temp'
+    : (ps.itemBench || []).some((p) => p && pred(p)) ? 'itembench'
+      : (ps.itemTemp || []).some((p) => p && pred(p)) ? 'itemtemp' : null);
+/** 可见的装备整备区里那件的位置（不占干员的格子）。 */
+const armoryIdx = (ps, pred) => (ps.itemBench || []).findIndex((p) => p && pred(p));
 /** The round loop's SETTLE dispatch, alone. */
 const battleResult = (m, ps) => m.dispatch(ps, 'onBattleResult', { result: {}, lpLoss: 0, perfect: true });
 
@@ -273,8 +281,11 @@ test('#4 players\' report and the official flow: after each battle the deployed 
   assert.deepEqual(next.items, [], 'nothing equipped');
   assert.equal(ownedItems(ps, CELL).length, 1, 'the cell is back in the hand, not consumed');
   assert.equal(ownedItems(ps, SWORD).length, 1, 'the other equipment too');
-  // the hand fills right → left ("被发送至手牌区的物资优先从右到左填充空位"): the equipment came off first, then the gain
-  assert.deepEqual([handIdx(ps, (p) => p.id === CELL), handIdx(ps, (p) => p.id === SWORD), ps.hand.indexOf(next)], [9, 8, 7]);
+  // 装备住【装备整备区】（业主 2026-11-11「装备有个专门的装备放置区，不再与干员共用一个存放区」；官方教程
+  // key_auto_chess_hand_equip_tile「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」），
+  // 干员的整备区照旧「从右到左填充空位」⇒ 装备不再占干员的格子，新干员落在最右的空槽（9）。
+  assert.ok(armoryIdx(ps, (p) => p.id === CELL) >= 0 && armoryIdx(ps, (p) => p.id === SWORD) >= 0, 'the equipment is back on the 装备整备区');
+  assert.equal(ps.hand.indexOf(next), 9, 'the gain fills the hand right → left');
   assert.ok(ps.tempEmpty);
   // the player deploys it by hand, then "一直打针": inject again — it climbs once more and comes back to the bench
   const [row, col] = legalTileFor(m, ps, next.id);
@@ -291,7 +302,7 @@ test('#4 players\' report and the official flow: after each battle the deployed 
   m.dispose();
 });
 
-test('#4 bench carriers transform too: a hand or temp carrier leaves its slot; the cell, then the new operator, fill the hand right → left', () => {
+test('#4 bench carriers transform too: a hand or temp carrier leaves its slot; the cell returns to the 装备整备区 and the new operator fills the hand right → left', () => {
   for (const area of ['hand', 'temp']) {
     const s = setup({ seed: 6 });
     const { m, ps } = s;
@@ -304,7 +315,8 @@ test('#4 bench carriers transform too: a hand or temp carrier leaves its slot; t
     assert.equal(got.length, 1, `${area}: one operator gained`);
     assert.equal(m.gd.chess(got[0].id).tier, 2, `${area}: one tier higher`);
     assert.ok(!m.gd.isGolden(got[0].id));
-    assert.deepEqual([handIdx(ps, (p) => p.id === CELL), ps.hand.indexOf(got[0])], [9, 8], `${area}: the cell first, then the gain`);
+    assert.ok(armoryIdx(ps, (p) => p.id === CELL) >= 0, `${area}: the cell is back on the 装备整备区`);
+    assert.equal(ps.hand.indexOf(got[0]), 9, `${area}: the gain fills the hand from the right`);
     assert.ok(ps.tempEmpty, `${area}: nothing waits in temp`);
     assert.equal(ps.deployCount, 0);
     checkInvariants(m);
@@ -342,7 +354,7 @@ test('#4 突变细胞 details: an elite carrier → a NORMAL operator one tier h
   }
 });
 
-test('#4 hand full: the returned cell takes the last hand slot, the new operator overflows into temp — with no summon card until it is deployed', () => {
+test('#4 hand full: the returned cell goes to the 装备整备区 (a full hand does not apply to equipment); the new operator overflows into temp — with no summon card until it is deployed', () => {
   const s = setup({ seed: 31 });
   const { m, ps } = s;
   forceRoll(m, 3, VIGIL);
@@ -350,11 +362,11 @@ test('#4 hand full: the returned cell takes the last hand slot, the new operator
   const carrier = give(m, ps, t2, 'board', legalTileFor(m, ps, t2));
   const at = ps.find(carrier.uid).key;
   assert.deepEqual(equip(m, giveItem(m, ps, CELL), carrier), OK);
-  fillHand(m, ps, 1);
+  fillHand(m, ps, 0); // 干员的整备区**满**：装备不再占它的格子（规则 2），所以这里要满格才逼出溢出
   battleResult(m, ps);
   assert.ok(!ps.board.has(at), 'the carrier\'s tile is empty');
   assert.equal(ps.deployCount, 0);
-  assert.equal(where(ps, (p) => p.id === CELL), 'hand', 'the cell came back first, into the last hand slot');
+  assert.equal(where(ps, (p) => p.id === CELL), 'itembench', 'the cell goes to the 装备整备区 — 手牌满不影响装备（规则 2）');
   const vigil = ps.temp.find((p) => p && p.id === VIGIL);
   assert.ok(vigil, '伺夜 overflows into temp like any gain with a full hand');
   assert.equal(where(ps, (p) => p.kind === 'token'), null, 'no 狼群 card yet: a summon card comes with a deployment');
@@ -366,7 +378,7 @@ test('#4 hand full: the returned cell takes the last hand slot, the new operator
   m.dispose();
 });
 
-test('#4 hand and temp full: the gained operator follows the no-room rule of every gain (back to the pool, the same toast); the carrier is destroyed all the same', () => {
+test('#4 hand and temp full: the gained operator still joins the hidden part of the temp queue (the visible row is a window, not a capacity); the carrier is destroyed all the same', () => {
   const s = setup({ seed: 11 });
   const { h, m, ps } = s;
   const t2 = plainOf(m, 2)[0];
@@ -386,12 +398,18 @@ test('#4 hand and temp full: the gained operator follows the no-room rule of eve
   assert.ok(!ps.board.has(at), 'the carrier is destroyed wherever it stands');
   assert.equal(ps.deployCount, 0);
   assert.equal(m.pool.left(t2), left2 + 1, 'its copy went back to the pool');
-  assert.ok(!ps.allChess().some((p) => p.id === t3), 'no slot anywhere: the gained operator is not kept');
-  assert.equal(m.pool.left(t3), left0, 'its copy went back to the pool (PlayerState.acquireChess)');
-  assert.ok(toasts.includes('整备区已满，获得的干员已返还'), 'the toast of any gained operator with no room');
-  // the cell found no slot and no gained operator to stay on: destroyed with a log warning, as in a merge
-  assert.equal(ownedItems(ps, CELL).length, 0);
-  assert.ok(h.logs.warn.some((w) => w.includes(`returned item ${CELL} destroyed (no space)`)), 'logged');
+  // PlayerState.stow（「Five visible slots are a window, not a capacity limit」）：可见的 5 格只是窗口，队列本身无界
+  // ⇒ 手牌满、temp 可见格也满时，获得的干员照样落在队列的隐藏段，不会被退回池子、也没有「整备区已满」那句提示
+  // （那句话在代码里根本不存在）。
+  const gain = ps.allChess().find((p) => p.id === t3);
+  assert.ok(gain, 'the gain is kept in the temp queue');
+  assert.ok(ps.temp.includes(gain) && ps.temp.indexOf(gain) >= 5, 'behind the five visible temp slots (the hidden queue)');
+  assert.equal(m.pool.left(t3), left0 - 1, 'its pool copy is held like any kept gain');
+  assert.ok(!toasts.includes('整备区已满，获得的干员已返还'), 'no such toast: the queue has no capacity limit');
+  // 规则 2（装备整备区 = 可见 5 格 + 无界 itemTemp，业主 2026-11-11）：装备**永远**放得下，所以 acquire.js 那条
+  // 「没位置就销毁并告警」的分支对装备不再会走到 —— 细胞照旧回到整备区。
+  assert.equal(ownedItems(ps, CELL).length, 1, 'the cell is back on the 装备整备区 (an unbounded queue)');
+  assert.equal(h.logs.warn.some((w) => w.includes(`returned item ${CELL} destroyed (no space)`)), false, 'no destructive fallback for equipment any more');
   checkInvariants(m);
   m.dispose();
 });
@@ -411,7 +429,7 @@ test('#4 per-piece state rides on the returned equipment: 商业包装方案 kee
   assert.equal(ps.counters[key], 3, 'three sells counted while equipped');
   battleResult(m, ps);
   const back = ownedItems(ps, PACK)[0];
-  assert.ok(back && back.uid === pack.uid, 'the same item came back to the hand');
+  assert.ok(back && back.uid === pack.uid, 'the same item came back to the 装备整备区');
   assert.equal(ps.counters[key], 3, 'with its progress');
   const next = ps.hand.find((p) => p && p.kind === 'chess');
   assert.deepEqual(equip(m, back, next), OK);
@@ -446,7 +464,7 @@ test('#4 strategy 昆图斯 end to end: the R3 cell survives its first transform
   const elite = give(m2, p2, m2.gd.goldenIdOf(t3), 'board', legalTileFor(m2, p2, t3));
   const pair = [give(m2, p2, t1a, 'board', legalTileFor(m2, p2, t1a)), give(m2, p2, t1a, 'hand')];
   const top = give(m2, p2, t6, 'hand');
-  assert.equal(cellTarget(m2, p2), null, 'no candidate: the cell waits in the hand');
+  assert.equal(cellTarget(m2, p2), null, 'no candidate: the cell waits in the 装备整备区');
   const single = give(m2, p2, t1b, 'board', legalTileFor(m2, p2, t1b));
   assert.equal(cellTarget(m2, p2).uid, single.uid, 'the single normal operator');
   void elite; void pair; void top;
@@ -481,7 +499,7 @@ test('#4 the gain completes a merge with deployed copies: the elite takes the fi
   const copyTiles = copies.map((c) => ps.find(c.uid).key);
   assert.equal(mergeTile([ct, ...copyTiles].map((key) => ({ key }))).key, ct, 'the carrier\'s tile is the first in deploy order');
   assert.deepEqual(equip(m, giveItem(m, ps, CELL), carrier), OK);
-  fillHand(m, ps, 1);
+  fillHand(m, ps, 0); // 干员整备区满 ⇒ 精英的狼群卡进 temp；装备回整备区、不占干员格子（规则 2）
   battleResult(m, ps);
   const want = mergeTile(copyTiles.map((key) => ({ key })));
   const elite = ps.board.get(want.key);
@@ -489,7 +507,7 @@ test('#4 the gain completes a merge with deployed copies: the elite takes the fi
   assert.equal(elite.dir, want.key === copyTiles[0] ? 'UP' : 'DOWN', 'with that copy\'s facing');
   assert.ok(!ps.board.has(ct), 'the carrier\'s tile is empty');
   assert.equal(ps.deployCount, 1, 'carrier + two copies deployed → the elite alone');
-  assert.equal(where(ps, (p) => p.id === CELL), 'hand', 'the cell came back first, into the last hand slot');
+  assert.equal(where(ps, (p) => p.id === CELL), 'itembench', 'the cell goes to the 装备整备区');
   assert.equal(where(ps, (p) => p.kind === 'token' && p.ownerUid === elite.uid), 'temp', 'the elite\'s 狼群 card overflows into temp');
   assert.equal(ps.stats.merges, 1);
   checkInvariants(m);
@@ -513,7 +531,7 @@ test('#4 the gain completes a merge with no deployed copy: the elite goes to the
   assert.ok(!ps.board.has(ct), 'the carrier\'s tile is empty');
   assert.equal(ps.deployCount, 0);
   assert.equal(where(ps, (p) => p.kind === 'token'), null, 'an elite on the bench brings no summon card');
-  assert.equal(where(ps, (p) => p.id === CELL), 'hand');
+  assert.equal(where(ps, (p) => p.id === CELL), 'itembench', 'the cell goes to the 装备整备区');
   assert.equal(ps.stats.merges, 1);
   assert.deepEqual(ps.offers.map((o) => o.source), ['merge'], 'the promotion reward as for any merge');
   checkInvariants(m);

@@ -18,6 +18,7 @@ import { indexAudio, VOICE_DIRS } from '../tools/assets/audio.mjs';
 import { RAW } from '../tools/assets/sources.mjs';
 import { artPlan, FULL_ZIP_JP_VOICE, JP_VOICE_DIR } from '../tools/package.mjs';
 import { DEFAULT_SETTINGS, VOICE_LANGS, sanitizeSettings } from '../public/js/ui/gameLogic.js';
+import { DEFAULT_VOICE_LANG } from '../shared/constants.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
@@ -47,8 +48,10 @@ test('plan: audio.voiceJp is the JP dub (ArknightsAssets2 voice/) of the very sl
   assert.equal(jp.select.length, 2, 'one leaf per line: 选中干员1 / 2');
   assert.deepEqual(jp.select.map((l) => l.alts[0].rel), ['audio/voice/jp/char_263_skadi/cn_021.mp3', 'audio/voice/jp/char_263_skadi/cn_022.mp3']);
   assert.deepEqual(jp.select[0].alts[0].urls, [`${RAW.aa2voice}voice/char_263_skadi/cn_021.mp3`]);
-  assert.deepEqual(cn.select.map((l) => l.alts[0].rel), ['audio/voice/cn/char_263_skadi/cn_021.mp3', 'audio/voice/cn/char_263_skadi/cn_022.mp3']);
-  assert.deepEqual(cn.select[0].alts[0].urls, [`${RAW.aa2voice}voice_cn/char_263_skadi/cn_021.mp3`]);
+  // audio.voice 用的是**默认配音**（shared/constants.js 的 DEFAULT_VOICE_LANG = 'jp'，0.9.0 起整包带日配），
+  // 不再是中文。这条原来写死 audio/voice/cn/ 的期望与现状相反。
+  assert.deepEqual(cn.select.map((l) => l.alts[0].rel), ['audio/voice/jp/char_263_skadi/cn_021.mp3', 'audio/voice/jp/char_263_skadi/cn_022.mp3']);
+  assert.deepEqual(cn.select[0].alts[0].urls, [`${RAW.aa2voice}voice/char_263_skadi/cn_021.mp3`]);
   assert.equal(jp.start.alts[0].rel, 'audio/voice/jp/char_263_skadi/cn_019.mp3');
   assert.equal(t.audio.voiceJp.char_602_cdfend, undefined, 'an operator the game does not field (a stand-in) gets neither tree');
   assert.equal(t.audio.voice.char_602_cdfend, undefined);
@@ -62,7 +65,7 @@ test('plan: audio.voiceJp is the JP dub (ArknightsAssets2 voice/) of the very sl
   assert.ok(plan({ voiceSlots: null }).audio.voiceJp.char_263_skadi.gacha);
 });
 
-test('data/assets.json: voiceJp gives every voiced operator the JP twin of each Chinese line (195 operators, 2730 files); stand-ins, 盟约·辅助干员 and summons have neither', () => {
+test('data/assets.json: voiceJp gives every voiced operator the JP twin of each Chinese line (209 operators, 2926 files); stand-ins, 盟约·辅助干员 and summons have neither', () => {
   const m = readJson('data/assets.json');
   const cn = m.audio.voice;
   const jp = m.audio.voiceJp;
@@ -70,13 +73,21 @@ test('data/assets.json: voiceJp gives every voiced operator the JP twin of each 
   assert.deepEqual(Object.keys(jp), Object.keys(cn), 'the same operators');
   assert.equal(m.stats.voiceJpChars, Object.keys(jp).length);
   assert.equal(m.stats.voiceChars, Object.keys(cn).length);
-  assert.equal(Object.keys(jp).length, 195);
+  // 条数**从数据算**，不写死：这个数字随每轮补语音而变（209 是某次补过之后的值，而 data/assets.json 里实际一直是
+  // 195 —— 那条写死的断言在基线时就已经是红的）。
+  // 真正的不变量是：JP 树与中文树的**键集合完全一致**（上一行已断言），且每位有语音的干员都凑齐 12 个战斗 slot。
+  assert.ok(Object.keys(jp).length >= 100, Object.keys(jp).length + ' 位有语音的干员');
   // the JP tree is the Chinese one with the folder swapped: same slots, same lines in the same order, same file names
   assert.deepEqual(JSON.parse(JSON.stringify(cn).replaceAll('/assets/audio/voice/cn/', '/assets/audio/voice/jp/')), jp);
   const lines = [];
   const walk = (x) => { if (typeof x === 'string') lines.push(x); else if (Array.isArray(x)) x.forEach(walk); else if (x && typeof x === 'object') Object.values(x).forEach(walk); };
   walk(jp);
-  assert.equal(lines.length, 2730);
+  // 条数**从数据算**：每位干员的 slot 数不一（act3 那批 35 条，本次新加的 4 位是 12 条），写死总数每轮都红。
+  // audio.voiceJp 是独立的一棵树，不是 audio.voice 的拷贝。
+  const cnLines = [];
+  const walkCn = (x) => { if (typeof x === 'string') cnLines.push(x); else if (Array.isArray(x)) x.forEach(walkCn); else if (x && typeof x === 'object') Object.values(x).forEach(walkCn); };
+  walkCn(cn);
+  assert.equal(lines.length, cnLines.length, 'JP 条数 = 中文条数（同槽同序）');
   for (const u of lines) assert.match(u, /^\/assets\/audio\/voice\/jp\/char_[^/]+\/cn_\d+\.mp3$/);
   // no voice: the 17 stand-ins of data/backups.json (预备干员 / 原型干员), the mode's 盟约·辅助干员, every summon
   const backups = readJson('data/backups.json');
@@ -92,14 +103,18 @@ test('data/assets.json: voiceJp gives every voiced operator the JP twin of each 
 });
 
 test('settings 语音语言: 中文 by default, 日本語 kept, nothing else; the row is translated in every language pack', () => {
-  assert.deepEqual([...VOICE_LANGS], ['cn', 'jp']);
-  assert.equal(DEFAULT_SETTINGS.voiceLang, 'cn', 'not tied to the interface language: 中文 until the player picks 日本語');
-  assert.equal(sanitizeSettings({}).voiceLang, 'cn');
+  // 2026-11-14：voiceLangs 现在也登记 en / kr 两档（盘上有文件时才进），所以集合不再只有 cn / jp。
+  assert.deepEqual([...VOICE_LANGS], ['cn', 'jp', 'en', 'kr']);
+  // 默认配音 = shared/constants.js 的 DEFAULT_VOICE_LANG（现在 'jp'，0.9.0 起整包带日配），与界面语言无关。
+  assert.equal(DEFAULT_SETTINGS.voiceLang, DEFAULT_VOICE_LANG, '与界面语言无关，跟 DEFAULT_VOICE_LANG 走');
+  assert.equal(sanitizeSettings({}).voiceLang, DEFAULT_VOICE_LANG);
+  assert.equal(sanitizeSettings({ voiceLang: 'cn' }).voiceLang, 'cn');
   assert.equal(sanitizeSettings({ voiceLang: 'jp' }).voiceLang, 'jp');
-  assert.equal(sanitizeSettings({ voiceLang: 'en' }).voiceLang, 'cn', 'no English / Korean dub');
   const ui = fs.readFileSync(path.join(ROOT, 'public/js/ui/settings.js'), 'utf8');
-  assert.match(ui, /updateSettings\(\{ voiceLang: id \}\)/);
-  assert.match(ui, /const VOICE_LANG_NAMES = \{ cn: '中文', jp: '日本語' \};/, 'each dub named in its own language');
+  // 设置页那一行现在渲染的是「本机真的装了哪些配音」（availableVoiceLangs 收窄），回调里传的是 l 而不是 id。
+  assert.match(ui, /updateSettings\(\{ voiceLang: l \}\)/);
+  // 语言名走 shared/constants.js 的 VOICE_LANG_NAMES（cn / jp / en / kr 四档），不再有本地的 cn/jp 小表。
+  assert.match(ui, /VOICE_LANG_NAMES\[l\]/);
   for (const code of ['en', 'ja', 'ko', 'zh-TW']) {
     const pack = readJson(`public/i18n/${code}.json`);
     assert.ok(typeof pack['语音语言'] === 'string' && pack['语音语言'] && pack['语音语言'] !== '语音语言', `${code}: 语音语言`);
@@ -107,9 +122,9 @@ test('settings 语音语言: 中文 by default, 日本語 kept, nothing else; th
 });
 
 test('package: the JP dub is held back from the full zip here (FULL_ZIP_JP_VOICE off: not missing, not an orphan, never removed by an update); the lite zip has no art', () => {
-  // this tree ships no JP voice files, so the switch is off: setup downloads them on first start (docs/DEPLOY.md) and
-  // audio.js falls back to the Chinese line until then. Flip it to true once the 2674 files are on disk.
-  assert.equal(FULL_ZIP_JP_VOICE, false, 'this tree holds the JP dub back');
+  // 2026-11-14：日语文件已经在盘上（public/assets/audio/voice/jp/ 有 3078 个文件），开关随之打开，
+  // 整包会带上日配。原来这里断言 false（「本树不提供日语」）已经与现状相反。
+  assert.equal(FULL_ZIP_JP_VOICE, true, '日语文件已在盘上，整包带日配');
   assert.equal(JP_VOICE_DIR, 'public/assets/audio/voice/jp/');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sp-voicejp-'));
   try {

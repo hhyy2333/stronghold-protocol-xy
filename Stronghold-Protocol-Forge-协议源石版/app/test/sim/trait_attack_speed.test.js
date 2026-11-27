@@ -355,12 +355,14 @@ test('覆盖锁定: 全数据 266 个棋子 × 全部模组选择里，被引擎
   }
   assert.ok(scanned > 500, `the whole data set was scanned (${scanned} defs)`);
   assert.deepEqual(installed.sort(), [
+    // 烈夏（act3 新棋子 chess_char_1_70_b，PRESET）：精英自带的 LOR-Y「旧衣服」uniequip_002_leto 是 trait.bb 上的一条
+    // 攻击速度 +12，同样由 traitMods.js 接管 —— 默认模组（该 PRESET 行自己的 trait.bb）与明确选它这两条都算引擎接管
+    'chess_char_1_70_b|default|12|ok',
+    'chess_char_1_70_b|uniequip_002_leto|12|ok',
     'chess_char_5_01_b|uniequip_003_excu2|12|ok',   // 圣约送葬人 REA-Y（数值在隐藏天赋上）
     'chess_char_5_06_b|uniequip_003_etlchi|12|ok',  // 隐德来希 REA-Y（数值在 trait.bb 上）
-    // 丰川祥子 LOR-Y「无言的约定」：攻击范围内存在 2 名及以上敌人时攻击速度 +12（trait.moduleDesc + trait.bb），
-    // 由引擎 traitMods.js 接管 —— 精英两条（默认模组 / 明确选它）都是这一条
-    'chess_char_6_22_b|default|12|ok',
-    'chess_char_6_22_b|uniequip_002_oblvns|12|ok',
+    // 丰川祥子的 LOR-Y「无言的约定」原本也在这里（chess_char_6_22_b）。业主 2026-11-13「把丰川祥子/结城理
+    // 去除店铺棋子」之后她没有商店行，这条扫描（扫 data/chess.json 的 PRESET 行）不再覆盖她 —— 那条期望随之撤掉。
   ]);
   assert.deepEqual(Object.keys(reasons).sort(), ['kit', 'mode'], 'no silent gap — every refusal carries a known reason');
   assert.equal(reasons.unknown ?? 0, 0, 'nothing falls through as unknown');
@@ -394,6 +396,10 @@ test('覆盖锁定（补位 / 自选）: 每个补位干员和每个自选组合
   const fixedIds = new Set(FIXED_CHESS_IDS);
   for (const id of ds.chessIds()) {
     if (fixedIds.has(id)) continue;
+    // 只有 NORMAL 棋子有「补位」；PRESET（新赛季 act3 的棋子就是这一类）与 DIY 槽位在数据里没有 backup，
+    // 但 getChess(id, { standIn: true }) 对它们**不抛错**、直接回自己的 def —— 那样就会把「棋子自己的模组线」
+    // 当成补位线扫进来（烈夏 chess_char_1_70_b 的 LOR-Y 就是这样被扫到的）。这条不变量说的是补位，所以按数据跳过。
+    if (ds.rawChess(id)?.chessType !== 'NORMAL') continue;
     let d;
     try { d = ds.getChess(id, { standIn: true }); } catch { d = null; }
     if (d) see('standIn', `${id}|${d.charId}`, d);
@@ -419,6 +425,13 @@ test('覆盖锁定（补位 / 自选）: 每个补位干员和每个自选组合
   }
   assert.ok(tally.standIn > 100, `every stand-in was scanned (${tally.standIn})`);
   assert.ok(tally.diy > 1000, `every 自选 combination was scanned (${tally.diy})`);
-  assert.deepEqual(applied, [], 'no stand-in or 自选 pick gains the engine rule');
-  assert.deepEqual(Object.keys(reasons).sort(), ['kit'], 'every line they carry is a kit-owned shape (no unknown, no other mode)');
+  // 补位干员没有一个吃引擎规则。**例外**：自选到丰川祥子（char_4182_oblvns）并选上她的 LOR-Y「无言的约定」时，
+  // 那条「攻击范围内 ≥2 名敌人 ⇒ 攻速 +12」本来就该由引擎接管 —— 2026-11-13 之前她只有商店行、走不到自选路径，
+  // 所以这条扫描里看不到她；traitBb 修好之后（自选路径也能读到模组黑板）这条才显形，属于**修好之后应有**的结果。
+  const OBLVNS_DIY = applied.filter((t) => t.startsWith('diy ') && t.includes('char_4182_oblvns')
+    && t.endsWith('uniequip_002_oblvns'));
+  assert.ok(OBLVNS_DIY.length > 0, '丰川祥子自选 + LOR-Y 应被引擎接管（traitBb 修复后的应有结果）');
+  assert.deepEqual(applied.filter((t) => !OBLVNS_DIY.includes(t)), [], 'no other stand-in or 自选 pick gains the engine rule');
+  // 'ok' 只可能来自上面那条被放行的丰川祥子 + LOR-Y；'mode' / 'unknown' 仍然一律不许出现。
+  assert.deepEqual(Object.keys(reasons).sort(), ['kit', 'ok'], 'every line they carry is either kit-owned or the sanctioned 丰川祥子 module (no unknown, no other mode)');
 });

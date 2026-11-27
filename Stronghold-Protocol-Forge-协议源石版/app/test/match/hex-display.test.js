@@ -8,7 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeMatch, chessOfTier } from './harness.js';
-import { applyHex } from '../../server/match/hextech.js';
+import { applyHex, sanctuaryAmmoTotalOf } from '../../server/match/hextech.js';
 
 /** The picker's own card row in the effects column (name = the card's). */
 const debtRow = (ps) => ps.effectsView().find((e) => e.iconKind === 'hex' && e.name === '债务');
@@ -123,6 +123,44 @@ test('圣佑: the effects column shows the banked 本局累计狙击伤害 — t
   assert.equal(bombRow(ps), undefined, 'this player owns only 圣佑');
   h.invariants();
   m.dispose();
+});
+
+// 业主 2026-11-06「每回合都要重新叠，修复一下按照文本累计量造成伤害」—— 累计子弹量改成**对局级**：
+// battleInput 把玩家已经花掉的子弹量带进战斗（`hexAmmoTotal`），战斗结束交回战报，_addCumStats 再 SET 回玩家
+// （`bankSanctuaryAmmo`，与 不屈余烬 的 indomEmber 同一条通道）。这一条钉住那个往返。
+test('圣佑: 累计子弹量跨战斗保留 —— 战报折回玩家，下一场的 battle input 带着它', () => {
+  const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', humans: 1, bots: 0, seed: 77, fake: true });
+  h.start();
+  h.toPrep(1);
+  const m = h.m;
+  const ps = h.ps('p_0');
+  applyHex(m, ps, m.gd.hex('hex_laterano_sanctuary'));
+  assert.equal(sanctuaryAmmoTotalOf(ps), 0, 'before a battle: nothing spent');
+  assert.equal('hexAmmoTotal' in ps.battleInput(), false, 'and the input carries no field at all (every other player byte-identical)');
+  // a battle hands back its new match-long total; _addCumStats banks it (SET, so folding twice is harmless)
+  ps._addCumStats({ unitStats: [], hexAmmoTotal: 12 });
+  assert.equal(sanctuaryAmmoTotalOf(ps), 12, 'the match banked the ammo total');
+  assert.equal(ps.battleInput().hexAmmoTotal, 12, 'the next battle starts from it');
+  ps._addCumStats({ unitStats: [], hexAmmoTotal: 12 });
+  assert.equal(sanctuaryAmmoTotalOf(ps), 12, 'a repeated fold is idempotent (SET)');
+  ps._addCumStats({ unitStats: [] });
+  assert.equal(sanctuaryAmmoTotalOf(ps), 12, 'a battle that reports nothing leaves it alone');
+  ps._addCumStats({ unitStats: [], hexAmmoTotal: 30 });
+  assert.equal(ps.battleInput().hexAmmoTotal, 30, 'a later battle raises it');
+  h.invariants();
+  m.dispose();
+});
+
+test('圣佑: 没有这张卡时战报里的累计子弹量不进任何人（也不会写进别人的 battle input）', () => {
+  const h = makeMatch({ mode: 'solo', difficulty: 'NORMAL', humans: 1, bots: 0, seed: 79, fake: true });
+  h.start();
+  h.toPrep(1);
+  const ps = h.ps('p_0');
+  ps._addCumStats({ unitStats: [], hexAmmoTotal: 20 });
+  assert.equal(sanctuaryAmmoTotalOf(ps), 0, 'the counter belongs to the card');
+  assert.equal('hexAmmoTotal' in ps.battleInput(), false);
+  h.invariants();
+  h.m.dispose();
 });
 
 test('圣佑: 没有这张卡时战报里的狙击伤害不进任何计数器（效果栏也不会凭空多一行）', () => {

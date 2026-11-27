@@ -1,5 +1,5 @@
 // test/sim/attack-slot.test.js — attack-class skills take the normal attack's turn (upstream 0.3.2 port:
-// DESIGN §37.19 / §37.29 / §37.54 / §37.55). A skill marked `atk: true` is cast in place of a swing (no swing, no skill;
+// §37.19 / §37.29 / §37.54 / §37.55). A skill marked `atk: true` is cast in place of a swing (no swing, no skill;
 // its cooldown counts from its clip's end) and a skill with a trigger selector of its own (`own`) also takes a ready
 // attack's turn with nothing to attack (the official `_allowNoTarget`).
 //

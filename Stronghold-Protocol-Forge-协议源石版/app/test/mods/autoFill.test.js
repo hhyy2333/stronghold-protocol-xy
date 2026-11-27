@@ -14,7 +14,8 @@ import { planAlignment } from '../../public/js/mods/align.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const DIGEST = 'a'.repeat(64);
-const short = (over = {}) => ({ needed: true, ok: false, digest: DIGEST, packs: [], unknown: [], missingFiles: 3, missingBytes: 4096, ...over });
+// `packs` 里默认放一个「文件齐、哈希不符」的包：这是 2026-11-14 那种状态的形状（missingFiles 可以是 0，但 ok 为 false）。
+const short = (over = {}) => ({ needed: true, ok: false, digest: DIGEST, packs: [{ id: 'p', ok: false, known: true }], unknown: [], missingFiles: 3, missingBytes: 4096, ...over });
 /** A store that holds nothing — enough for the alignment plan (it only asks has/read). */
 const emptyStore = () => ({ has: async () => false, read: async () => null, write: async () => {}, list: async () => [] });
 
@@ -22,7 +23,11 @@ test('shouldAutoFill: only when the verdict really says this device is short', (
   assert.equal(shouldAutoFill({ plan: short() }), true, 'missing files → start by itself');
   assert.equal(shouldAutoFill({ plan: short({ ok: true }) }), false, 'already held');
   assert.equal(shouldAutoFill({ plan: short({ needed: false }) }), false, 'the room declared nothing');
-  assert.equal(shouldAutoFill({ plan: short({ missingFiles: 0 }) }), false, 'nothing missing (only a hash mismatch left)');
+  // 2026-11-14 改判据：「缺 0 个文件」不等于「已对齐」。missing() 是 existence-only，旧字节（换包 / 蓝绿切流）
+  // 会让 missingFiles 为 0 而 packs[].ok 为 false —— 那种状态原先**永不**自动补齐，玩家卡在「模组仍未就绪」。
+  assert.equal(shouldAutoFill({ plan: short({ missingFiles: 0 }) }), true, 'stale bytes only → still worth a re-fetch');
+  assert.equal(shouldAutoFill({ plan: short({ missingFiles: 0, packs: [{ id: 'p', ok: true, known: true }] }) }), false, 'every pack verifies: nothing to do');
+  assert.equal(shouldAutoFill({ plan: short({ missingFiles: 0, packs: [{ id: 'p', ok: false, known: true }] }) }), true, 'a pack whose bytes do not hash to the catalogue');
   assert.equal(shouldAutoFill({ plan: null }), false, 'no verdict yet');
   assert.equal(shouldAutoFill({}), false, 'no arguments');
 });
@@ -56,6 +61,22 @@ test('planAlignment publishes the missing BYTES (the progress line and the old b
   assert.equal(plan.needed, true);
 });
 
+
+// 2026-11-14 业主「不能补齐模组」：缓存里文件齐全、但字节是旧的（换包 / 蓝绿切流后 /mods/file/ 发过旧字节）。
+// planAlignment 里 missingFiles 是 0（那些键都存在），ok 却是 false —— 这一对组合必须仍然触发自动补齐，
+// 否则玩家就永久卡在「本机缺 0 个模组文件」+「模组仍未就绪」。
+test('planAlignment: stored-but-stale bytes give missingFiles 0 AND ok false — and that must still auto-fill', async () => {
+  const sha = 'b'.repeat(64);
+  const catalog = { packs: [{ id: 'p1', hash: 'x', files: [{ path: 'pack.json', sha256: sha, canonical: 'c1', bytes: 10 }] }] };
+  const mods = { digest: DIGEST, packs: [{ id: 'p1', hash: 'x' }] };
+  // the key exists (so `missing()` counts nothing) but holds the WRONG bytes
+  const staleStore = () => ({ has: async () => true, read: async () => new Uint8Array([9, 9, 9]), write: async () => {}, list: async () => [] });
+  const plan = await planAlignment({ catalog, mods, store: staleStore() });
+  assert.equal(plan.missingFiles, 0, 'the key is present — existence-only counting');
+  assert.equal(plan.ok, false, 'but its bytes do not hash to the catalogue');
+  assert.deepEqual(plan.packs, [{ id: 'p1', ok: false, known: true }]);
+  assert.equal(shouldAutoFill({ plan }), true, 'the deadlock: a stale cache must still start a re-fetch');
+});
 test('the room panel wires the automatic run: start, cancel and manual retry — and never 准备就绪', () => {
   const room = readFileSync(path.join(ROOT, 'public/js/screens/room.js'), 'utf8');
   assert.ok(room.includes('shouldAutoFill({ plan: next'), 'the alignment verdict starts the run');

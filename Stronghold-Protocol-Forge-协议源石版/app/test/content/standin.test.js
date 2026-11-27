@@ -63,7 +63,9 @@ test('data: every NORMAL chess record resolves to its stand-in def — the chess
     assert.ok(isStandInDef(d) && !isStandInDef(own));
     n++;
   }
-  assert.equal(n, 110);
+  // 110 → 120：这是**全部 NORMAL 棋子**（普通 + 精锐）的条数，随 act3 各批新增而涨。
+  // 2026-11-14 的逻各斯 / 黍 / 森蚺 / 真言与 2026-11-15 的可露希尔 / 贝洛内 / 斥罪都是 NORMAL，各带两条。
+  assert.equal(n, 120);
 });
 
 test('data: a source without backups.json fields the chess itself (a browser that did not fetch it); with it, the stand-in', () => {
@@ -255,7 +257,10 @@ test('the eight 预备干员: every chess record they replace fields the stand-i
     assert.equal(h.b.errors.length, 0, `${where}: ${JSON.stringify(h.b.errors[0])}`);
     seen.add(charId);
   }
-  assert.equal(RESERVE_RECORDS.length, 28);
+  // 28 → 30：业主 2026-11-14「把逻各斯、黍按 act3 的加入」那一批里，真言（chess_char_6_82_a/_b，
+  // tools/act3-bonds.mjs 的 ACT3_ALIGN_NEW_CHESS）的补位是 char_604_ccast —— **预备干员·术师**。
+  // 它本来就在补位表里（PRESET 会用它），所以这两行按定义就该进 RESERVE_RECORDS。
+  assert.equal(RESERVE_RECORDS.length, 30);
   assert.deepEqual([...seen].sort(), RESERVES);
 });
 

@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KIT_FILES, TIER_KITS, KITS, STANDIN_KIT_FILES, STANDIN_KITS, OPERATOR_KIT_FILES, OPERATOR_KITS, GENERIC_KIT_CHARS, KITTED_CHARS } from '../../server/sim/content/kits/index.js';
+import { KIT_FILES, TIER_KITS, KITS, STANDIN_KIT_FILES, STANDIN_KITS, OPERATOR_KIT_FILES, OPERATOR_KITS, FORWARDED_KIT_FILES, FORWARDED_KITS, GENERIC_KIT_CHARS, KITTED_CHARS } from '../../server/sim/content/kits/index.js';
 import { KITS as CONTENT_KITS } from '../../server/sim/content/index.js';
 import { diyRecord } from '../../shared/diy.js';
 import { normalizeChess } from '../../server/sim/simdata.js';
@@ -24,7 +24,7 @@ const BACKUPS = JSON.parse(readFileSync(join(ROOT, 'data/backups.json'), 'utf8')
 const jsIn = (dir) => readdirSync(join(KIT_DIR, dir)).filter((f) => f.endsWith('.js')).sort();
 
 test('kits/index.js lists every kit file of kits/ops/ exactly once, and only those', () => {
-  const listed = [...KIT_FILES.flat(), ...STANDIN_KIT_FILES, ...OPERATOR_KIT_FILES];
+  const listed = [...KIT_FILES.flat(), ...STANDIN_KIT_FILES, ...OPERATOR_KIT_FILES, ...FORWARDED_KIT_FILES];
   assert.equal(new Set(listed).size, listed.length, 'a file listed twice');
   assert.deepEqual([...listed].sort(), jsIn('ops'));
 });
@@ -46,16 +46,28 @@ test('a stand-in kit file standin-<codename>.js registers the kit of that stand-
 
 test('a 自选 kit file op-<codename>.js registers the kit of that owned-6★ pick (data/backups.json diy.ownedPool), every skill under `skills`', async () => {
   const pool = BACKUPS.diy.ownedPool;
+  // 0.19.x（【乌萨斯】【莱塔尼亚】进引擎那次）：8 名 6★ 与 伊比利亚 的棘刺/温蒂/艾丽妮被做成**店铺棋子**，按
+  // build-data 的 legal6 规则离开了自选池（75 → 64）。op-<codename>.js 仍是这些干员**唯一的一份实现**，
+  // 由 `<chessId>-<codename>.js` 转发（一个角色一份实现），所以文件不能删、注册也不能少 ——
+  // 这里允许「已经是店铺棋子的 6★」通过，只是不再假定它还能被自选（下面的 skills 断言只对池内干员跑）。
+  const chessByCodeName = new Map();
+  for (const rec of Object.values(CHESS)) {
+    const code = String(rec.charId).replace(/^char_\d+_/, '');
+    if (!chessByCodeName.has(code)) chessByCodeName.set(code, rec.charId);
+  }
   for (const file of OPERATOR_KIT_FILES) {
     const m = /^op-([a-z0-9]+)\.js$/.exec(file);
     assert.ok(m, `${file}: name`);
-    const charId = pool.find((id) => id.replace(/^char_\d+_/, '') === m[1]);
-    assert.ok(charId, `${file}: no owned-6★ pick with the code name ${m[1]}`);
+    const inPool = pool.find((id) => id.replace(/^char_\d+_/, '') === m[1]);
+    const asChess = inPool ? null : chessByCodeName.get(m[1]);
+    const charId = inPool ?? asChess;
+    assert.ok(charId, `${file}: no owned-6★ pick (nor a 6★ shop chess) with the code name ${m[1]}`);
     const mod = await import(`../../server/sim/content/kits/ops/${file}`);
     assert.deepEqual(Object.keys(mod.default), [charId], `${file}: default export`);
     assert.equal(typeof mod.default[charId], 'function', `${file}: kit builder`);
     assert.equal(OPERATOR_KITS[charId], mod.default[charId], `${file}: registered`);
     assert.equal(KITS[charId], mod.default[charId], `${file}: in the merged registry`);
+    if (!inPool) continue;   // 店铺棋子：自选记录不再合法，skills 覆盖由它自己的 <chessId>-*.test.js 守
     // every skill of every slot form is authored (a 自选 piece has no default skill: the pick chooses any), built from the
     // composed record and its def as the sim does (shared/diy.js diyRecord, simdata normalizeChess)
     for (const slot of ['chess_char_5_diy1_a', 'chess_char_6_diy1_a']) {
@@ -67,7 +79,29 @@ test('a 自选 kit file op-<codename>.js registers the kit of that owned-6★ pi
       }
     }
   }
-  assert.deepEqual([...KITTED_CHARS].sort(), [...new Set([...GENERIC_KIT_CHARS, ...Object.keys(STANDIN_KITS), ...Object.keys(OPERATOR_KITS)])].sort());
+  assert.deepEqual([...KITTED_CHARS].sort(), [...new Set([...GENERIC_KIT_CHARS, ...Object.keys(STANDIN_KITS),
+    ...Object.keys(OPERATOR_KITS), ...Object.keys(FORWARDED_KITS)])].sort());
+});
+
+// 业主 2026-11-12 裁决（kits 注册表清理）：act3 把这 13 位干员收进了店铺棋子名单，他们不再是 owned-6★ 自选；
+// 注册表把他们从 OPERATOR_KIT_FILES 里摘出来放 FORWARDED_KIT_FILES —— 文件不删（店铺棋子的转发 kit 直接 import 它们，
+// 一个角色一份实现），也不进 OPERATOR_KITS（自选注册表只列 diy.ownedPool 的干员）。
+test('a forwarded op-<codename>.js is a shop chess operator, not a 自选 pick: those files stay, the 自选 registry does not list them', async () => {
+  const pool = new Set(BACKUPS.diy.ownedPool);
+  const chessChars = new Map();
+  for (const rec of Object.values(CHESS)) if (rec.charId) chessChars.set(String(rec.charId).replace(/^char_\d+_/, ''), rec.charId);
+  for (const file of FORWARDED_KIT_FILES) {
+    const m = /^op-([a-z0-9]+)\.js$/.exec(file);
+    assert.ok(m, `${file}: name`);
+    const charId = chessChars.get(m[1]);
+    assert.ok(charId, `${file}: a shop chess with the code name ${m[1]}`);
+    assert.ok(!pool.has(charId), `${file}: ${charId} is a shop chess, not a 自选 pick`);
+    const mod = await import(`../../server/sim/content/kits/ops/${file}`);
+    assert.deepEqual(Object.keys(mod.default), [charId], `${file}: default export`);
+    assert.equal(FORWARDED_KITS[charId], mod.default[charId], `${file}: registered as forwarded`);
+    assert.equal(OPERATOR_KITS[charId], undefined, `${file}: not in the 自选 registry`);
+    assert.equal(KITS[charId], undefined, `${file}: the chess registers by its own chessId, not by the charId`);
+  }
 });
 
 test('a kit file <chessId>-<codename>.js registers the kit of <chessId>_a (codename: its charId without char_<n>_)', async () => {

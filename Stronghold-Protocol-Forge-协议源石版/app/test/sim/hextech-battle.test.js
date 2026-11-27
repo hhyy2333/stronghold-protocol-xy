@@ -1,4 +1,4 @@
-// test/sim/hextech-battle.test.js — the BATTLE side of the third-batch 海克斯 (DESIGN §29.7), run through the real
+// test/sim/hextech-battle.test.js — the BATTLE side of the third-batch 海克斯 (docs/META.md 协议源石), run through the real
 // simulation. The two other 海克斯 suites cover the draft (test/match/hextech.test.js) and the content/vocabulary layer
 // (test/content/hextech.test.js); neither ever hands a hex ref to a battle, so 击倒馈赠 / 技能层涌 / 北境长城 /
 // 装甲破坏 / 精准穿透 / 深度吞噬 / 不屈余烬 / 盟约裂变 and the two `battle.emit` events (devourGain, bondTrigger) had
@@ -342,10 +342,11 @@ test('技能层涌 (skillFlow): a skill opening adds layers to the caster’s ow
   h.invariants();
 });
 
-test('技能层涌: 40 layers per bond per battle is the cap, and it is per BOND, not per card', () => {
+test('技能层涌: 40 layers per bond per battle is the cap of ONE card, and it is per BOND (a copy brings its own 40)', () => {
   // `maxLayersPerBond` (the owner's correction of 2026-10-14, replacing the 20-openings cap of the day before) bounds
-  // what THIS CARD stacks on ONE bond in one battle. A battle IS one round, so the tally lives in the handler's closure
-  // — a fresh install per field, never shared across battles.
+  // what ONE CARD stacks on ONE bond in one battle. A battle IS one round, so the tally lives in the handler's closure
+  // — a fresh install per field, never shared across battles. Since 2026-11-20 each COPY installs its own handler and
+  // therefore keeps its OWN budget (two copies ⇒ 80 on one bond): see the 「管理员」 test below.
   // Drive the openings directly instead of through a kit: `skillStart` is the exact event the card listens to, and the
   // point of this test is the CAP, not the cast machinery (the two tests above cover a real opening).
   const build = (bonds, active) => {
@@ -390,6 +391,56 @@ test('技能层涌: 40 layers per bond per battle is the cap, and it is per BOND
   assert.equal(fedTotal(mixed, 'yanShip'), 40, 'the active bond reaches its cap');
   assert.equal(fed(mixed, 'visiShip').length, 0, 'an inactive bond is never fed');
   capped.invariants(); exact.invariants(); two.invariants(); mixed.invariants();
+});
+
+// 业主 2026-11-20「第一种」：复制出来的那一份**要真的算两份**。
+//
+// 这张卡的战斗半边是 battle.on('skillStart') 的 handler，不是 passiveBuff，所以 2026-10-24「全改掉」那轮
+// （passivePerCopyHex，test/sim/passive-copy-stacking.test.js）没有覆盖到它 —— ownersOf() 按玩家去重，
+// 两个 ref 只装一套 listener，复制静默无效。这里的口径：**一个 ref 一套 listener + 一份 40 层预算**。
+//   · 一次开技：N 份卡 = N 层（每份各请求 1 层）
+//   · 上限：每份各 40 层 ⇒ 两份合计 80，五份 200（卡面「每个盟约最多通过此效果叠加 40 层」是**每张卡**的口径）
+test('技能层涌 (skillFlow): 策略「管理员」复制的那一份也真的算一份，上限也各算各的', () => {
+  const build = (copies) => {
+    const effects = Array.from({ length: copies }, (_, i) => refOf('hex_skillflow', i ? i + 1 : 0));
+    const h = soloBattle({
+      chess: { test_guard: guard({ bonds: ['yanShip'] }) },
+      players: [{
+        playerId: 'p1', seat: 0, side: 'L', colOffset: 0,
+        bonds: { yanShip: { count: 2, active: true, tier: 1, layers: 0 } },
+        playerEffects: effects,
+        units: [{ uid: 1, kind: 'chess', chessId: 'test_guard', row: 9, col: 6 }],
+      }],
+      timeLimit: 10,
+    });
+    h.run(0.5);
+    return h;
+  };
+  const emit = (h, n) => { const u = one(h); for (let i = 0; i < n; i++) h.battle.emit('skillStart', { unit: u }); };
+  const fed = (h) => h.hooksOf('layerGain').filter((c) => c && c.bondId === 'yanShip' && c.reason === 'hex');
+  const fedTotal = (h) => fed(h).reduce((s, c) => s + c.n, 0);
+
+  // 一次开技：一份 1 层，两份 2 层，三份 3 层
+  for (const copies of [1, 2, 3]) {
+    const h = build(copies);
+    emit(h, 1);
+    assert.equal(fedTotal(h), copies, `${copies} 份卡 · 一次开技 = ${copies} 层`);
+    assert.equal(h.battle.getPlayer('p1').bonds.yanShip.layers, copies, `${copies} 份卡 · 落地层数`);
+    h.invariants();
+  }
+  // 上限：每份各 40 层
+  for (const [copies, want] of [[1, 40], [2, 80], [3, 120]]) {
+    const h = build(copies);
+    emit(h, 400);
+    assert.equal(fedTotal(h), want, `${copies} 份卡 · 各 40 层上限 ⇒ 共 ${want} 层`);
+    assert.equal(h.battle.getPlayer('p1').bonds.yanShip.layers, want, `${copies} 份卡 · 落地`);
+    h.invariants();
+  }
+  // 没有复制时与从前逐字节一致（一份仍是 40，不是 40 的倍数）
+  const single = build(1);
+  emit(single, 100);
+  assert.equal(fedTotal(single), 40, '一份卡的上限仍是 40');
+  single.invariants();
 });
 
 test('技能层涌: without the hex the same skill opening grants no bond layers', () => {
@@ -916,7 +967,7 @@ test('损伤加强 (elemAmp): enemies take the element-GAUGE multiplier, includi
 });
 
 // =====================================================================================================================
-// enemy VERBS (DESIGN §29.10) — the channel that lifts the enemy side above stat multipliers.
+// enemy VERBS (docs/META.md 协议源石) — the channel that lifts the enemy side above stat multipliers.
 //
 // These drive `flags.enemyHexIds`, the exact field `server/match/match/combat.js newBattle` writes, so a card reaches a
 // battle the way it does in a real match. Before this batch the field did not exist and an enemy verb was impossible.

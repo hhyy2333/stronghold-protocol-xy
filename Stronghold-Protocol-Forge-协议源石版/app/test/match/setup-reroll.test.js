@@ -74,6 +74,10 @@ test('the host redraws all four seats at once; seats, settings and the RNG strea
   const off = new Set([...bans.drawn, ...bans.staticOff]);
   const diy = p0.gd.chess('chess_char_5_diy1_a');
   assert.equal(p0.diyBanned.includes(diy.chessId), diy.bonds.every((b) => off.has(b)));
+  // 规程的「选择自编」之后，库存要等这一局确认带入才生成（buildDiyStock 的 limits 闸门）；重刷会按已确认的集合重算。
+  // 这里在重刷前就先确认一次，断言「留着的槽位有库存、灰掉的没有」。
+  if (m.gd.diyBringLimits && p0.diyBring == null) p0.diyBring = Object.freeze([diy.baseId]);
+  p0.initDiyStock(off);
   assert.equal(p0.diyStock.has(diy.chessId), !p0.diyBanned.includes(diy.chessId));
   for (const [r, state] of rngs) assert.equal(r.state(), state);
   for (const id of m.gd.visibleChess) assert.equal(m.pool.has(id), !bans.banned.includes(id));

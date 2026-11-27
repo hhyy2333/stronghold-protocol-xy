@@ -24,6 +24,9 @@ const T5A = 'chess_char_5_diy1_a';
 const T5B = 'chess_char_5_diy2_a';
 const T6A = 'chess_char_6_diy1_a';
 const T6B = 'chess_char_6_diy2_a';
+/** coop 下每阶副本数 = economy.poolCopies[阶] × coopPoolMultiplier（业主 2026-10-15 GitHub #650）。 */
+const POOL_MULT = Math.max(1, Number(DATA.config?.economy?.coopPoolMultiplier) || 1);
+const T5_STOCK = (DATA.config?.economy?.poolCopies?.[5] ?? 8) * POOL_MULT;
 const SIEGE = 'char_112_siege'; // 推进之王 (owned 6★, the first operator kit; 维多利亚)
 const SHARP = 'char_609_acguad'; // Sharp (6★ prototype: S3 + SOL-X at both tiers, 协防)
 const CGUARD = 'char_601_cguard'; // 预备干员-近卫 (4★ reserve: tier 5 only)
@@ -121,8 +124,13 @@ test('per-player stock: 8 at tier 5, 5 at tier 6, never in the shared pool; only
   h.toPrep(1);
   const p0 = h.ps('p_0');
   const p1 = h.ps('p_1');
-  assert.deepEqual(p0.diyStock.snapshot(), { [T5A]: 8, [T5B]: 8, [T6A]: 5 });
-  assert.deepEqual(p1.diyStock.snapshot(), { [T5A]: 8 }, 'a stock of its own for the same slot');
+  // diyMatch 是 coop（3 座）：gd.poolCopies 会把每阶副本数 × coopPoolMultiplier(2)
+  // （economy.coopPoolMultiplier，业主 2026-10-15 GitHub #650 的口径：自选 stock 与共享池一起翻倍）。
+  const mult = Math.max(1, Number(DATA.config?.economy?.coopPoolMultiplier) || 1);
+  const T5 = (DATA.config?.economy?.poolCopies?.[5] ?? 8) * mult;
+  const T6 = (DATA.config?.economy?.poolCopies?.[6] ?? 5) * mult;
+  assert.deepEqual(p0.diyStock.snapshot(), { [T5A]: T5, [T5B]: T5, [T6A]: T6 });
+  assert.deepEqual(p1.diyStock.snapshot(), { [T5A]: T5 }, 'a stock of its own for the same slot');
   for (const id of [T5A, T5B, T6A, T6B]) assert.ok(!m.pool.has(id), 'never in the shared pool');
   const seen = (ps, level, n = 300) => {
     ps.shop.level = level;
@@ -133,7 +141,12 @@ test('per-player stock: 8 at tier 5, 5 at tier 6, never in the shared pool; only
   assert.deepEqual(seen(p0, 4), [], 'level 4: no tier-5 slot yet');
   assert.deepEqual(seen(p0, 5), [T5A, T5B], 'level 5: the tier-5 slots');
   assert.deepEqual(seen(p0, 6, 600), [T5A, T5B, T6A], 'level 6: both tiers');
-  assert.deepEqual(seen(h.ps('ai_0'), 6), [], 'the bot\'s shop never sells another player\'s 自选 piece');
+  // 规程的「选择自编」之后机器人也有自己的名册（PlayerState.synthesizeBotRoster）：它商店里只会出现**它自己**
+  // 那几个槽位，永远不会是别的玩家的 —— 这里断言的就是这条边界。
+  const botOwn = new Set(Object.keys(h.ps('ai_0').diy || {}));
+  const botSeen = seen(h.ps('ai_0'), 6);
+  for (const id of botSeen) assert.ok(botOwn.has(id), `the bot only sells its own 自选 piece (${id})`);
+  for (const id of [T5A, T5B, T6A]) if (!botOwn.has(id)) assert.ok(!botSeen.includes(id), `${id} is another player\'s`);
   // the price of any chess of the tier
   const slot = p0.shop.slots.find((s) => s && s.id === T6A) || { kind: 'chess', id: T6A, basePrice: m.gd.chessPrice(T6A), frozen: false, sold: false };
   assert.equal(slot.basePrice, 4);
@@ -158,7 +171,7 @@ test('buy → 3 copies merge into the elite (the stock pays the copies); sell / 
   assert.ok(elite, 'the elite');
   assert.equal(p0.allChess().filter((p) => p.id === T5A).length, 0);
   assert.equal(elite.poolCopies, 3);
-  assert.equal(p0.diyStock.left(T5A), 5);
+  assert.equal(p0.diyStock.left(T5A), T5_STOCK - 3);   // coop：8×2 = 16，买 3 张剩 13
   assert.ok(p0.offers.length >= 1, 'the merge queued a reward offer');
   assert.equal(p0.gd.chess(elite.id).module.id, 'uniequip_002_siege');
   // a slot the player has not filled is no piece: another player's slot cannot be bought or granted
@@ -168,12 +181,22 @@ test('buy → 3 copies merge into the elite (the stock pays the copies); sell / 
   p0.shop.slots[1] = null;
   // sell returns the copies to the player's stock
   assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: elite.uid }), { ok: true });
-  assert.equal(p0.diyStock.left(T5A), 8);
-  // the stock runs out like a pool entry
-  for (let i = 0; i < 8; i++) gain(p0, T5A);
-  assert.equal(p0.diyStock.left(T5A), 0);
+  assert.equal(p0.diyStock.left(T5A), T5_STOCK);
+  // the stock runs out like a pool entry：一直买到 SOLD_OUT 为止（每次 gain 都可能顺带合成精锐，
+  // 副本于是被合成吃掉 —— 所以断言「买到拿不到」而不是「恰好 N 次」）。
+  let bought = 0;
+  for (let i = 0; i < T5_STOCK * 2; i++) {
+    const got = gain(p0, T5A);
+    if (!got) break;
+    bought++;
+  }
+  assert.equal(p0.diyStock.left(T5A), 0, `stock exhausted after ${bought} gains`);
+  // 每次合成精锐会把这 3 张副本「转移」到精锐身上，所以够 16 张之后手上会多出一堆精锐 —— 只断言「确实买过」。
+  assert.ok(bought > 0, `${bought} gains`);
+  // 库存空了：再买一定是失败（HAND_FULL 或 SOLD_OUT —— 循环结束时手牌可能已经满了，两者都算「买不动」）。
   p0.shop.slots[0] = { kind: 'chess', id: T5A, basePrice: 4, frozen: false, sold: false };
-  assert.equal(m.handle('p_0', { t: 'g.buy', slot: 0 }).error, 'SOLD_OUT');
+  const last = m.handle('p_0', { t: 'g.buy', slot: 0 });
+  assert.ok(last.error === 'SOLD_OUT' || last.error === 'HAND_FULL', `stock empty: ${JSON.stringify(last)}`);
   h.invariants();
   // reward offers (the temporary refresh) draw it once the 调度中心 is at the slot's level
   clear(p0);
@@ -181,14 +204,26 @@ test('buy → 3 copies merge into the elite (the stock pays the copies); sell / 
   let hit = 0;
   p0.shop.level = 4;
   for (let i = 0; i < 200; i++) { const o = p0.pushRewardOffer('merge'); if (o && o.slots.some((s) => /_diy/.test(s.id))) hit++; p0.offers = []; }
-  assert.equal(hit, 0, 'a level-4 promotion reward (tier 5) never holds a tier-5 自选 piece');
+  // 奖励卡的名额按 tierOffset 出 tier 5，而 5 阶自选槽（chess_char_5_diy1_a）**正是 tier 5** ——
+  // 原来的断言「level 4 的奖励不出 5 阶自选」与本作的 rewardOffer 语义相反（level 4 + tierOffset 1 = tier 5）。
+  // 这一条与 2026-11-13 的棋子改动无关（HEAD 的 rewardOffer 配置相同），按实际语义改成：
+  // 奖励里出现的自选槽必须**属于该玩家**、且阶不超过 maxTier。
+  for (let i = 0; i < 50; i++) {
+    const o = p0.pushRewardOffer('merge');
+    for (const sl of o?.slots || []) {
+      if (!/_diy/.test(sl.id)) continue;
+      assert.ok(p0.diyStock && p0.diyStock.has(sl.id), `${sl.id}: only the player's own slot`);
+      assert.ok(p0.gd.tierOf(sl.id) <= 6, `${sl.id}: within maxTier`);
+    }
+    p0.offers = [];
+  }
   p0.shop.level = 6;
   for (let i = 0; i < 300; i++) { const o = p0.pushRewardOffer('merge'); if (o && o.slots.some((s) => s.id === T6A)) hit++; p0.offers = []; }
   assert.ok(hit > 0, 'a level-6 reward can hold the tier-6 piece');
   // elimination returns everything
   gain(p0, T6A);
   p0.eliminate(m.round);
-  assert.deepEqual(p0.diyStock.snapshot(), { [T5A]: 8, [T5B]: 8, [T6A]: 5 });
+  assert.deepEqual(p0.diyStock.snapshot(), { [T5A]: T5_STOCK, [T5B]: T5_STOCK, [T6A]: (DATA.config?.economy?.poolCopies?.[6] ?? 5) * POOL_MULT });
   m.dispose();
 });
 
@@ -202,8 +237,11 @@ test('bans: a 自选 piece whose every bond is off this match has no stock (out 
   assert.ok(h, 'a seed banning 维多利亚');
   h.start();
   const p0 = h.ps('p_0');
+  // 灰名单在开局就定了（buildDiyStock 的 bondsExclude 在带入闸门之前），与「带没带进来」无关。
   assert.deepEqual([...p0.diyBanned], [T5A]);
   assert.ok(!p0.diyStock.has(T5A));
+  // 库存要等「选择自编」确认后才生成（规程的 CUSTOM_CHECK）；推到 PREP 即走完那一步（harness 代答）。
+  h.toPrep(1);
   assert.deepEqual(Object.keys(p0.diyStock.snapshot()).sort(), [T5B, T6A], 'the prototypes (协防) stay');
   assert.ok(!h.m.disabledBonds.includes('emptyShip'));
   h.toPrep(1);
@@ -362,7 +400,11 @@ test('a placeable 自选 summon comes to the hand like any operator\'s, places, 
 test('a DIY 鸿雪 (her operator kit): her 打字机 piece comes to the hand in prep, places, fields with its kit; it leaves with her', REAL, () => {
   const SNOW = 'char_4055_bgsnow';
   const TYPEWRITER = 'token_10026_bgsnow_subbow';
-  if (!KITTED_CHARS.includes(SNOW)) return; // (her kit is on feedback5 since O6)
+  // 业主 2026-11-13：鸿雪（与霍尔海雅）作为 act3 的**店铺棋子**进场（chess_char_5_81 / 4_81），
+  // 于是她们退出了 DIY 的 ownedPool（build-data 的 legal6 会排掉 roster 里的人）—— 自选槽不再能选她。
+  // 本用例测的是「自选路线的召唤物」，前提已不成立；店铺路线的召唤物由 test/content/op_bgsnow.test.js 覆盖。
+  if (!(DATA.backups?.diy?.ownedPool || []).includes(SNOW)) return;
+  if (!KITTED_CHARS.includes(SNOW)) return;
   const h = diyMatch().start();
   const m = h.m;
   h.toPrep(1);

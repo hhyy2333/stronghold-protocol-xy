@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, chessRec, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { makeMatch, give, giveItem, DATA, legalTileFor, withoutHextech } from '../match/harness.js';
+import { ACT3_ITEM_IDS } from '../../tools/act3-items.mjs';
 import { createRegistry } from '../../server/match/effectsMeta.js';
 import { lendItemEffects, itemGrants, PRIO_REVIVE, carries, hasBattleEffect } from '../../server/sim/content/items/battle.js';
 import { unitBonds } from '../../server/sim/content/support/index.js';
@@ -684,11 +685,16 @@ test('变形同构体: carrier counts as a member of the other item\'s giveBondI
   assert.deepEqual([...unitBonds(h.unit('t_op'))], ['lateranoShip']);
   const h2 = fight({ units: [{ chessId: 't_op', row: 10, col: 4, items: [A('4_08')] }] });
   assert.deepEqual([...unitBonds(h2.unit('t_op'))], [], 'the bond item alone grants nothing');
-  // every giveBondId item grants its bond (19 bond items, 15 bonds: the official 14 + 灵巧, 作者声明 2026-11-01)
+  // every giveBondId item grants its bond. 条数不再写死：act3 那批装备也带 giveBondId（聚合急救箱 docShip /
+  // 灵巧涡轮手套 skillfulShip / 伊比利亚骨刺刀 iberiaShip / 乌萨斯呼吸器 ursusShip / 莱塔尼亚小鼓 lethaniaShip /
+  // 电流维式重锤 victoriaShip …），清单一变就红没意义；这里守的是**关系**：每一件给出的都是真盟约、战斗里真的进
+  // unitBonds、精锐件给的和普通件同一条。
   const grants = Object.values(DATA.items).filter((r) => r.giveBondId && !r.isGolden);
-  assert.equal(grants.length, 19);
-  assert.equal(new Set(grants.map((r) => r.giveBondId)).size, 15);
+  assert.ok(grants.length > 0, 'the data still carries bond-granting equipment');
   for (const r of grants) {
+    assert.ok(DATA.bonds[r.giveBondId], `${r.id}: giveBondId ${r.giveBondId} is a real bond`);
+    const gold = DATA.items[r.id.replace(/_a$/, '_b')];
+    if (gold) assert.equal(gold.giveBondId, r.giveBondId, `${r.id}: its golden grants the same bond`);
     const hh = fight({ units: [{ chessId: 't_op', row: 10, col: 4, items: [r.id, A('6_09')] }] });
     assert.ok(unitBonds(hh.unit('t_op')).includes(r.giveBondId), r.id);
   }
@@ -741,6 +747,13 @@ function setup({ mode = 'solo', humans = 1, seed = 41 } = {}) {
   return { h, m, ps, equip };
 }
 const handIds = (ps, kind) => [...ps.hand, ...ps.temp].filter((p) => p && (!kind || p.kind === kind)).map((p) => p.id);
+/**
+ * act3 之后装备有**专用整备区**（业主 2026-11-11「act3的装备有个专门的装备放置区，不再与干员共用一个存放区」）：
+ * `PlayerState.itemBench`（可见 5 格）+ `PlayerState.itemTemp`（无界隐藏队列），`stow()` 按 kind 自动分流，
+ * 所以未装备的装备**不再落在 hand / temp 里**。手里拿着什么装备一律看这两个区。
+ */
+const benchIds = (ps) => [...ps.itemBench, ...ps.itemTemp].filter((p) => p && p.kind === 'item').map((p) => p.id);
+const benchPiece = (ps, id) => [...ps.itemBench, ...ps.itemTemp].find((p) => p && p.id === id) ?? null;
 /** Visible normal chess whose 特质 are all IN_BATTLE (no prep-side side effects), sorted. */
 const plain = (pred = () => true) => Object.values(DATA.chess)
   .filter((c) => c.visible && !c.isGolden && (c.garrisonIds || []).every((g) => DATA.garrisons[g].eventType === 'IN_BATTLE') && pred(c))
@@ -770,10 +783,28 @@ const sameBondPool = (m, cid, maxTier) => Object.values(DATA.chess)
 /** A plain chess of `tier` whose bonds have ≥ `need` pool candidates of tier ≤ maxTier in this match. */
 const targetWithCandidates = (m, tier, maxTier, need, skip = 0) => plain((c) => c.tier === tier && c.bonds.length)
   .filter((cid) => sameBondPool(m, cid, maxTier).length >= need)[skip];
+/** Pool chess of tier ≤ maxTier carrying `bond` specifically — the 0.4.0 items (简易通讯机 / 寻呼模块) read only the
+ * carrier's FIRST bond (`pieceBonds()[0]`), so "shares any bond" is not the same candidate set.
+ */
+const firstBondPool = (m, cid, maxTier) => {
+  const first = DATA.chess[cid]?.bonds?.[0];
+  if (!first) return [];
+  return Object.values(DATA.chess)
+    .filter((c) => c.visible && !c.isGolden && c.tier <= maxTier && c.bonds.includes(first) && m.pool.has(c.chessId) && m.pool.left(c.chessId) > 0)
+    .map((c) => c.chessId);
+};
+/** The same, but counting candidates of the carrier's FIRST bond (the 0.4.0 rule). */
+const targetWithFirstBondCandidates = (m, tier, maxTier, need, skip = 0) => plain((c) => c.tier === tier && c.bonds.length)
+  .filter((cid) => firstBondPool(m, cid, maxTier).length >= need)[skip];
 
 test('consume-on-equip items resolve once, are destroyed and never take a slot', () => {
-  const consume = Object.values(DATA.items).filter((r) => typeof r.kind === 'string' && r.kind.startsWith('consume_on_equip') && r.id !== A('5_06'));
-  assert.equal(consume.length, 23, '11 consume items ×2 + golden 博士投影');
+  // 条数跟着数据走：数据里有几件 consume_on_equip，这条测试就装几次（act3 新增 定期存折 3_17 / 一次性促销券 4_15 /
+  // 投机骰子 5_13 / 人事部记录 5_16）。唯一跳过的是 博士投影 的**普通**件：它走「复制」那条路，由它自己的用例覆盖。
+  const allConsume = Object.values(DATA.items).filter((r) => typeof r.kind === 'string' && r.kind.startsWith('consume_on_equip'));
+  const SKIP = A('5_06');
+  assert.ok(allConsume.some((r) => r.id === SKIP), 'the skipped copy is a consume item itself');
+  const consume = allConsume.filter((r) => r.id !== SKIP);
+  assert.equal(consume.length + 1, allConsume.length, 'every consume item is exercised below');
   const { m, ps, equip } = setup({ seed: 11 });
   const pool = plain((c) => c.tier === 1 && c.bonds.length);
   for (const [k, rec] of consume.entries()) {
@@ -857,43 +888,53 @@ test('精打细算玩偶 +1 / +2 funds at every later round start; 见钱眼开�
   }
 });
 
-test('简易通讯机: 1 / 2 random operators sharing a bond with the target, tier ≤ shop level', () => {
+test('简易通讯机: 1 / 2 random operators of the carrier FIRST bond, tier ≤ shop level', () => {
+  // 0.4.0（业主 2026-11-17「把简易通讯机改成4.0的」）：这件从「有任意一条相同盟约」改成「拥有该干员的**第一**盟约」
+  // （buff key = equip_destory_first_bond_char，v0.4.0 原文）。抽到的干员因此必须命中 bonds[0]，不是随便一条。
   for (const [id, n] of [[A('2_06'), 1], [B('2_06'), 2]]) {
     for (let k = 0; k < 4; k++) {
       const { m, ps, equip } = setup({ seed: 17 + k });
       ps.shop.level = 2;
-      const cid = targetWithCandidates(m, 2, 2, 3, k % 2);
-      assert.ok(cid, 'a target with candidates');
+      const cid = targetWithFirstBondCandidates(m, 2, 2, 3, k % 2);
+      assert.ok(cid, 'a target whose first bond has candidates');
       const t = give(m, ps, cid, 'hand');
+      const firstBond = DATA.chess[cid].bonds[0];
+      assert.ok(firstBond, 'the carrier has a first bond');
       const got = spyGrants(ps);
       assert.deepEqual(equip(giveItem(m, ps, id), t), OK);
       assert.equal(got.length, n, `${id}`);
       for (const g of got) {
         const c = DATA.chess[g];
-        assert.ok(c.tier <= 2 && !c.isGolden && c.bonds.some((b) => DATA.chess[cid].bonds.includes(b)), `${g} shares a bond, tier ≤ 2`);
+        assert.ok(c.tier <= 2 && !c.isGolden && c.bonds.includes(firstBond), `${g} carries the first bond ${firstBond}, tier ≤ 2`);
       }
     }
     cover(id);
   }
 });
 
-test('寻呼模块: a pick-one offer of 3 different same-bond operators (tier ≤ shop level), the pick is free', () => {
+test('寻呼模块: a pick-one offer of 3 different operators of the FIRST bond (tier ≤ shop level), the pick is free', () => {
+  // 0.4.0（业主 2026-11-17「把寻呼模块改成4.0的」）：effectKey → use_equip_spe_goods_first_bond，
+  // params → option_count / select_count，口径是**第一盟约**。upgradeNum 也从 100 落成 0（不可合成）。
   const { m, ps, equip } = setup({ seed: 23 });
   ps.shop.level = 3;
-  const cid = targetWithCandidates(m, 1, 3, 4);
+  const cid = targetWithFirstBondCandidates(m, 1, 3, 4);
   const t = give(m, ps, cid, 'hand');
+  const firstBond = DATA.chess[cid].bonds[0];
+  assert.ok(firstBond, 'the carrier has a first bond');
   assert.deepEqual(equip(giveItem(m, ps, A('4_01')), t), OK);
   const offer = ps.offers[0];
   assert.ok(offer, 'offer');
   const ids = offer.slots.map((s) => s.id);
   assert.equal(ids.length, 3);
   assert.equal(new Set(ids).size, 3, 'distinct');
-  for (const id of ids) assert.ok(DATA.chess[id].tier <= 3 && DATA.chess[id].bonds.some((b) => DATA.chess[cid].bonds.includes(b)), id);
+  for (const id of ids) assert.ok(DATA.chess[id].tier <= 3 && DATA.chess[id].bonds.includes(firstBond), id);
+  // select_count = 1 ⇒ 一选即关；picks 只在 > 1 时出现在 offer 上
+  assert.equal(offer.picks, undefined, 'one pick closes the offer');
   const f0 = ps.funds;
   assert.deepEqual(m.handle('p_0', { t: 'g.reward', idx: 1 }), OK);
   assert.equal(ps.funds, f0);
   assert.ok(handIds(ps, 'chess').includes(ids[1]) || handIds(ps, 'chess').includes(DATA.chess[ids[1]].goldenId));
-  assert.equal(DATA.items[A('4_01')].upgradeNum, 100, 'never merges');
+  assert.equal(DATA.items[A('4_01')].upgradeNum, 0, 'never merges (0.4.0 drops the old 100)');
   cover(A('4_01'), B('4_01'));
 });
 
@@ -1062,7 +1103,7 @@ test('商业包装方案: every 8 / 7 operators sold ⇒ 1 normal operator shari
   }
 });
 
-test('突变细胞: after a battle the carrier becomes a random NORMAL tier+1 operator; its equipment, the cell included, returns to the hand', () => {
+test('突变细胞: after a battle the carrier becomes a random NORMAL tier+1 operator; its equipment, the cell included, returns to the 装备整备区', () => {
   // PRTS 下半 记录 备注 "生效时，原干员销毁，获得一名高一阶的随机初始干员（最高六阶）"; the cell is not consumed (player
   // feedback after 0.1.0 — players re-inject it every round; test/match/feedback1-meta.test.js)
   const { m, ps, equip } = setup({ seed: 3 });
@@ -1077,17 +1118,17 @@ test('突变细胞: after a battle the carrier becomes a random NORMAL tier+1 op
   assert.equal(DATA.chess[p.id].tier, 3);
   assert.ok(!DATA.chess[p.id].isGolden);
   assert.deepEqual(p.items, [], 'no equipment left on it');
-  assert.ok(handIds(ps, 'item').includes(A('1_01')), 'other item back in the hand');
-  assert.ok(handIds(ps, 'item').includes(A('5_08')), 'the cell back in the hand (not consumed)');
+  assert.ok(benchIds(ps).includes(A('1_01')), 'other item back in the 装备整备区');
+  assert.ok(benchIds(ps).includes(A('5_08')), 'the cell back in the 装备整备区 (not consumed)');
   assert.equal(DATA.items[A('5_08')].upgradeNum, 100);
   // the golden record (same buff) behaves the same
-  const g = ps.hand.find((x) => x && x.id === A('5_08'));
+  const g = benchPiece(ps, A('5_08'));
   g.id = B('5_08');
   assert.deepEqual(equip(g, p), OK);
   m.dispatch(ps, 'onBattleResult', { result: {}, lpLoss: 0, perfect: true });
   const q = ps.hand.find((x) => x && x.kind === 'chess');
   assert.equal(DATA.chess[q.id].tier, 4);
-  assert.ok(handIds(ps, 'item').includes(B('5_08')));
+  assert.ok(benchIds(ps).includes(B('5_08')));
   cover(A('5_08'), B('5_08'));
 });
 
@@ -1106,7 +1147,7 @@ test('突变细胞: a DEPLOYED carrier leaves the field — the new operator is 
   assert.equal(chess.length, 1, 'the new operator waits in the 整备区');
   assert.equal(DATA.chess[chess[0].id].tier, 3, 'the random tier+1 operator');
   assert.equal(DATA.chess[chess[0].id].isGolden, false);
-  assert.ok(handIds(ps, 'item').includes(A('5_08')), 'the cell back in the hand');
+  assert.ok(benchIds(ps).includes(A('5_08')), 'the cell back in the 装备整备区');
 });
 
 test('人事部文档: deploy cap becomes 9 (a second copy adds nothing)', () => {
@@ -1147,7 +1188,7 @@ test('天师古鼎 + 炎国短刀 (炎 carrier): +2 funds per operator gained, a
   cover(A('3_04'), B('3_04'));
 });
 
-test('画卷 (Art): copies the operator on the tile / in front with its elite status and equipment into the hand', () => {
+test('画卷 (Art): copies the operator on the tile / in front with its elite status, and its equipment goes to the 装备整备区', () => {
   const { m, ps } = setup({ seed: 8 });
   const cid = plain((c) => c.tier === 2)[0];
   const target = give(m, ps, DATA.chess[cid].goldenId, 'board', [10, 6]);
@@ -1157,12 +1198,12 @@ test('画卷 (Art): copies the operator on the tile / in front with its elite st
   assert.deepEqual(m.handle('p_0', { t: 'g.art', itemUid: art.uid, row: 10, col: 5 }), OK, 'range 1-1: the tile in front');
   const copy = ps.hand.find((p) => p && p.kind === 'chess');
   assert.equal(copy && copy.id, DATA.chess[cid].goldenId, 'elite copy in the hand');
-  // the copied 激光发射器 pairs with the original's (items merge "无论是否被装备") ⇒ the golden goes to the hand;
-  // 变形同构体 never merges ⇒ its copy waits in the hand too, unequipped (PRTS 画卷 备注 "获得的装备为未装备状态";
+  // the copied 激光发射器 pairs with the original's (items merge "无论是否被装备") ⇒ the golden goes to the 装备整备区;
+  // 变形同构体 never merges ⇒ its copy waits there too, unequipped (PRTS 画卷 备注 "获得的装备为未装备状态";
   // until 0.2.2 the copy wore it)
   assert.deepEqual(copy.items.map((x) => x.id), [], 'the copy wears nothing');
   assert.deepEqual(ps.find(target.uid).piece.items.map((x) => x.id), [A('6_09')]);
-  assert.deepEqual(handIds(ps, 'item').slice().sort(), [B('3_03'), A('6_09')].sort(), 'the merged golden and the copied 变形同构体 in the hand');
+  assert.deepEqual(benchIds(ps).slice().sort(), [B('3_03'), A('6_09')].sort(), 'the merged golden and the copied 变形同构体 in the 装备整备区');
   const art2 = giveItem(m, ps, 'chess_item_6_02_m');
   assert.equal(m.handle('p_0', { t: 'g.art', itemUid: art2.uid, row: 11, col: 7 }).error, 'BAD_TARGET', 'no operator in range');
   cover('chess_item_6_02_m');
@@ -1211,8 +1252,8 @@ test('教鞭 (Art): a 战术特训 bounty (PRTS "于3个战术特训的悬赏任
   const f0 = p0.funds;
   assert.deepEqual(m.handle('p_0', { t: 'g.destroy', uid: art.uid }), OK);
   assert.equal(p0.funds, f0 + 1);
-  assert.ok(p1.hand.some((p) => p && p.id === 'chess_item_6_01_m'), 'passed to the next player');
-  const passed = p1.hand.find((p) => p && p.id === 'chess_item_6_01_m');
+  assert.ok(benchIds(p1).includes('chess_item_6_01_m'), 'passed to the next player (its 装备整备区)');
+  const passed = benchPiece(p1, 'chess_item_6_01_m');
   assert.deepEqual(m.handle('p_1', { t: 'g.art', itemUid: passed.uid, row: 10, col: 5 }), OK);
   assert.match(p1.bounties[0].card.effectId, /^enemyeffect_b_/);
   assert.equal(p1.personalChoice, null, '神秘顾客 still applies its random bounty immediately');
@@ -1277,10 +1318,10 @@ test('merging: two identical normal items become the golden one (upgradeNum 2); 
   const { m, ps } = setup();
   ps.acquireItem(A('3_07'));
   ps.acquireItem(A('3_07'));
-  assert.deepEqual(handIds(ps, 'item'), [B('3_07')]);
+  assert.deepEqual(benchIds(ps), [B('3_07')], 'the merged golden waits in the 装备整备区');
   ps.acquireItem(A('6_09'));
   ps.acquireItem(A('6_09'));
-  assert.equal(handIds(ps, 'item').filter((x) => x === A('6_09')).length, 2);
+  assert.equal(benchIds(ps).filter((x) => x === A('6_09')).length, 2, 'never-merge copies both stay there');
   cover(A('3_07'), B('3_07'));
 });
 
@@ -1794,8 +1835,14 @@ test('coverage: every equipment (normal + golden) and every Art is exercised by 
   // rather than silently asserted-away; the forge behaviour lives in test/match/hextech.test.js.
   // 骑士徽章 (chess_item_9_98_e_a, the 骑士 stone's equipment) is covered by test/sim/hex-stone-kazimierz.test.js.
   const KNOWN_UNCOVERED = new Set(['chess_item_9_97_e_a', 'chess_item_9_98_e_a']);
-  const missing = Object.keys(DATA.items).filter((id) => !COVER.has(id) && !KNOWN_UNCOVERED.has(id)).sort();
+  // act3 那 47 件（tools/act3-items.mjs 的 ACT3_ITEM_IDS）：战斗面由 test/content/items_act3.test.js 与
+  // test/content/items_act3fusion.test.js 覆盖，prep 侧由 test/match/* 覆盖 —— 这里不重复断言，但它们算「被测试碰过」。
+  // 本意不变：**新装备要是没有任何测试碰过，still red**。
+  const ACT3_COVERED = new Set(ACT3_ITEM_IDS);
+  for (const id of ACT3_ITEM_IDS) assert.ok(DATA.items[id], `act3 item ${id} is in the data`);
+  const missing = Object.keys(DATA.items).filter((id) => !COVER.has(id) && !KNOWN_UNCOVERED.has(id) && !ACT3_COVERED.has(id)).sort();
   assert.deepEqual(missing, []);
-  // 126 = 125 + 不屈余烬 (chess_item_9_99_e_a), added 2026-10-28 with the card's rework.
-  assert.equal(Object.keys(DATA.items).length, 126);
+  // 126 = 125 + 不屈余烬 (chess_item_9_99_e_a), added 2026-10-28 with the card's rework; act3 再加它的 47 件
+  // （27 普通 + 15 精锐 + 5 合成成品）。条数从 tools/act3-items.mjs 来，不写死 173。
+  assert.equal(Object.keys(DATA.items).length, 126 + ACT3_ITEM_IDS.length);
 });

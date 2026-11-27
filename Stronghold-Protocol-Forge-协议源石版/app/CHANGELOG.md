@@ -9,6 +9,1396 @@
 
 ---
 
+## 0.19.70 — 2026-11-28
+
+**93 个只有本机客户端才有模型的敌人，清单里没写 `spineLocal` —— 敌人照常刷出来，画面上什么都没有。**
+
+| 症状 | 根因 |
+|---|---|
+| 「敌人模型有的没了」 | `data/assets.json` 里这 93 条敌人既没有 web `spine`、也没有 `spineLocal`，`assets.spineEntry()` 段段落空返回 `null` |
+
+### 为什么会长成这样
+
+`spineLocal` 只在**整份** `node tools/fetch-assets.mjs` 重建时由 `tools/assets/plan.mjs enemies[]` 写出。
+这台机器从不做那次重建（它会把没有解包素材的 600 多个条目判为丢失，于是保留旧清单）。0.19.68 / 0.19.69
+都是**增量**出包（`asset-aliases` 只补图标与别名），于是每次发版都是「元数据有、清单没有」：
+
+| 事实 | 数量 |
+|---|---|
+| `tools/assets/local-enemy-spines.json` 里的模型元数据 | 167 |
+| `data/local-assets.json` 里 `spine/enemy/<id>` group | 167 |
+| 磁盘 `public/assets/local/spine/enemy/<id>/` 三个文件 | 167 个目录全齐 |
+| `data/assets.json` 里真的写了 `spineLocal` 的 | **67**（修前） |
+
+缺的 93 条正好是第二、三批解包出来的模型 —— 两个文件都对得上，只有清单那一行引用没写。
+
+### 修法
+
+`tools/asset-aliases.mjs` 新增 `fillEnemySpineLocal`：按 `plan.mjs` 逐字一致的形状
+（`{ group: 'spine/enemy/<id>', ...meta }`）把元数据补进 `enemies[id].spineLocal`。三条判据：
+
+1. 本季清单里**有**这个敌人（撤下的不补）；
+2. 清单里**还没有** `spineLocal`（已有的一个字节不动）；
+3. `data/local-assets.json` 里**真的登记了** `spine/enemy/<id>` 那个 group —— 否则补进去也是指向空处。
+
+已接进 `--check`、早退守卫、`--dry-run` 与写回四条路径，幂等。
+
+### 验证
+
+- 实测写入 **93 条**，`spineLocal` 从 67 → **160**；`enemies` 以外**没有任何键变化**；
+- 全表 411 个敌人里，仍解析不出模型且没有图标的：修前 **92** → 修后 **1**
+  （`enemy_9016_acstmr`，磁盘与元数据里本来就没有这个模型，只有图标）；
+- `test/ui/enemyModelCoverage.test.js`（新，3 条）：每个敌人要么解析出模型、要么有图标；
+  元数据里有的必须在清单里；`spineLocal` 指向的文件必须真的在盘上 —— 拿修前的数据回放会红；
+- `node tools/asset-aliases.mjs --check` 退出 0。
+
+---
+
+## 0.19.69 — 2026-11-24
+
+**两处「数据里没有这一条，界面上就少一块」：选择自编的一屏排版，与阿米娅的普通形态素材。**
+
+| 症状（业主报的） | 根因 | 落点 |
+|---|---|---|
+| 选择自编「干员显示不全」：5 阶挤在右半边、6 阶整排被页脚压掉 | 整屏借用了 `briefing.css` 给「确认本局信息」的**两栏**网格 | §47.1 |
+| 阿米娅的素材不见了（非精锐那一行画成首字占位） | 她只有 E2 一张图，而清单里普通档的两个字段是空的 | §47.2 |
+
+两处都不是「文件丢了」，是**解析到了没有东西的那一格**：前者被 CSS 的匿名网格推到第 2 行，
+后者 `chars[<charId>].portrait` / `.avatar` 为空时解析链返回 `null`、调用方画占位。
+两个失败模式都**不报错**，所以只能靠断言钉住。
+
+### 选择自编不再借用 briefing 的两栏网格
+
+`briefing.css` 的 `.brief__main` 是 `grid-template-columns: 6.2rem 1fr` —— 那是「确认本局信息」的左右两栏
+（敌方领袖 / 特训敌人在左，本局信息在右）。选择自编只有一条名册列表，套上去以后浏览器按匿名网格排：
+
+1. 第 1 个子元素（那行说明文字）占第 1 栏 ⇒ **5 阶被推进第 2 栏**；
+2. 第 2 个子元素（5 阶那一节）占第 2 栏 ⇒ **6 阶落到第 2 行**；
+3. `.screen` 是 `overflow: hidden`，`.brief__main` 自己**没有** `overflow` ⇒ 第 2 行既没有滚动条也没有高度，
+   被页脚整排压住。
+
+本屏于是有自己的 `.diy-check__main`：单列 `flex` + `flex: 1; min-height: 0; overflow: auto`。
+卡片尺码从写死的 `148px` 改成 `minmax(max(1.05rem, 148px), 1.6rem)`：跟着设计根放大、手机上保住地板、
+6 阶只有两张时也不会被 `1fr` 拉成一屏宽。阶头计数也不再 `margin-left: auto` 贴到整栏最右（卡片是定尺左对齐的，
+`auto` 会把「2/2」甩到离卡片一整屏远的地方）。
+
+### 只有 E2 一张图的干员：普通档指向同一张
+
+act3 的阿米娅（`char_1037_amiya3`，咒愈师）在官方资源里**只发了一套**：`char/portrait/char_1037_amiya3_2.png`
+与 `char/avatar/char_1037_amiya3_2.png`，没有 `_1` / 无后缀那两张。而 `tools/build-data.mjs` 给**非精锐**棋子
+写的 id 对每个干员一视同仁（`avatar: ${shop.charId}` / `portrait: ${shop.charId}_1`）。
+
+于是 `chess_char_5_86_a`（`visible: true`，商店真的会出这一行）指向两个清单里不存在的键，
+`portraitEntry` 返回 `null`，卡面画成首字占位；精锐那一行 `_2` 走后缀分支，一直是好的 ——
+症状就是「一半有、一半没有」。
+
+`tools/asset-aliases.mjs` 本来负责「盘上有图就补进清单」，漏掉她两次：只处理**清单里还没有**的干员
+（她在），且按文件名逐格填（没有 `_1` 的那一格就留空）。新增的 `fillEliteOnlyArt` 补的就是这一格：
+**只在她确实缺普通档、且 E2 那张在盘上时**，把 E2 的 URL 写进普通档。官方 216 位两档齐全的干员一个字节不动
+（实测整份清单只有她这一条变化）。
+
+### 验证
+
+- `test/ui/diyCheckLayout.test.js`（新，3 条）：本屏用自己的单列容器、容器自己滚动、卡片有像素下限且不被 `1fr` 拉宽；
+- `test/ui/chessArtCoverage.test.js`（新，4 条）：每个棋子的立绘与头像都必须解析到**盘上真有**的文件 ——
+  指向 404 的清单与没有清单在屏幕上完全一样，所以判据取「文件存在」而不是「清单里有这一条」；
+- 两份测试都拿改前的数据 / 代码回放过：会红，不是事后补的绿灯；
+- 真浏览器（Edge / CDP）在 2560×1440、1280×720、1024×600、844×390 四档量过：`main` 的底边正好等于页脚顶边，
+  滚到底**没有一张卡被页脚盖住**；
+- `node tools/asset-aliases.mjs --check` 退出 0（幂等）。
+
+---
+
+## 0.19.68 — 2026-11-22
+
+**act3 剩下的 6 条 `effectKey` 一次补齐 —— 战斗侧那一批。**（0.19.65 补涤火杰西卡、0.19.66 补极光，都是备战侧。）
+
+### 这轮补的是什么
+
+`tools/act3-yg.mjs` 引进的 act3 特质里，6 个 effectKey 只有数据、没有实现，registry 查不到 ⇒ dispatcher 静默跳过：
+
+| effectKey | 拥有者 | 文案 |
+|---|---|---|
+| `act3autochess_gar_effect_minus_respawn` | 历阵锐枪芬 171 / 远牙 368 | 整备区再部署时间 -30%/-60% ／ 范围内及整备区 -3/-6 秒 |
+| `act3autochess_gar_effect_switchcharinhand[trigger]` | 历阵锐枪芬 224 | 召唤整备区一名【卡西米尔】干员 |
+| `act3autochess_gar_event_enemy_epbreak_inrange` | 余 350 / 烛煌 351 | 敌人在范围内触发元素损伤爆发 → 盟约层数 +1/+2 |
+| `act3autochess_gar_effect_switchhand_triggergar` | 耀骑士临光 358 | 被击倒时召唤【卡西米尔】【突袭】干员，自身与被召唤者各 +6/+12 |
+| `act3autochess_gar_effect_ex_bond_cnt` | 阿米娅 416 发给身前一格，落成 417 | 卫戍能力或装备加层时每次额外 +1/+2（不受上限影响） |
+| `NONE` | 星极 399 | 「只需两名即可合成精锐」—— 备战侧，已在 `config.economy.mergeCountOverrides` |
+
+### 两条通道
+
+这批记录原先被当成「全靠 effectKey 派发」是错的，它们其实是**两条通道**：
+
+**① 配对通道（`garrison_trigger_buff`）**。170 / 223 的 `bbStr` 带两个键：
+
+```
+garrison_trigger_buff_key            = 'act3autochess_gar_effect_minus_respawn'
+garrison_trigger_buff_garrison_key   = 'garrison_171_a'
+```
+
+被指向的那条（171 / 224）**不在 install 时生效**，只在 170 / 223 被击倒的那一刻跑一次。新增 `TRIGGERED`
+表 + `runPaired()`：`act1autochess_gar_event_selfdead` 的 `death` 钩子在 `fireGain` 之后调 `runPaired`。
+
+**② 独立被动**。远牙 368、余 350、烛煌 351、耀骑士临光 358、阿米娅 417 都是装上就持续生效，直接在 `INSTALLERS` 里实现。
+
+为什么不能靠 key 区分这两类：`minus_respawn` 同时被 171（配对）和 368（常驻）用。靠「有没有被谁当成
+`garrison_trigger_buff_garrison_key` 指过」来分（`pairTargetIds`）—— 这是数据自己的信息，不是猜的。
+
+### 三条踩到的坑（实测修掉的）
+
+1. **重复触发把削减吃两遍。** `death` 与 `deploy` 都重算 `respawnAt`，第一版用 `persist.redeployMul *= mul` 与
+   `respawnAt -= v`，于是 -30% 变成 -51%、-3 秒变成 -6 秒。改成**幂等**：倍率走 `Math.min`，秒数折成倍率后
+   用 `clampRespawnAt()` 把那条计时器夹到新倍率（`min`，只收紧不收松）。实测 -30% → 14 s（20 × 0.7）、
+   -3 秒 → 17 s（20 − 3），不是 14 s。
+2. **倍率被写了两处。** 引擎的公式是 `base × persist.redeployMul × s.redeployMul`（`battle/deploy.js` 与
+   `battle/lifecycle.js`）。又写 `persist` 又挂 `passiveBuff` 就是乘两遍。只写 `persist`（它跨死亡保留，
+   正是「下一次倒地的再部署时间」要的那一份）。
+3. **「整备区」不能按 `!onField` 判。** install 跑在双方上台之前，那时所有人都还没部署 —— 第一版把整支队伍当
+   整备区砍了一遍（远牙的光环在开场就给所有人写了 0.85）。加了 `deploySeq > 0 && !alive` 这个条件：
+   真正的「整备区 / 等再部署」是**打过一场、现在不在场上**的人。
+
+### 「整备区」的口径 [ASSUMED]
+
+这一场里没有「卡在整备区的单位」—— 整备区条目只是 `players[].reserve` 里的数据，没有实例、没有再部署计时器。
+全树唯一「有再部署时间」且不在场上的人，就是被打倒、正等着再部署的那些。所以 `bb.use_to_hand` 按
+「本方 `deploySeq > 0` 且当前不在场上」实现。这是引擎能给「当前再部署时间」找到的唯一指称。
+
+### 召唤走的是引擎自己的通道
+
+`summonReserve()` 调 `battle.spawnFromReserve`（与【消解空间】、【卡西米尔】6 人档同一条），落点由引擎按确定性
+顺序挑格子。候选按 `switch_bond_id` 筛（224 是卡西米尔，358 是卡西米尔/突袭，两者**任一**即算 —— 文案是并列的
+两个方括号），**最右侧优先**；召过就从 `reserve` 里 `splice` 掉（否则同一份条目会被召出第二个同 uid 的单位）。
+
+### 阿米娅 417 为什么写成 `layerGain` 钩子
+
+`support.gainLayers` 先按 per-battle cap 把 `k` 夹好、记账 `used += k`，**然后**才调 `battle.addLayers` 触发
+`layerGain`。所以在钩子里加进 `ctx.n` 的那几层天然不进 `used` —— 「不受叠层上限影响」由结构保证，不需要另写豁免
+（魔王 garrison_86 的 `extra_cnt` 走同一条通道）。只对 `reason` 为 `garrison` / `item` 的加层生效：文案限定
+「通过卫戍能力或装备」，盟约换算（`band` / `bond`）、策略与海克斯（`choice` / `hex`）不算。
+
+### 测试
+
+- 新增 `test/content/garrison_act3_pairing.test.js`（**10 条**）：数据面（六条 key + 两对配对键互相指得对 + 星极两份合成）／
+  171 配对 -30%·-60% 且幂等 ／ 224 最右侧优先召唤 ／ 224 无人可召时什么都不做 ／ 368 光环 -3/-6 秒且计时器不吃两遍 ／
+  368 范围外不受影响 ／ 350·351 元素爆发加层 ／ 350 的 x-4 范围边界 ／ 358 击倒召唤且双方各 +6 ／ 417 每次额外 +1。
+- `test/content/garrisons_battle.test.js` 的那条「配对特质是惰性的」跟着改写：现在它们**有实现**，
+  但「单独装上不产生层数」这个性质仍然成立（配对通道），断言保留、措辞改了。
+- `test/golden/*.json` 重算：`roster-015` / `roster-016`、`bond-kazimierzShip-high`、`boss-boss_7-pair`
+  以及 `matches` 的若干场景 —— 这批特质第一次真的生效，卡西米尔 / 整备区相关局面的时间轴全部前移。
+- `node --test test/golden.test.js` **9/9**。
+- `garrisons_battle.test.js` + `garrisons_meta.test.js`：基线 37 红 → 现在 **32 红**（这轮修掉 5 条，
+  没有一条新增的红）。剩下的红是既有数据漂移（投资人倍率、价格折扣、pool 计数…），与本轮无关。
+
+### 至此
+
+`data/garrisons.json` 里 **59 个 effectKey 全部有实现**，包括所有 `SERVER_*`（34 个）与所有 act3 加成。
+`garrisons_meta.test.js` 的「every SERVER_* effectKey of the data has a registered handler」自 0.19.66 起为绿。
+
+---
+## 0.19.67 — 2026-11-22
+
+**两张协议源石按业主口径改：锻炉改发涤火杰西卡；孤注一掷多给 4 块钱。**
+
+### 锻炉：发的干员从「薄绿 + 洛洛」改成「涤火杰西卡」
+
+- **业主 2026-11-22「协议源石锻炉发的干员改成涤火杰西卡」**。卡面那句「获得时立即获得干员【薄绿】与【洛洛】」整句换成
+  单发的【涤火杰西卡】—— 不是加一个人、也不是替换其中一个，原来是**两名**，现在是**一名**。
+- **数据**：`tools/hextech/roster.mjs` 的 `hex_forge.effect.onPick.chess.ids` 从
+  `['chess_char_3_08_a', 'chess_char_2_10_a']`（薄绿、洛洛）改成 `['chess_char_4_84_a']`。`chess.ids` 是「点名几个就发几个」
+  的形式（`applySpec` 在 `server/sim/content/hextech.js`），所以两个 id 一起换，不是只换显示名 —— 数据按 id 认人。
+- **卡面文本**同步（`desc` 与 `public/i18n/en.json` 的 msgid 都是原文当键，键跟着改；EN：`On pickup, gain Jessica the Liberated.`）。
+- **没动的**：`requiresBond: 'victoriaShip'`（仍然是只在【维多利亚】激活时抽得到）、`effect.forge` 的【百变】融合半段、
+  装备 `chess_item_9_97_e_a`。涤火杰西卡本身也带 `victoriaShip`（外加 `steadShip`），与专属池的口径一致。
+- **一处副作用照旧**：薄绿早在 2026-11-16 就被业主整卡下线（`visible: false`、`bonds` 清空，`tools/act3-yg.mjs` 的
+  `YG_VICTORIA.retire`），所以这张卡此前发出来的薄绿本来就是一张**商店买不到的隐藏牌**；本轮连同洛洛一起不再随卡发放。
+
+### 孤注一掷：获得时立即得到 4 资金
+
+- **业主 2026-11-22「协议源石孤注一掷增加效果获得4块钱」**。卡面加一笔「获得时」的钱，**只加不换**：
+  原本的四回合 +200% 攻击力一字不动。
+- **数据**：`effect` 增加 `onPick: { funds: 4 }`，与【战备津贴】同一种写法（`applySpec` 的 `isPos(spec.funds)` →
+  `ctx.addFunds(4, 'hex')`）。因此这笔钱走协议源石通道，**不占** n19 的一回合获得上限（`player/economy.js`
+  `_hexFundsExempt` 认 `hex` 前缀），与业主 2026-11-01「海克斯提供的钱不计入 n19 的 30 块上限」同一条。
+- **时机**：`onHexPick`，即拿到卡的那一刻；【复制】/ 策略「管理员」的第二次 ref 会再结算一次 `onPick`，与
+  战备津贴的既有口径一致。
+- **没动的**：`battleForRounds { rounds: 4, battle: { atkPct: 200 } }`、`addHexRef` 写下的 `expireRound`。
+
+### 测试
+
+- `test/content/hextech.test.js`：锻炉的 `chess.ids` 断言改为 `['chess_char_4_84_a']`（并把 4_84 加进「id 能在 data 里解析」
+  的那一组）；孤注一掷的那条改成同时断言 `effect.onPick = { funds: 4 }` 与卡面开头那句话。
+- `test/match/hex-exclusive.test.js`：锻炉的用例改为「获得涤火杰西卡、不再有薄绿与洛洛」（走真实 `applyHex`）。
+- `test/match/hextech.test.js` 里 3 条与本轮无关的既有失败（升级刷新 / 圣约回响 / 盟约获得）在**改动前**的红线上就红，
+  本轮未触碰它们的代码面。
+
+---
+## 0.19.66 — 2026-11-21
+
+**极光也中了同一个病：`SERVER_ADD_BOND_UPGRADE_LAYER` 只有数据、没有实现。**（0.19.65 修的是涤火杰西卡那条。）
+
+### 根因
+
+极光 `chess_char_3_85` 的两条棋子行各挂 `garrison_415_a` / `415_b`：
+
+```
+<获得时>【谢拉格】层数+{showtag_value_1}（每次触发后升级，至多叠加12层）
+```
+
+`effectKey` 是 `SERVER_ADD_BOND_UPGRADE_LAYER`。与 garrison_413 一模一样的形态：`tools/act3-yg.mjs` 只登记了
+数据侧（`YG_GARRISONS` 有 blackboard、`YG_NEW_EFFECT_KEYS` 也有这个键），`server/sim/content/garrisons/meta.js`
+里没有对应 handler ⇒ registry 查不到 ⇒ `effectsMeta.js _garrisons` 的 `if (!h || …) continue;` 直接跳过 ⇒
+**特质静默什么也不做**。
+
+### 实现
+
+`meta.js` 新增 `H.SERVER_ADD_BOND_UPGRADE_LAYER`，阶梯照数据读（不写死）：
+
+| 键 | 值 | 含义 |
+|---|---|---|
+| `bbStr.bond` | `kjeragShip` | 加到【谢拉格】 |
+| `bb.count` | 1 | 第 1 次触发给几层 |
+| `bb.delta_count` | 1 | 每升一级多给几层 |
+| `bb.max_count` | 11 | 最高等级**索引** ⇒ 单次发放上限 = 1 + 11 = **12 层** |
+| `bb.n` | 缺省 1 | 升一级要触发几次（极光记录里没有这个键，desc 写的是「**每次**触发后升级」；忍冬 389 显式写 `n=2` 且 desc 写「触发2次后升级」，两者对得上）|
+
+三条口径：
+
+1. **阶梯住玩家级计数器**（`ctx.incCounter`，键 `gar:addBondUpgrade:garrison_415`）：desc 的「至多叠加12层」
+   要和 `count=1` 一起成立，阶梯就必须跨「同名的多次获得」累计 —— 逐棋子的话每一份新极光都从 0 级开始，永远只给 1 层；
+2. **键抹掉 `_a` / `_b`**：普通与精锐是同一个人的同一条特质，共用一条阶梯。不抹的话「3 份普通合出精锐」那一步
+   会另起一条从 0 级开始的阶梯，玩家看到的加成会突然掉回 1 层（这正是第一版实测踩到的：`1,2,1,3,4`）；
+3. **`requireActive` 为 false**：desc 只写「【谢拉格】层数+」，没有「已激活」三个字，与 `SERVER_ADD_BOND` 同一条读法。
+
+### 实测（逐次获得 14 份普通极光）
+
+```
+每次加成：1 2 3 4 5 6 7 8 9 10 11 12 12 12
+```
+
+第 12 次起封顶 12 层。
+
+### 测试
+
+- 新增 `test/content/garrison_415_yg_aurora.test.js`（6 条）：数据面（`bb` 三个键 + 记录没有 `n` + registry 认得该键）/
+  第 N 次给 N 层且第 12 次起封顶 / 阶梯住在玩家级计数器（不是逐棋子的本回合计数器）/ 普通与精锐共用一条阶梯 /
+  【谢拉格】未激活也照加 / 别的棋子不推这条阶梯。
+- `test/golden/matches.json` 的 **coop4-ABYSS-7** 场景重算（那一局极光在场，阶梯真的动了）。
+- `test/golden.test.js` **9/9**。
+- `garrisons_meta.test.js` 的「every SERVER_* effectKey of the data has a registered handler」**由红转绿**
+  （0.19.65 修掉 garrison_413 时它还红着，现在 34 个非战斗 `effectKey` 全部有 handler）。
+- 该套件仍是 20 passed / 16 failed：剩下的 16 条是既有的数据漂移（投资人倍率、价格折扣、pool 计数…），
+  与这两条无关。
+
+### 仍然没有实现的两个 act3 `effectKey`（本轮未动）
+
+| effectKey | 拥有者 | 说明 |
+|---|---|---|
+| `act3autochess_gar_effect_ex_bond_cnt` | 无（`garrison_417` 由 act3 阿米娅的 `give_garrison_id` 发放）| 「通过卫戍能力或装备提升盟约层数时，每次提升的层数额外+1/+2」，需要在 `battle.addLayers` 的写入口加一层加数，牵动所有加层来源 |
+| 其余 5 个（`minus_respawn` / `switchcharinhand[trigger]` / `enemy_epbreak_inrange` / `switchhand_triggergar` / `NONE`）| 历阵锐枪芬 / 远牙 / 余 / 烛煌 / 耀骑士临光 | 都是 `IN_BATTLE` 的复杂战斗侧效果（再部署时间、召唤、元素爆发计数），各自需要单独一轮的战斗侧实现 |
+
+这两个问题与涤火杰西卡 / 极光不是同一类：那两条是**备战侧、一行 handler 就能补齐**的点名特质；
+这两个是战斗侧的机制级缺口，改动面比补一个 handler 大得多。
+
+---
+
+## 0.19.65 — 2026-11-21
+
+**涤火杰西卡的特质一直在静默失效：`SERVER_ADD_BOND_BOARD_EQUIP_CHAR` 只有数据、没有实现。**
+
+### 根因
+
+她的两条棋子行各挂一份特质 `garrison_413_a` / `413_b`：
+
+```
+<休整期结束时>场上每有一名携带装备的干员，使已激活的【维多利亚】【坚守】层数+2   （精锐 +4）
+```
+
+记录的 `effectKey` 是 `SERVER_ADD_BOND_BOARD_EQUIP_CHAR`。这个键是 0.19.5x 那轮从 act3 引进来的
+（`tools/act3-yg.mjs` 的 `YG_NEW_EFFECT_KEYS` 明写「本树此前没有」），但那一轮**只落了数据侧，没写 handler**：
+
+- `server/sim/content/garrisons/meta.js` 里查不到 `H.SERVER_ADD_BOND_BOARD_EQUIP_CHAR`；
+- 于是 `registry.get('garrison:SERVER_ADD_BOND_BOARD_EQUIP_CHAR')` 是 `undefined`，
+  `server/match/effectsMeta.js` 的 `_garrisons` 在 `if (!h || …) continue;` 处**直接跳过**；
+- 表现就是**特质静默什么也不做** —— 不报错、不写日志、界面上照样显示这一条，只是休整期结束时层数不动。
+  业主 2026-11-21 报的「涤火杰西卡的特质失效」就是这个。
+
+`garrisons_meta.test.js` 里本来就有一条「every SERVER_* effectKey of the data has a registered handler」，
+它一直是红的（既有红里的一条），指的就是这个缺口。
+
+### 实现
+
+`server/sim/content/garrisons/meta.js` 新增 `H.SERVER_ADD_BOND_BOARD_EQUIP_CHAR`：数棋盘上带装备的干员人数，
+乘 `bb.count`（普通 2 / 精锐 4），一次加到 `bbStr.bond` 列出的每一条**已激活**盟约上。
+
+四条口径：
+
+1. **只在棋盘上数**（`chessOnBoard`）：整备区 / 手牌里带装备的干员不算 —— 与记录自己的
+   `conditionkey: character_target_inboard`（持有者必须在场）以及同批 `SERVER_*` 特质的「board only」一致；
+2. **按干员计数**：一名干员穿两件（或一件百变）仍只算一名；
+3. **每名 × `bb.count`**（普通 2 / 精锐 4），一次加到 `bbStr.bond` 列出的**每一条**盟约上；
+4. **只加已激活的**：`requireActiveOf` 读记录里那句「使**已激活的**…」，与 `SERVER_ADD_BOND` 同一条读法。
+
+一件装备都没穿时乘数是 0，所以空场 / 全裸装的对局逐字节不变。
+
+### 测试
+
+- 新增 `test/content/garrison_413_jesca2.test.js`（7 条）：数据面（两条棋子行各挂普通 / 精锐，registry 认得这个键）/
+  无携带者时一点不加 / 2 名携带者 × 2 层 = 4 / 精锐一名 = 4 / 只在棋盘上数（手牌里的携带者不算、持有者不在场不触发）/
+  一名穿两件只算一名 / 盟约未激活不加。
+- `test/golden/matches.json` 的 **coop4-ABYSS-7** 场景随之重算（这一局里涤火杰西卡在场且有人带装备，
+  层数真的动了 ⇒ 战斗结果从 defeat 变 victory）。其余五个 golden 文件不动。
+- `test/golden.test.js` **9/9** 全绿。
+- `garrisons_meta.test.js` 仍是 **19 passed / 17 failed**：与改动前逐条相同（改动前 15/21，少掉的 4 条红正是
+  本 key 与它带出的 coverage 一条）—— 那 17 条是既有的数据漂移（投资人倍率、价格折扣、pool 计数等），
+  与涤火杰西卡这条无关。
+
+---
+
+## 0.19.64 — 2026-11-21
+
+**两处点名：霍尔海雅的叠层上限再翻一倍（12 / 24 → 48 / 96），空弦在拉特兰被禁时不再跟着被禁。**
+
+### 霍尔海雅：叠层上限 ×4（在上一轮的 ×2 之上再翻一倍）
+
+- **业主 2026-11-21「把霍尔海雅的叠层上限翻倍」**。她此前已在 2026-11-30 那一轮
+  （原话「砾，霍尔海雅，冻河，奶羊的叠层上限限制*2」）被 `OPERATOR_LAYER_CAP_MUL_BY_CHESS` 点名 ×2；
+  这一轮是**再翻一倍**，所以改的是同一个键的值：`chess_char_4_81: 2 → 4`。
+- **实际数值**：她的特质 `garrison_346`（每次开技能 +4 / +8 层）那份每场配额
+  `max_add_count_per_battle` 从 12 / 24 变成 **48 / 96**。同表其余三人（砾 / 冻河 / 奶羊）仍是 ×2。
+- **不会乘成 ×8**：这张表与按盟约的 `OPERATOR_LAYER_CAP_MUL`（叙拉古 / 伊比利亚 ×2）**取较大值、不相乘**。
+- **不变的部分**：每次开技能仍只 +4 / +8，翻的只是每场能加多少次；盟约总层数上限仍是 `BOND_LAYER_CAP` 999
+  （那是「一条盟约最多多少层」，是另一件事）；「突破极限」（999 → 9999）同样不在这条路上。
+
+### 空弦：拉特兰被禁时不再跟着被禁
+
+- **业主 2026-11-21「让空弦在拉特兰被禁时不会被禁」**。规程赛季的灰卡判据（`server/match/gamedata.js`
+  `bondsExclude`，业主 2026-11-17「把我们的改成按规程赛季的禁用机制」）只看**核心盟约**：一条核心被禁 ⇒
+  这只棋子整只被禁。空弦 `chess_char_3_21` 的盟约是【精准】【远见】【拉特兰】，其中**只有拉特兰是核心**
+  （`preciShip` / `visiShip` 的 `isCore` 是 false）⇒ 拉特兰一灰，她在规程赛季的池子里永远抽不到。
+- **做法**：新增 `shared/bondDrawExempt.js`（两端共读；一张纯数据表 + 三个纯函数）：
+  ```js
+  export const BOND_DRAW_EXEMPT = Object.freeze({
+    chess_char_3_21: Object.freeze(['lateranoShip']),   // 空弦
+  });
+  ```
+  `bondsExclude` 在「按规程判出会被禁」之后多看一行：
+  ```js
+  if (!(relevant.length > 0 && relevant.every(b => off.has(b)))) return false;
+  return !bondDrawExemptAll(rec, relevant);      // 原因整批列在豁免里 ⇒ 放行
+  ```
+- **不是「永不被禁」**：判据是「导致他被禁的那几条盟约**整批**列在豁免里」。以后给她添一条核心盟约
+  （例如 阿戈尔）并被同时禁掉时，她照样被禁。表里没有的人一个字都不受影响。
+- **只在规程分支**：盟约赛季（`bondDraw !== 'regulation'`）那条「所有盟约都灰才算灰」的判据一个字没改，
+  四个盟约版本的灰卡行为与之前逐字节相同。
+- **一处判据、四处生效**：`bondsExclude` 的调用方 —— `pool.js bannedChessForBonds`（抽卡池）、
+  `player/diy.js buildDiyStock` 与 `synthesizeBotRoster`（自选槽位与机器人名册）、
+  `match/phases.js _diyBannedSlots`（选择自编里灰哪几张）、`match/infra.js chessExcluded`
+  （点名的奖励与池外发放）—— 都读同一个函数，不需要各改一遍。
+
+### 测试
+
+- 新增 `test/match/bond-draw-exempt.test.js`（5 条）：表是前缀数据 / 拉特兰被禁时空弦普通与精锐都不被禁 /
+  原因整批才放行 / 对照组（冻河、砾仍被禁）/ 盟约赛季判据不动。
+- `test/content/layer_cap_by_chess.test.js`：倍率改成**从表里读**（不再在测试里另抄一份），并新增一条钉住
+  霍尔海雅的实际 caps（12 → 48 / 24 → 96）。
+- 相关套件全绿：`pool` / `diy-bring` / `diy-bonds` / `diy-shop` / `op_heyak` / `data` / `content/hextech` /
+  `bond-draw-exempt` / `layer_cap_by_chess`，共 **139** 例。
+- `docs/history/0.19.64.md` 记了这两条的落点与四条纪律；`docs/DATA.md` §18 的自选段落补了豁免表的说明。
+- **golden 移动了，是有意的**：`npm run golden:update` 之后 `test/golden/matches.json` 的 16 个场景与
+  `roster.json` 的 2 个场景重算（`bonds` / `fields` / `diy` / `standins` 不动）。
+  原因是 `bondsExclude` 是**抽池判据**：空弦不再被判禁，池子多一条棋子，所有用到池子的随机流都跟着位移 ——
+  这正是「让她能出场」的必然结果，不是引擎回退。`test/golden.test.js` 9/9 全绿。
+
+---
+
+## 0.19.63 — 2026-11-20
+
+**技能层涌被「管理员」/【复制】复制后，那一份也真的算一份。**
+
+### 技能层涌：一个 ref 一套 listener + 一份 40 层预算
+
+- **业主 2026-11-20「复制出来的呢?」→「第一种」**。这张卡的战斗半边是 `battle.on('skillStart')` 的
+  **handler**，不是 `passiveBuff`；它按 `ownersOf('hex_skillflow')` 安装，而那个函数**按玩家去重**。
+  于是复制体只多了一个「获得时」半段，战斗半段的加层**完全不动**：
+  - 改前：原件 / 原件+#2 / 原件+#2..#5 —— 全都是每次开技 1 层、上限 40 层，**一模一样**。
+  - 2026-10-24 那轮「全改掉」（`passivePerCopyHex`，`test/sim/passive-copy-stacking.test.js`）只覆盖了
+    `passiveBuff` 类卡，handler 类没走到。
+- **改法**（`server/sim/content/hextech.js` install）：读 `hexCopiesOf(battle, pid, 'hex_skillflow')`，
+  **每份 ref 各装一套 `skillStart` listener，各带一份 `spent` 计数**。
+  ```js
+  const copies = Math.max(1, hexCopiesOf(battle, pid, 'hex_skillflow'));
+  for (let c = 0; c < copies; c++) {
+    const spent = new Map();          // 每份卡自己的 40 层预算
+    battle.on('skillStart', ({ unit }) => { … });
+  }
+  ```
+- **口径**：卡面「每个盟约最多通过此效果叠加 40 层」理解为**每张卡**各 40 层。
+  | 持有份数 | 一次开技 | 上限（每个盟约） |
+  |---|---|---|
+  | 1 | +1 层 | 40 |
+  | 2（原件 + 复制） | +2 层 | 80 |
+  | 3 | +3 层 | 120 |
+  | 5 | +5 层 | 200 |
+  实测：`原件 + #2..#5` 开 400 次 ⇒ 200 条 layerGain、落地 200 层。
+- **没有复制时逐字节不变**：一份仍是 1 层/次、上限 40。
+- 回归：`test/sim/hextech-battle.test.js` 新增 `技能层涌 (skillFlow): 策略「管理员」复制的那一份也真的算一份，`
+  `上限也各算各的`（1/2/3 份 × 一次开技 = 1/2/3 层；1/2/3 份 × 400 次 = 40/80/120 层）；原有的上限用例改了标题
+  与注释（「40 层是**一张卡**的上限，不是整个盟约的上限」）。
+
+---
+
+## 0.19.62 — 2026-11-20
+
+**暴躁铁皮：攻击范围内有敌人就开技能，不必先挨打。**
+
+### 暴躁铁皮 S1 大丑的愤怒：TAKE_DAMAGE → DEFAULT
+
+- **业主 2026-11-20「让攻击范围内有敌人时会释放技能」**。此前她的 S1 走的是官方下半
+  `skillTriggerDataList` 的**重装职业行** `TAKE_DAMAGE`（「不受技能范围影响，受到伤害时释放技能」），
+  只能等别人打她一下才开技 —— 她是不屈者（重装），面板上写着攻击范围，实际却全程挨打才动。
+- **改法**：在 `tools/build-data.mjs` 的 `TRIGGER_DEVIATIONS` 里按**重装例外**同一口径加一条
+  （与深巡 S2、雷蛇 S2、号角 S2/S3、灰毫 S1/S2、黍 S2 同一条路），生成数据后
+  `trigger.rule` = `DEFAULT`，`rawRule` 仍保留官方 `TAKE_DAMAGE` 以便追溯：
+  ```js
+  chess_char_5_80_a: { skchr_acrbot_1: 'DEFAULT' },   // 暴躁铁皮 S1 大丑的愤怒 (重装例外)
+  ```
+- **新条件**：技力满 + 即将攻击 + **初始攻击范围内有敌人**（或她正阻挡着敌人）。射程外有敌人不会空放；
+  敌人踏进 1-1 那一刻就开。原来的门一个没松：不在技能中、`canAct`、没被沉默、不在 3 s 自动操作冷却里。
+- **技能本体一个字节没变**：ATK +160 %（精锐 +190 %）、HP +60 %（+75 %）、间隔 −0.6 s、20 s、
+  期间免疫异常、同时攻击敌方与我方 —— 换的只是「什么时候开」。
+- 未开技时她的普攻仍按 `kit.trait` 的 `hitAllBlocked` 打「被阻挡的所有敌人」（0.19.5x 已修），与本次无关。
+
+### 顺带修掉的测试欠账
+
+- `test/sim/feedback1-tank-triggers.test.js` 的 `DEVIATED` 表补上**黍 S2 嘉禾盈仓**——
+  她 2026-11-14 从自选池转成店铺棋子（`chess_char_5_82_a`）后那条重装例外一直没进这张表，
+  该套件从那天起就一直红着。现在表里 8 条 / 16 条记录。
+- 同一套件「其他 MANUAL 重装都保持 `TAKE_DAMAGE`」那条加了 `allies` 豁免：黍 S3 离离枯荣走的是官方
+  **友方行** `TRY_SEARCH_ALLY_SKILL`（`TRIGGER_ALLY_RULES` → `SKILL_RANGE` + `allies`），本就不属于重装行。
+
+### 口径同步
+
+- `docs/DATA.md`（`TAKE_DAMAGE` 的例外从 six 改为 eight）、`docs/SIM.md`、`docs/design/engine.md` 的
+  `TAKE_DAMAGE` 段落；`docs/history/0.1.1.md` §21.29 追加 2026-11-14（黍）与 2026-11-20（暴躁铁皮）两条扩展记录。
+- `test/data.test.js` 的偏离记录数 16 → 18，名单加入 `chess_char_5_80_a skchr_acrbot_1`；
+  `test/content/kits_acrbot.test.js` 新增 4 条专测（规则、有敌人就开、空场不开、敌人进来才开）。
+- `data/hextech.json` 随数据重建重新生成。
+
+---
+
+## 0.19.61 — 2026-11-19
+
+**源石溶剂把自己耗死不算「自己击杀自己」；只在自选池的原创干员立绘恢复。**
+
+### 源石溶剂：自残伤害不再算任何人击杀
+
+- **业主 2026-11-19「源石溶剂造成的伤害不算自己杀自己，官方算的」**。`items/battle.js` 的
+  `periodic_damage` 把携带者**同时**当来源与承受者传进 `dealDamage`，于是 `battle.kill`
+  记出 `killer === victim` 的事件 —— 凡是「每击倒 N 名单位」的特质（斯卡蒂 garrison_38、砾 garrison_50、
+  渡桥 garrison_77 …）都会把携带者被自己的溶剂耗死算成一次战果。
+- **照 v0.4.0 移植**。4.0 的 `attack/legacy.js` 里把两件事分开了：
+  ```js
+  const credit = opts.credit === undefined ? source : opts.credit;
+  return resolveDamage(battle, { source: dmg.sourceless ? null : source, credit, target, dmg });
+  ...
+  battle.kill(target, credit);          // 记战果用 credit，不是 source
+  ```
+  本树此前只有 `source` 一个概念（`hs = dmg.sourceless ? null : source` 只影响钩子看得见谁），
+  `battle.kill(target, source)` 用的还是原 `source`。
+- 落点：`server/sim/damage.js` 的 `dealDamage` 增加第五个参数 `opts`（`{ credit }`），
+  `applyHpLoss` 增加第七个参数 `credit`（默认回落到 `source`，所有既有调用逐字不变）；
+  `periodic_damage` 显式传 `{ credit: null }`。
+- 伤害本身**一个字节都不变**：护盾、易伤、受击回复 SP、重装 TAKE_DAMAGE 触发照旧；只是不再归属于任何人。
+
+### 只在自选池的原创干员：立绘 / 头像恢复
+
+- **业主 2026-11-19「有些素材干员立绘又消失了」**。结城理（`char_4217_makoto`）与丰川祥子
+  （`char_4182_oblvns`）的立绘只在本机（git-ignored 的 `public/assets/local/char/<charId>/`），
+  所以 `data/assets.json` 里只有 `*Local` **元数据**，没有静态的 `avatar` / `portrait`
+  （docs/CUSTOM-ART.md 的那条通道，与 `spineLocal` 同一套）。
+- 主链 `portraitCloud.js portraitEntry` 与 `assets.js` 早就在读覆盖层，但有**两条旁路**只读静态字段：
+  - `ui/fallbackField.js unitArt` —— 简化棋盘上棋子头顶的头像；
+  - `ui/skinPicker.js ownRow` —— 时装选择器的「默认」格。
+- 两处都改成先走 `localArtUrl(localManifestOf(), …)`，再回落到静态值；没有 local 清单时这一层不存在，
+  官方干员逐字不变（测试里钉住 `char_113_cqbw` 仍然拿 `/assets/char/avatar/char_113_cqbw.png`）。
+
+### 测试
+
+- 新增 `test/content/solvent_no_selfkill.test.js`（3）、`test/ui/custom-art-local.test.js`（4）。
+
+---
+## 0.19.60 — 2026-11-19
+
+**五处线上问题：佩佩的「身后一格」、异客缺一条池、云迹没有 kit、精锐暴躁铁皮的装备位被普通形态盖掉，以及遥的 S2 递归。**
+
+### 佩佩：身后一格从来没加过层
+
+- **业主 2026-11-19「佩佩只能叠自己的层身后的没起效」**。她带两条特质：`garrison_357`（`bond_self`，
+  自身）与 `garrison_378`（`bond_allinrange`，**身后一格**）。本树对两者都只调 `fireGain` —— 那是
+  **持有者自己**的加层，于是 378 的「使身后一格干员…+1」这句话从来没生效。
+- 两个独立缺陷：
+  - **接收者**：`bond_allinrange` 没有任何分支。新增 `grantBondRange`（照 v0.4.0
+    `garrisons/regulation.js` 移植）：站在 `bond_range_id` 格子上的**其他**干员各按**他自己**已激活的盟约加层；
+    记录 desc 里出现「自身」时持有者也算（精锐 378_b 的文案是「自身及身后一格」，普通 378_a 只有「身后一格」——
+    按记录自己的文案判，不写死）。
+  - **范围**：两条记录都带 `range_id: 'x-4'`（周围八格），而代码只判 `S.inRange`（攻击范围）。佩佩是近战
+    (1-1) ⇒「周围八格」这四个字完全没被读到。新增官方格表 `GARRISON_RANGE_GRIDS`（v0.4.0 同一份），
+    `range_id` 存在时按格表判，没有的（garrison_125）仍走攻击范围。
+
+### 异客：特质「进入休整期时获得装备」什么都不发
+
+- **业主 2026-11-19「异客的特质没给东西」**。`garrison_371` 是 `SERVER_POOL_EQUIP`，抽 choices.json 的
+  `pool_equip_pasngr` —— 而**这条池整个不存在**（`tools/build-data.mjs` 里没有它）⇒ `ctx.rollPool` 返回
+  `null`、`rollEquip` 返回 `null`、循环体静默什么都不做。
+- 补上 `pool_equip_pasngr`：内容取 v0.4.0 `choices.json` 同名池原文 —— 盟约之币 45 / 萨尔贡浓茶 45 /
+  拟态物质 10，精锐权重 40 / 40 / 20。
+
+### 云迹：起飞后还能阻挡地面敌人
+
+- **业主 2026-11-19「云迹起飞还能阻挡地面敌人有问题」**。她此前**从没有 kit**（`KIT_FILES` 里没有这个文件），
+  技能走通用 kit ⇒ 起飞只读了攻击力，没挂 `liftoff` / `blockFly` 旗标，于是「不阻挡地面敌人、只挡飞行敌人」
+  （ba.liftoff）和「起飞后能够阻挡 2 个飞行敌人」（特性原文）两条都没实现。
+- 新增 `server/sim/content/kits/ops/chess_char_2_81-ctrail.js`，逐字移植 v0.4.0 的 `ops/ver-ctrail.js`；
+  只把导出键从 charId 换成 baseChessId（本树的 PRESET 棋子按 `baseChessId` 查 kit）。
+  附带补上：低空乱流（地面 +防御 / 起飞后攻击 ×atk_scale）、掠空飞翎 S2 的「地面目标 2 + 飞行补足到 3」
+  与「击中飞行敌人使其停顿」。
+
+### 精锐暴躁铁皮：只能装 4 件
+
+- **业主 2026-11-19「精锐大丑怎么只能装备4个装备」**。官方 `equipSlotNum` 普通 4 / 精锐 6，服务端一直读对
+  （`PlayerState.equipCap(piece)` → `hextech.equipSlotsFor`），**但发给客户端的 `priv.equipCaps` 表按基棋 id
+  存键**，同一名干员的普通（4）与精锐（6）共用一个键 ⇒ 后写的那条把先写的盖掉。`allChess()` 的顺序是
+  board → hand → temp，所以「精锐在场、普通在手里」时玩家的上限被写回 4，客户端 (`placement.js capOf` /
+  `detailPanel capOwn`) 照它判「满了」，第 5 件就弹替换框。
+- `server/match/player/views.js` 改为取 **max**：同一名干员的两份记录里，玩家实际会用到的是大的那一档。
+- 顺带修掉同一口径的两处：`server/match/invariants.js` 与 `test/match/harness.js` 此前用**玩家级**上限
+  （不带棋子 ⇒ 2 / 整装待发 3）判装备位，6 件是合法状态却被报成损坏 —— 现在都按**这名棋子自己**的上限读。
+
+### 遥：S2「幽隙栖萤」与「受伤回血」的无限互唤
+
+- golden 场景 `coop2-ABYSS-10-boosted`（LP 400 + 每条盟约 300 层）在重建数据后炸出 **50058 条 sim error**：
+  `heal(遥) > damaged(敌) > heal(遥) > …` 一路撞到引擎的 32 层 hook 深度闸门，20001 条 handler errors，
+  战斗被强制超时结束。
+- 环的形状：S2 把每一点治疗量折成 1.7 格内的法术伤害 → 那笔伤害被【盾墙】/坚盾一类卡折成相邻坦克的回血 →
+  那条回血又满足「遥造成的治疗」⇒ 再一次 S2 伤害。三个模块各自都只防住了**自己的**通道。
+- 口径：S2 派生出来的那一笔伤害**不再回头生成治疗**（与 `hexcards/shieldwall.js` rule 15 的 `hexShellHeal`
+  同一条纪律：用自己的通道标记自己的派生伤害）。实测该场景从此 0 引擎错误。
+
+### 测试
+
+- 新增 `test/content/kits_ctrail.test.js`（4）、`test/content/garrison_pepe_pasngr.test.js`（4）、
+  `test/match/elite-equip-slots.test.js`（4）、`test/content/kits_haruka_s2_recursion.test.js`（2）。
+- `test/golden/` 随本轮行为变化重新生成。
+
+---
+## 0.19.59 — 2026-11-18
+
+**酋长之威补全、缪尔赛思的变形同构体、四名干员的叠层上限 ×2。**
+
+### 暴躁铁皮：酋长之威「同时攻击阻挡的所有敌人」
+
+- **业主 2026-11-18 官方图鉴截图核对**。这一句此前**整个丢了**：解包源的 talent description 少了中间那半句，
+  kit 又只落了 `block_cnt` / `ability_range_forward_extend` 两个数值键 ⇒ 她实际是单体攻击。
+- **文本**：`tools/special-operators.mjs` 注入时补正（官方这一条没有对应的 blackboard 键，只补文本）。
+- **行为**：常驻标志挂在 `kit.trait` 上 —— `players.js:260` 的 `resolveProfile(u.def, u.kit.trait)` 才是常驻入口，
+  `kit.attack` 只对技能期间生效。引擎口径见 `ai.js:262`：一次挥击取「被阻挡的敌人」，上限 = blockCnt（天赋后 4）。
+
+### 缪尔赛思：变形同构体发不出来
+
+- **业主 2026-11-30「缪尔赛斯怎么不发同构异形体」**。两个 bug 叠加：
+- **① bb/bbStr 根本没进产出**：`tools/build-data.mjs` 的 `buildGarrisons` 只读 `g.blackboard`（官方的
+  `[{key,value,valueStr}]` 数组），不读反序列化对象上的 `bb`/`bbStr`。注入时只给后两者，产出被整体覆盖成 `{}` ——
+  数据看着有 desc 有 effectKey，运行时什么都不发。`tools/act3-yg2.mjs` 现在转成 blackboard 再注入。
+- **② 装备 id 用了 act3 的号段**：act3 的 `chess_item_6_03_e_a` 是变形同构体，本作是**天师古鼎**；
+  本作的变形同构体是 `chess_item_6_09_e_a`。照抄会发出错误的装备。
+- 同一个 bb 丢失也修好了**罗比菈塔**（garrison_425 的「同一行每有 1 名干员，使【坚守】【助力】层数 +2」）。
+- 注意：变形同构体落在 **装备整备区**（`itemBench`），不是手牌 —— act3 之后装备有专用存放区。
+
+### 叠层上限 ×2：砾 / 霍尔海雅 / 冻河 / 奶羊
+
+- **业主 2026-11-30「砾，霍尔海雅，冻河，奶羊的叠层上限限制*2」**。
+- 新增 `OPERATOR_LAYER_CAP_MUL_BY_CHESS`（`server/sim/content/garrisons/battle.js`），与既有的**按盟约**表
+  `OPERATOR_LAYER_CAP_MUL`（叙拉古 / 伊比利亚）并存：一张回答「这一类干员」，一张回答「点名的这几名」。
+- 三条纪律与原机制一致：键是 chessId 前缀（普通 + 精锐都命中）；只对本来就有上限的干员生效（无上限保持无上限）；
+  两张表同时命中取较大值而不是相乘。
+- 奶羊 = **纯烬艾雅法拉**（`chess_char_6_20`，garrison_342）；`5_01` 在本作是圣约送葬人，注意号段。
+
+### 测试
+
+- 新增 `test/content/layer_cap_by_chess.test.js`（5 条）、`test/content/garrison_act3_equip.test.js`（3 条）。
+- `test/content/kits_acrbot.test.js` 增加 2 条酋长之威的用例（含对照组）。
+- `test/match/morph-bonds.test.js` 修正两处过期断言：变形同构体在 `itemBench` 而非 `hand`；给盟约装备的条数改为数据驱动。
+- `test/golden/` 随本轮行为变化重新生成。
+
+---
+## 0.19.58 — 2026-11-18
+
+**修掉三处线上问题：两条钩子递归、一条让简易通讯机豁免失效的缺失方法。**
+
+### 钩子递归：两对模块的 ping-pong
+
+两个模块都在 `damaged` 里造成伤害，各自的防递归只认得**自己的**标记、认不得对方的，于是互相触发，一路撞到
+引擎的 32 层 hook 深度闸门（`hookDepth:*: handlers skipped`）。实测 4 个 golden 场景从 0 错误涨到 8~1244 条。
+
+- **奥术 ⇄ 反击装甲**：装甲的 riposte（`tags: hex:armor` + `dmg.hexRiposte`）→ 奥术当成「受到伤害」再附加一跳
+  （`bond:arcane:extra`）→ 那一跳又回到装甲。`content/bonds/arcane.js` 的 `countsAsDamage` 现在按它自己的
+  原则（「别人打回来的**答复**不是干员造成伤害」）排除 `hexRiposte` / `hex:armor` / `counter` / `reflect` /
+  `springCounter`。
+- **奥术 ⇄ 佩佩的「飘浮大地之上」**：`op-aglna2.js` 的天赋对「每次输出」追加一跳，但奥术替她补的那一跳不符合
+  它的任何排除条件 → 再打一次 → 又喂给奥术。现在跳过 `isChained(dmg)`（嵌在另一次结算里的 rider）。
+- 修后四个场景全部归零，`test/golden/` 重新生成。
+
+### 简易通讯机的跨阶豁免：`m.chessExcluded` 缺失
+
+- **业主 2026-11-25「官方调度中心2级用简易通讯机给暴躁铁皮可以获得暴躁铁皮，我们的为什么不行」**。
+- 0.19.57 按 v0.4.0 移植 `tierExemptChess`（点名跳过调度中心等级的隐藏干员）时，判据里照抄了
+  `m.chessExcluded(rec)`；**这个方法本树从来没有**（4.0 在 `server/match/match/infra.js`，本树缺）。
+  于是每次走到豁免分支就抛 `TypeError`，被装备效果的错误隔离吞掉 —— 表现就是「什么也没发生」。
+- 补上 `MatchInfra.chessExcluded(rec)`：规程赛季下，连点名的奖励与池外发放也走同一条禁用盟约判据。
+- 口径澄清：豁免的是**携带者自己的 base 形态**（4.0 原注释 an explicitly marked special carrier may recruit
+  its own base form），所以正确用法是「把它发给你的暴躁铁皮，再对它用简易通讯机」。
+- 新增 `test/match/tier-exempt.test.js`：把这条链的四段（数据 / 引擎 / 池判据 / Match 方法）分别钉住。
+
+---
+## 0.19.57 — 2026-11-18
+
+**按 v0.4.0 对齐一批内容；禁用盟约改走规程赛季判据；投机骰子不再错接成悬赏卡。**
+
+### 禁用盟约：规程赛季判据
+
+- **业主 2026-11-18「把我们的改成按规程赛季的禁用机制」**。`server/match/pool.js` 的 `drawDisabledBonds`
+  过去自己抄了一份「全部盟约都灰才禁」的旧判据，而引擎里 `gamedata.bondsExclude` 早就有规程分支 ——
+  于是开局抽签与自选槽位 / 灰卡提示用了**两套规则**。现在抽出一份 `bannedChessForBonds`，两处都问引擎：
+  规程（`bondDraw === 'regulation'`）下核心盟约全灰即禁，只有没有核心盟约的干员才看附加盟约。
+- 官方录像 BV1hmWL6fEmQ（00:13 / 01:20）的初雪就是这条：谢拉格灰、协防亮，她仍被禁。
+- `test/match/pool.test.js` 的断言不再自己抄判据，改为直接调 `gd.bondsExclude` —— 抄一份正是这个 bug 潜伏下来的原因。
+
+### 投机骰子：改走策略指令替换
+
+- **业主 2026-11-18「投机骰子有bug不会刷新策略」**。旧实现把它接成 `ctx.offerBountyChoice`（发三张战术特训
+  悬赏卡），骰子用掉了、`ps.regimenCommand` 却一个字节没动 —— 表现就是「不会刷新策略」。
+- 正确通道本树早就有，就是「追随者们」`band_random` 用的 `ctx.offerCommandChoice`：候选池
+  `commandChoiceCandidates`（当前模式可用的 ACTIVE 指令，排除自己这条与两条会自引的），
+  替换动作 `applyCommandChoice`，界面走 `personalChoice`（Ready 阻塞 / 超时自动选 / 快照与不变量复用）。
+- 张数按官方文案「从 3 个指令中选择 1 个」取 3。
+
+### 按 v0.4.0 照抄的三份 kit
+
+- **业主 2026-11-18「直接抄4.0的」**：`chess_char_3_86-robrta.js`（罗比菈塔）、`chess_char_3_84-brigid.js`（水灯心）、
+  `chess_char_3_85-aurora.js`（极光）逐字移植自 v0.4.0 的 `ver-*.js`，只把导出键从 charId 改成 chessId。
+  水灯心与极光此前**一直没有 kit**（上一批新造时漏了），一直静默落到通用实现。
+- `shared/version.js` 整份移植（三份 kit 共用的 `kitSkills` / `posDur` / `descOf`）。
+- **暴躁铁皮**：`chess_char_5_80-acrbot.js` 照抄 v0.4.0 的 `ver-acrbot.js` —— S1「大丑的愤怒」的 ATK/HP/攻速、
+  技能期间拒绝异常状态、同时攻击敌方与我方、死亡时「荒蛮之心」的范围法术伤害 + 眩晕。
+  移植时发现一处**调用形式差异**：v0.4.0 用 `dealDamage({source, target, …})` 对象形式，本树是位置参数
+  `dealDamage(source, target, {…})`，照抄会让溅射一分伤害都打不出来（只剩眩晕），已按本树签名改写。
+
+### 两件装备按 v0.4.0 对齐
+
+- **业主 2026-11-18「把简易通讯机和寻呼模块改成4.0的」**。
+- **简易通讯机**：效果键换成 `equip_destory_first_bond_char`，口径从「与该干员有相同盟约（任一条）」
+  收紧成「该干员的**第一**盟约」。
+- **寻呼模块**：效果键换成 `use_equip_spe_goods_first_bond`，参数从 `refresh_cnt/choice_cnt` 换成
+  `option_count/select_count`，`upgradeNum` 由 100 落成 0（不可合成）。
+- 顺带补齐 v0.4.0 的 `tierExemptChess` 豁免链：`pool._eligible` 只对 `maxTier` 放行带 `tierExempt` 标记的
+  extra 条目（精确 tier 抽不放行），`recruitTierExempt` 目前只挂在暴躁铁皮（策略发放的隐藏干员）上。
+- 新增 `picks` 支持：一份 reward offer 命中多格时留到取满才关（缺省仍是「一选即关」）。
+
+### 内容调整（业主 2026-11-17 点名十项）
+
+- 断崖 / 银灰 / 伊内丝 整卡下线（`visible=false`、`bonds=[]`、移出所有盟约成员表）。
+- 华法琳 +【灵巧】；圣约送葬人 +【远见】；莫斯提马 +【奥术】；能天使 +【奇迹】。
+- 史尔特尔、溯光星源、凛御银灰、魔王、缪尔赛思 按 v0.4.0 的阶数与盟约对齐。
+- 新增**罗比菈塔**（`chess_char_3_86`，3 阶，萨尔贡/协防），含召唤物「全自动造型仪」。
+
+### 其他
+
+- `server/sim/content/bonds/kjerag2.js` 的 4 处 `Math.hypot` 改用 `detmath.hypot`：`server/sim/` 必须跨端
+  逐位一致（AGENTS.md 硬规则 + `test/sim/detmath.test.js`），`Math.hypot` 是引擎实现近似函数。
+- `test/golden/` 随本轮数据变动重新生成。
+
+---
+## 0.19.56 — 2026-11-16
+
+**新增策略【普瑞赛斯】：拿到她的博士，协议源石抽卡从三选一变成五选一。**
+
+### 新增：策略「普瑞赛斯」（协议源石五选一）
+
+- **业主 2026-11-16「增加策略普瑞赛斯：选择协议源石时变成5选1」**，头像用业主提供的同一张图
+  （`public/assets/band/band_priestess.png`，680²）。
+- **数据**：第四条手写策略 `band_priestess`（`tools/build-data.mjs` 的 `CUSTOM_BANDS` + 它的效果
+  `aceffect_band_priestess`，`CUSTOM_BAND_EFFECTS`），buff `band_hex_offer_count { count: 5 }`；
+  `totalHp` 26、`sortId` 44、三档模式全开。策略总数 **74 → 75**，`node tools/build-data.mjs` 重新生成
+  `data/bands.json` / `data/effects.json`。
+- **做法**：`server/match/match/hexDraft.js` 新增 `_hexOfferFor(ps)`，是抽卡张数的**唯一**来源 —— 首次发牌、
+  整批刷新、管理员的第二次三选一都读它（以前三处各读 `gd.hexOfferCount()`）。逐座位收窄，与「协议源石禁用 /
+  盟约专属 / 不屈余烬权重」同一条思路：拿这张策略的人抽 5 张，同一局其他座位照旧抽 3 张，敌方那一张不受影响。
+  数值夹在 `[1, HEX_MAX_OFFER]`（协议层 `g.hex { idx }` 的上界），所以数据写大了不会发一手点不动的牌。
+- **界面**：抽卡面板的标题与整批刷新的 `aria-label` 改读这一批的**实际张数**（不再是写死的「三枚」/「三张」）；
+  栅格按张数切 `.spov__grid--3` / 新增的 `.spov__grid--wide`（5 列等分、同一行；手机档另有一条收窄）。
+  确认动画的 `vanishDir` 改成 `idx % 3`，第 4、5 张不会拿到没有定义的 CSS 类。
+- **头像**：`tools/assets/plan.mjs HAND_BAND_ICONS` 登记 `band_priestess`（叶子不带 URL，`fetch-assets` 按磁盘
+  发布）；`node tools/asset-aliases.mjs` 已把它写进 `data/assets.json`。
+- **新增测试** `test/match/priestess-offer.test.js`（6 条）：数据面、五张候选、第五张可点且整批刷新仍是五张、
+  只放宽持有者而队友仍是 3、没拿策略仍是 3、夹取边界。另修 `test/match/admin-round-hexes.test.js` 的
+  「策略总数 43」陈旧断言（现在是 75），以及三处写死 74 / 三张手写策略的计数。
+- **golden 不移动**：这只改「一手发几张候选」，不改任何随机流的调用顺序，也没有 golden 场景持这张新策略。
+- **同时修** `tools/asset-aliases.mjs` 的两个清单口径问题（都会让 `test/docs-consistency.test.js` 红）：
+  它补干员语音时不更新 `stats.voiceChars` / `voiceJpChars` / `sfxUnits` / `skills`（表与计数自相矛盾），
+  且会把盘上只解出一半的语音登记成一条半记录；现在补完计数一起写对，半套语音不登记。
+
+### 版本
+
+- `APP_VERSION` `'0.19.55' → '0.19.56'`（Service Worker 的缓存名认它，玩家硬刷新一次即可）；
+  `UPSTREAM_VERSION` 仍 `'0.3.3'`，`PROTOCOL_VERSION`（2）与 `MOD_API_VERSION`（1）未动。
+  线上格式没有新帧：张数是服务端发的 `m.public.hex.offers[pid]` 数组长度，老客户端照旧渲染，只是多两张卡。
+## 0.19.55 — 2026-11-16
+
+**协议源石下架一张：敌方【情报部抑制】（`ehex_mosaic`）。**
+
+### 删：敌方协议源石【情报部抑制】
+
+- **业主 2026-11-16「删除协议源石情报部抑制」**。这张卡的整条腿都在客户端 —— 名册里只有 `verb: 'mosaic'`（
+  `tools/hextech/roster.mjs`），服务端没有脚本，sim 也没有（`shared/hextech.js` 早写明它「不是战斗脚本」）。
+  下架要动的就是三处：名册记录、verb 词表、客户端那条支路。
+- **名册 / 数据**：删掉 `ehex_mosaic` 记录（`tools/hextech/roster.mjs`），随后由 `node tools/build-hextech.mjs`
+  重新生成 `data/hextech.json` —— 敌方卡 **43 → 42** 张，玩家卡仍是 138 张、抽卡回合表与阶位权重一字未动。
+  `shared/hextech.js ENEMY_VERBS` 一并删掉 `'mosaic'`：词表是构建期与提取器共用的那一份，
+  留着它等于说谎（构建会放行一张谁也不实现的卡）。
+- **客户端**：删 `public/js/ui/mosaic.js`（`mosaicActive` / `MosaicOverlay` / `MOSAIC_CLASS` 全部随之消失）、
+  `main.js` 的 import 与挂载点、`public/css/theme.css` 的 `.sp-mosaic .spov:not(.hxov)` 那一段。
+  没有这张卡的局与从前逐字节相同 —— 它本来就是「开着才付费」的类挂载，删掉只是少一条永不命中的规则。
+  记录部抑制（`ehex_records`）的 `hex` toast / 屏幕红晕与它无关，原样保留。
+- **测试**：删 `test/ui/mosaic.test.js`（它测的就是这条支路的范围与 CSS 选择器）；
+  `test/content/hextech.test.js` 的敌方卡数 **43 → 42**、id 总数 **181 → 180**。
+  其余协议源石回归（`test/match/hextech.test.js`、`test/content/hextech.test.js`）不受影响。
+- 语言包里的两条 msgid（`情报部抑制` / `给画面加一层马赛克滤镜。`）**不动**：四个包自 0.19.52 起冻结，
+  用不到的键不是错误（docs/I18N.md §5）。
+
+### 版本
+
+- `APP_VERSION` `'0.19.54' → '0.19.55'`（Service Worker 的缓存名认它，玩家硬刷新一次即可）；
+  `UPSTREAM_VERSION` 仍 `'0.3.3'`，`PROTOCOL_VERSION`（2）与 `MOD_API_VERSION`（1）未动。
+  线上格式没有变化：这是一次纯内容下架（少一张敌方卡，没有任何新帧）。
+
+## 0.19.54 — 2026-11-16
+
+**按上游 0.4.0 的实现补上「选择自编」：规程赛季开局时每阶带 0–2 名自选干员，没带进去的不进本局商店。**
+
+### 新增：选择自编（规程的 CUSTOM_CHECK）
+
+- **需求**：对齐上游 0.4.0 的「规程·序列Ⅰ」规则 —— 大厅里 5 阶 / 6 阶各编 6 个自选名额；开一局时每阶挑 **0–2 名**
+  带进去，没被带进去的干员**本局商店里根本不会出现**；一个都不带就是「禁用自选」；所属核心盟约本局被禁的干员不能选
+  （官方 diyChessDict / constData.diyCharLimitForLevels，11-08 教程 `guide_auto_chess_mode_training_2_diy`）。
+- **做法**：新增一个对局阶段 `PHASE.CUSTOM_CHECK`，卡在「选完策略」与「协议启动」之间。
+  - `shared/diyBring.js`（新文件，两端共读）：`diyBringLimitsOf` 是**双闸门** —— `config.timers.enterSteps` 里有
+    `CUSTOM_CHECK` **且** `config.diyBringLimits` 是 `{tier: cap}` 表，两个都在才开这一步（盟约的四个版本两个都没有，
+    于是照旧直接进协议启动）；`checkDiyBring` **严格整份拒绝**（不在名册 / 重复 / 盟约被禁 / 阶超限），与 `room.diy`
+    那条宽松丢弃的名册校验是两回事；`defaultDiyBring` 是超时缺省（每阶前 N 个），`botPickDiy` 是机器人排序。
+  - `server/match/match/phases.js`：`finishBandDraft` 按 `diyBringLimits` 分叉；新增 `enterCustomCheck` /
+    `confirmDiyBring` / `maybeEndCustom` / `finishCustomCheck` / `_diyChoice` / `_applyDiyBring` / `_diyBannedSlots`。
+    单人与只有一个真人的对局不计时（与其它决策步骤同一条），两人以上真人用 enterSteps 的 30 秒。
+  - `server/match/player/diy.js`：`buildDiyStock` 多一道 `limits` 闸门 —— **没被带进来的槽位没有库存**，也就是不进商店。
+    另加 `synthesizeBotRoster`：机器人本来没有大厅名册，在此现造一份确定性的（活跃盟约多的优先，无随机）。
+  - 协议：`DIY_LIMITS.slots` 8 → 12；新增 `g.diyBring { slots }`（加性意图，老客户端不发它就一切照旧）。
+  - 灰卡判据分季：`gamedata.bondsExclude` 在 `version.rules.bondDraw === 'regulation'` 时按**核心盟约**判，
+    其它赛季仍按「所有盟约都灰才算灰」（官方录像 BV1hmWL6fEmQ 00:13 / 01:20：初雪在谢拉格灰、协防亮时仍被禁）。
+- **数据**：`tools/diy-slots-act3.mjs`（新文件）把自选槽位从盟约的 4 个扩到规程的 12 个（5阶 6 + 6阶 6，
+  每个槽位带它的 `_b` 精锐孪生 = 16 条新棋子行），并写入 `config.diyBringLimits {5:2,6:2}`、
+  `timers.enterSteps` 的 `CUSTOM_CHECK {time:30,hint:10}` 与 `version.rules.bondDraw`。**就地补进、幂等**，
+  沿用 `merge-act3.mjs` 的做法（不重跑 build-data，否则会把当季内容整体换掉、连带 golden 与工坊包位移）。
+- **界面**：新屏 `public/js/screens/diyCheck.js` + `public/css/screens/diy-check.css`。名册仍是大厅编好的那份，
+  这一屏只挑「哪几个进本局」：按阶分组、每阶显示「已选/上限」，灰卡给三档原因（核心盟约已禁用 / 附加盟约均已禁用 /
+  所属盟约均已禁用），底部「不带入自选」（= 禁用自选）与「确认编队」两个键。步骤头改成按 `enterSteps` 动态计步
+  （规程 3 步、盟约 2 步）。
+- **新增测试** `test/match/diy-bring.test.js`（6 条）：双闸门、严格校验、超时缺省，以及两条走真对局的 ——
+  确认前库存为空、确认后只有带进来的那些有库存；空数组 = 禁用自选。
+- 数据侧的断言改成从 `backups.diy.slots` 算条数（不再写死 4）：`test/backups.test.js` 与 `test/diy.test.js`。
+
+## 0.19.53 — 2026-11-12
+
+**act3（规程 V3_1）的内容增量并进本季：新敌人 89 名（含派生形态）、新战场 4 张、新首领 7 位、新波次 47 套，旧内容一条不删。**
+
+> ⚠️ **本节由 2026-11-16 的 0.19.54 回退事故后重写。** 原文（逐字节）在事故中丢失：下面的需求、做法与
+> 「幂等 / 地图例外」两条是原文（事故前读到过），其余按
+> [05-部署/0.19.53-上线记录-20261112.md](../../../05-部署/0.19.53-上线记录-20261112.md) 重建。
+
+### 新增：act3 的敌人 / 地图 / 首领 / 波次增量合并
+
+- **需求**（业主 2026-11-12）：把规程 V3_1（act3）的新敌人与新地图并进现有对局，但**不要重跑 `build-data`** ——
+  那会把效果 / 棋子 / 策略 / 敌人条目整体换成当季的对应物，连带 golden、插件边界、工坊包兼容一起位移。
+  要的是「旧的全留，新的追加」。
+- **做法**：新增 `tools/merge-act3.mjs`（`mergeAct3({ out, quiet })` / CLI `--dry-run --src --out`），
+  读 act3 官方表生成的成品（`data/regimen/*.json`，字段与 `data/` 同构），**就地补进**
+  `{enemies, stages, bosses, waves, factions, config, assets}.json`：
+  - **幂等**：已存在的 key 一律不覆盖（旧值优先），所以重复跑不会把上次合并的结果改掉；
+  - **地图例外**：act3 那几张图会**重刷**内容（几何归一化只做一次，重跑必须得到同一份字节）。
+
+### 数据增量（实测）
+
+| 数据 | 0.19.52 | 0.19.53 |
+|---|---|---|
+| 敌人 | 319 | **408**（+89，含 `_2` 派生形态） |
+| 战场 | 13 | **17**（+4：m01 规程·起点 / m02 规程·荒原 / m03 规程·峡口 / m12 规程·深水） |
+| 首领 | 14 | **21**（+7：`boss_15`–`boss_21`） |
+| 波次模板 | 47 | **94**（+47，含 `h07`/`h08` 各 12 套及 `_s` 变体） |
+| 敌人模型目录 | 67 | **162**（+95，走 `public/assets/local/spine/enemy/`） |
+
+### 不搬的六张图
+
+- act3 的 m04 / m05 / m06 / m09 / m10 / m11 与本作旧图是同一个战场（机制名一一对应，几何相似度 70–78%），
+  留着只会让图池里出现两张「看起来一样」的战场 —— 业主 2026-11-12：「456711删除……他们只是老地图的重构」。
+
+### 素材增量
+
+- 本地 34,714 个文件 / 服务器原有 34,352；缺失或大小不同 **379 个（375 新 + 4 改）**，20,202,327 B。
+  大头是新敌人图标与 Spine 模型（`enemy/icon/`、`local/spine/enemy/`）与新干员立绘。
+
+### 版本
+
+- `APP_VERSION` `'0.19.53'`；`UPSTREAM_VERSION` 仍 `'0.3.3'`，`PROTOCOL_VERSION`（2）与
+  `MOD_API_VERSION`（1）未动。
+
+## 0.19.52 — 2026-11-12
+
+**协议源石四张卡的报障修复（圣佑狙击子弹量整局累计 / 绿洲护盾叠加 / 尸山装备免疫控制）、第 16 回合木桩演练到点自爆 + 结算锁血、准备界面「进入观战席」，以及界面文案只维护简体中文（四个语言包冻结）。**
+
+> ⚠️ **本节由 2026-11-16 的 0.19.54 回退事故后重写。** 原文（逐字节）在事故中丢失，这里按
+> [05-部署/0.19.52-上线记录-20261112.md](../../../05-部署/0.19.52-上线记录-20261112.md) 与
+> [docs/history/0.19.52.md](../history/0.19.52.md) §44 重建：六条内容的清单与判据一致，逐条措辞可能与原文不同。
+
+### 修：协议源石四张卡
+
+- 【圣佑】狙击的累计子弹量改成**跨战斗累计**，不因发射清零（业主 2026-11-04 / 2026-11-06「每回合都要重新叠」）。
+  引擎侧一直是整局累计（`hexAmmoTotal` 四段通道），错的是 `data/hextech.json` 的卡面文案 —— 该文件由
+  `tools/hextech/roster.mjs` 生成，源串写的是「本局累计统计（跨战斗不清零）」，重新生成后卡面与行为对齐。
+- 【绿洲】开技能获得的护盾会**叠加**（业主 2026-11-05）。
+- 【尸山】装备加「**免疫晕眩、冻结等特殊状态**」（业主 2026-11-04）。
+
+### 修：第 16 回合与结算
+
+- 第 16 回合「木桩演练」**到时间全体自爆**，并在结算时**锁血**（业主 2026-11-05）—— 演练不是输，不该扣目标生命值。
+
+### 新增：准备界面「进入观战席」
+
+- 场上（`INFO_CHECK` 之后）也能空出席位去看（业主 2026-11-05）。
+
+### 改：界面文案只维护简体中文
+
+- 业主 2026-11-12 的决定：「目前项目有 i18n 但是我发现，没人需要其他语言」—— 四个语言包
+  （`public/i18n/{en,ja,ko,zh-TW}.json`）**冻结**、不再扩充，`data/i18n/*.json` 同样不重建。
+  代码里写 `t('中文')` 即完成态（中文既是源串又是 msgid）。取舍与边界见
+  [docs/history/0.19.52.md](../history/0.19.52.md) §44 与 [I18N.md §5](../I18N.md)。
+
+### 版本
+
+- `APP_VERSION` `'0.19.52'`；`UPSTREAM_VERSION` 仍 `'0.3.3'`，`PROTOCOL_VERSION`（2）与
+  `MOD_API_VERSION`（1）未动。
+
+## 0.19.51 — 2026-11-07
+
+**指令卡（第三类内容）带着六张牌上线：休整期 / 战斗中一次性战术卡，选完策略从一手备选里挑一张；【伊比利亚】盟约与 7 名干员改成引擎内容。**
+
+### 新增：指令卡 —— 休整期 / 战斗中的一次性战术卡（第三类内容）
+
+- **需求**：业主 2026-11-07 定下的一整套规则（见 `docs/history/0.19.50.md` §44）：一张**一次性战术卡**，拖到（或点选）
+  一名干员 / 一个地块上使用，用完即弃，自己有代价（资金 / 目标生命值）。它既不是干员、也不是装备 / 道具，更不是
+  协议源石 —— 所以有自己的一份数据、自己的托盘、自己的 C2S 意图。业主给的硬约束：**只有两个窗口**
+  （休整期 / 战斗中），「部署前」/「结算时」都不做；**没有确认弹窗**，点下去就用（Q29(a)）。
+- **做法**（落点与"漏一处就静默失效"的清单在 `docs/SYNC-POINTS.md` §9 / §9.1）：
+  - **词表**（闭枚举，服务端校验 / sim 结算 / 客户端置灰三处读同一份）：`shared/commands.js`（`COMMAND_WHEN` /
+    `COMMAND_TARGET` / `COMMAND_COST` / `COMMAND_EFFECT` / `COMMAND_SHAPE` / `COMMAND_TRAY_SIZE = 3`）。
+  - **记录访问**：`shared/commandData.js` —— `areaOffsets` 是半径口径的**唯一**实现（`box` = 切比雪夫 3×3 九格、
+    `circle` = 欧氏五格，都含中心格；默认 `box`），外加 `traySize` / `openingOfferSize` / `isRunnableCommand`。
+  - **协议与视图形状**：`shared/commandFlow.js`（`CommandsView` / `PublicCommandEffect` / `CommandUse` /
+    `commandsView` / `commandRejectReason` / `SPEC_COMMANDS_KEY`）。判据只有一份：客户端置灰与服务端拒绝读
+    同一个 `commandRejectReason`，拒绝码 `ELIMINATED → BAD_COMMAND → ALREADY_USED → WRONG_PHASE → NO_FUNDS → NO_LP`。
+  - **牌表与构建器**：`tools/commands/roster.mjs`（六张）→ `tools/build-commands.mjs` → `data/commands.json`
+    （`{ version, generator, format, rarities, commands }`，**两跳**，卡表在 `.commands`）。
+  - **读端**：`server/data.js` 的 `DATA_FILES` 加 `'commands'` + `getCommand` / `getCommandTable`（缺文件静默返回
+    空表 `NO_COMMANDS`）。
+  - **服务端对局层**：`server/match/player/commands.js`（托盘 `addCommand` / `removeCommand`、`useCommand` 的全部
+    判定与扣费与失败退款、休整期三种效果 `promote_temp` / `redeploy` / `funds`）、`server/match/match/commands.js`
+    （战斗期落库、公开效果流水、`b.command` 广播）、`server/match/PlayerState.js`（`commandTray` /
+    `commandOffer` / `commandDebt`）。
+  - **战斗侧**：`server/sim/content/commands.js`（只注册 `dot_area` / `burst_area` / `heal_full` 三种；休整期那三种
+    **不进 sim**）、`server/sim/battle/commands.js`（`Battle.applyCommand(use)`：按 `gt` 有序入队、tick 边界 drain，
+    **到达时刻不参与任何判断**），装在 `server/sim/Battle.js` 的 `commands` 相位（`start()` 之后、`scheduled` 之前）。
+  - **客户端**：`public/js/ui/commandTray.js`（托盘 / 卡面 model / 拖拽落点 `resolveCommandDrop`）、
+    `public/js/ui/commandIcons.js`（六枚几何徽记）、`public/css/screens/game-commands.css`、
+    `public/js/screens/game.js`（瞄准态与落点拾取）、`public/js/ui/gameActions.js`（`command` / `commandPick` 映射）、
+    `public/js/ui/gameComponents.js` 的 `gd.command`（两跳表的一层适配）、`public/js/battle/simLoader.js`
+    的 `SIM_DATA_FILES` 加 `'commands'`（漏了这一格：浏览器模拟把每条 `spec.commands` 判成 `UNKNOWN_COMMAND`，
+    重连的人看见的战场与一直在跑的人不同，**不报错**）。
+  - **协议**：`shared/protocol.js` 的 C2S `g.command`（`uid` 必填，`row` / `col` / `targetUid` 互斥地 `$optional`）与
+    `g.commandPick`；S2C 新增 `b.command`。**`PROTOCOL_VERSION` 不动**（2）：老客户端不发，一切照旧。
+  - **i18n**：四个包补齐 30 条（卡名 / 卡面 / 时机 / 对象 / 消耗 / 三个点按提示 / `指令` / `地块` / `免费` 等）。
+- **一处必须写下来的"看起来像 bug"**：燃烧瓶每秒 500 灼燃损伤、而损伤槽上限 `ELEMENT_GAUGE_MAX = 1000`，所以
+  **前 2 秒就满槽爆条**（7000 元素伤害 + 法抗 −20 / 10 s），随后锁槽 8 秒只剩每秒 1000 法术伤害。业主 2026-11-07
+  明确选了**字面语义**（Q15(a)）—— 调平衡改 `roster.mjs` 的 `elementAmount` 并同刀改卡面，**别改**
+  `server/sim/content/commands.js`。
+- **测试**：`test/sim/commands.test.js` **16/16**（注册表与数据表双向对账、两套半径口径 9 / 5 格、对角挨打而外面不挨打、
+  `after` 链而不是 `every + cancel`、灼燃按字面填槽、未知效果不抛、休整期卡不在战斗侧注册）；
+  `test/sim/commands-channel.test.js` **13/13**（区块 3×3 真受伤、落点走 `mapTile`、同一份 spec 两场同一个摘要、
+  按 `gt` 排序、过去的 `gt` 第一步补回、重连与在跑看见同一片火、`seq` 只结算一次、队列上限、目标排队后倒下、
+  浏览器模拟也取到 `data/commands.json`）；`test/match/commands.test.js` **16/16**、
+  `test/match/commands-grant.test.js` **6/6**、`test/match/commands-live.test.js` **8/8**、
+  `test/match/commands-prep.test.js` **5/5**、`test/ui/commands.test.js` **28/28**；
+  `node tools/build-commands.mjs --check` → `[commands] data\commands.json is up to date (6 cards)`。
+- **[ASSUMED]** 半径口径（「半径 1 格」读成 3×3 含对角）与灼燃的字面结算都是业主 2026-11-07 的选择，不是推出来的；
+  牌表里另外几处业主没给的量（`临阵磨枪` 的 `fallbackMul`）在数据里兜底。
+
+### 改：选完策略之后从一手备选里选一张指令（DESIGN §44.17）
+
+- **需求**（业主 2026-11-07「添加在选择策略后可以选择一个指令」）：首版在 `_applyBand` 里**直接随机塞一张**进托盘，
+  玩家没有任何选择。
+- **做法**：发放点没变（`_applyBand` 是「这名玩家的策略定了」的唯一位置），变的是「入袋」的时机 ——
+  `dealOpeningOffer(ps)` 按 `rarities` 权重抽 3 张**不重复**的卡挂到 `ps.commandOffer`（**不入袋**）；玩家发
+  `g.commandPick { idx }` → `Match.pickOpeningCommand` → `ps.addCommand(id)`；AI 座位当场
+  `autoPickOpeningCommand(ps,'bot')`；`finishBandDraft` 对**所有**还挂着一手的人 `autoPickOpeningCommand(ps,'random')`
+  兜底。四个出口漏掉任何一个都静默出错（尤其"漏掉兜底 ⇒ 玩家整局一张卡都没有，没有任何报错"）。
+  两次抽签与一次洗牌都走 `rngDraft`，同一局同一个种子给出同一手、同一个顺序。
+  **私有与公开**：那一手只进 `m.private.commandOffer`，公开视图里没有这个键（业主 Q35(b)「看得到效果、看不到卡」）。
+- **落点**：`server/match/match/phases.js`（`_applyBand` / `finishBandDraft`）、`server/match/match/commands.js`
+  （`dealOpeningOffer` / `pickOpeningCommand` / `autoPickOpeningCommand`）、`server/match/PlayerState.js` 的
+  `commandOffer`、`server/match/player/views.js` 的 `privateView().commandOffer`、`server/match/match/intents.js`
+  的 `case 'g.commandPick'`、`shared/protocol.js`、`public/js/ui/gameActions.js`、`public/js/screens/bandDraft.js`
+  （`CommandOfferBar`）、`public/css/screens/draft.css`（`.cmdoffer`）。
+- **踩过的坑（写下来免得重犯）**：`usedRound` 初值 0 而 BAND_DRAFT 的 `round` **也是 0**，判据必须写成
+  `usedRound >= 1 && usedRound === round` —— 少 `>= 1` 那半句，刚从三选一拿到手的卡会当场显示成"本回合已使用"、
+  点不动，也没有报错。
+- **测试**：`test/match/commands-offer.test.js` **15/15**（张数来自数据且不重复、私有视图带公开视图不带、选中即入袋、
+  越界下标被拒且不动状态、阶段结束兜底、AI 当场自选、同种子同结果、非本阶段拒绝、托盘满时保留那一手、缺数据不留空壳）；
+  `test/ui/bandDraft.test.js` **40/40**（`commandOfferOf` 边界、`commandOfferCard` 逐项来自数据、`CommandOfferBar` 形状 /
+  下标回调 / 空与选完不画 / 忙碌禁用）。
+
+### 改：不限时的轮选会停下来等人选指令（单人局）（DESIGN §44.18）
+
+- **报障**（业主 2026-11-07「单人时选完策略后直接开局了」）：上一节的浮层在**联机**局里能用，单人局却完全看不到。
+- **根因**：单人的策略轮选只有一个座位，`startDraftTurn` 的指针一落到「人全选完」，下一微任务就 `finishBandDraft`，
+  浮层还没画出来就被兜底随机选掉了 —— 玩家视角与没有这个功能一模一样。
+- **做法**：`MatchPhases.startDraftTurn` 在「所有人都选完策略」那一刻先问一句 `holdForCommandOffer()`：
+  还有人挂着一手且轮选**不限时**（`draft.untimed`，单人 / 只有一个真人）⇒ **留在 BAND_DRAFT**、不 arm 计时器；
+  选完之后由 `afterCommandOfferResolved()` 立刻离开本阶段（否则单人不限时会**永远不结束**）。
+  联机局**刻意不跟着改**：那里的 BAND_DRAFT 时长按策略回合数算（每人一个 `BAND_TURN_SECONDS`，playtest #4 item 4），
+  再插一个「等指令」的计时器会让「两人各 50 秒」变成「两人各 50 秒 + 50 秒」，而钉住时序的那一批用例会同时红。
+- **一处踩过的坑**：`this.order` 装的是 **PlayerState**，不是 playerId。第一版写成
+  `for (const pid of this.order) this.players.get(pid)`，于是每一条都查不到、整道闸永远不合格 —— 表现与没改之前
+  一模一样，而且不报错。现在直接遍历 `this.players`。
+- **落点**：`server/match/match/phases.js`（`pendingCommandOffers` / `holdForCommandOffer` /
+  `afterCommandOfferResolved`）、`test/match/harness.js`（`h.drive` / `h.run` / `answerCommandOffer` 替人类回答
+  不限时轮选里的那一手，否则「drive 到 PREP」的每条用例都会停在 BAND_DRAFT）。
+- **测试**：`test/match/commands-offer.test.js` 最后 5 条（停在 BAND_DRAFT 等玩家、点掉后立刻离开、闸门不改变策略
+  轮选时长、每档都有权重、实际抽 2000 局每张卡都出现）；`test/match/band-duplicates.test.js` **+14 行**配套（那两条
+  用例测的是 bot 重复策略，替玩家选掉第 0 张再收尾）。
+
+### 修：燃烧瓶永远抽不到（业主 2026-11-07「我为什么没抽到过燃烧瓶」）
+
+- **根因**：抽取是**两段**的 —— `_drawCommandByRarity` 先按 `data/commands.json` 的 `rarities` 权重挑一个**阶位**，
+  再在该阶位里挑一张。而 `rarities` 只有 1 阶（0.6）与 2 阶（0.4），**没有 3 阶**这一档，于是 `tier: 3` 的
+  **燃烧瓶 / 定点爆破**永远进不了候选池。不报错、不红测试，界面上只是"怎么从来没见过燃烧瓶"；
+  2 万局模拟里出现次数是 **0**。根因是 `tools/commands/roster.mjs` 那句注释写着"指令只有 6 张，所以压成两档"，
+  而牌表里明明白白有两张 `tier: 3` 的卡 —— 注释与数据对不上，**没有任何东西核对两者**。
+- **做法**：① `RARITIES` 补上 3 阶（0.16），权重重新归一（0.5 / 0.34 / 0.16 = 1）；修完之后这两张每局出现率约 **33%**
+  （3 选 1 里至少见到一次）。② `tools/build-commands.mjs` 加了一条**构建期**校验：牌表里用到的每个 `tier` 都必须在
+  `rarities` 里有正权重，否则 `validateCommands` 直接报错并点名是哪几张卡（这条校验在 `--check` 里跑，也就进了 CI）。
+  ③ 运行时护栏加在测试里（见下）。
+- **落点**：`tools/commands/roster.mjs`、`tools/build-commands.mjs`、`data/commands.json`。
+- **测试**：`test/match/commands-offer.test.js` 两条运行时护栏 ——「每个用到的阶位都有权重」+「实际抽 2000 局，
+  每一张卡都真的出现过」（后者不看理论、只看结果）；`node tools/build-commands.mjs --check` 通过。
+
+### 改：战斗期指令的资金改成下回合扣（并修掉「战斗中花钱的卡永远点不动」）（DESIGN §44.20）
+
+- **报障**（业主 2026-11-07「把战斗中消耗钱的改成下回合开始扣，因为休整期结束会清空钱」）：这句话指出的是一个
+  **真 bug**，不是平衡问题。
+- **根因**：`endPrep` 对绝大多数策略执行 `this.funds = 0`（`server/match/player/round.js`，只有 `leftoverKeptBands`
+  里的策略保留余额）—— 也就是**进入战斗那一刻每个人的钱包都是 0**。而燃烧瓶要 1 资金、定点爆破要 2 资金，于是
+  这两张卡从上线起就永远 `NO_FUNDS`、永远点不动。界面上只表现为"这张卡怎么灰着"，**没有任何报错**。
+- **做法**（复用本仓已有的先例，不是新机制）：
+  - `shared/commandFlow.js commandRejectReason`：资金判据加 `record.when !== 'battle'` 豁免 —— 判据**两端共用**
+    （客户端置灰 / 服务端拒绝），改一处两边同时生效。
+  - `server/match/player/commands.js useCommand`：战斗期卡不当场扣，改成 `this.commandDebt += cost.funds`
+    （记在**成功之后**：被拒的卡一分不欠）。
+  - `server/match/PlayerState.js`：新字段 `commandDebt`（与 `payoffDue` 分开记，理由与文案不同）。
+  - `server/match/match/commands.js settleCommandDebt`：从收入里扣，扣不起就只扣能扣的、**不滚存**
+    （与 `settleSpPayoffs` 同一口径；业主原话是「下回合开始扣」，没说「扣不起就欠着」）。
+  - `server/match/match/phases.js startRound`：调用点紧跟 `settleSpPayoffs` —— 收入到账之后、休整期之前，
+    所以扣的是"刚到的钱"，而商店看到的是已经付过账的余额。
+  - **休整期的卡不变**：那时钱包是真的（刚发完本轮收入），当场扣最直观，也让 `NO_FUNDS` 立刻可判。
+- **测试**：`test/match/commands-live.test.js` **8/8** 里三条（战斗中钱包为 0 也能打出燃烧瓶；回合开局从收入里
+  扣掉那笔欠账；休整期的花钱卡仍按**当前钱包**判）。
+
+### 修：战斗期的指令原本没有通道 —— 服务端扣了费、浏览器那场战斗从没收到过（业主 2026-11-07「战地急救不生效」）
+
+- **现象**：战斗期用掉一张卡，服务端扣了费、记了账、公开视图里也出现了一条"效果"，但浏览器里那场战斗**从来没
+  收到过它** —— 卡完全不生效，而且没有任何报错。
+- **根因**：这个仓库的作战是**客户端权威**的（`docs/design/network.md` §14）：每个浏览器自己模拟自己那一场，服务端
+  不跑它。而开战时随 spec 下发的 `spec.commands` 只覆盖**已经发生**的那些（重连补齐用），一张战斗中才用出去的卡
+  发生在 `b.start` **之后**，既不能改 `m.public`（那是下一场开始时生效的道具通道），也没有一条 `b.*` 帧。
+- **做法**：新增 S2C **`b.command { battleId, use }`**（`shared/protocol.js`），服务端推给这一场战斗的**每一个**观众
+  （权威者 + 所有旁观副本）；`public/js/battle/runner.js` 的 `onCommand` 调自己的 `battle.applyCommand(use)`，由 sim 的
+  指令队列按 `gt` 在帧边界结算 —— 与 `createBattleFromSpec` 的**预排队**走同一条代码路径，所以"实时收到"与
+  "重连重放"结果一致。旁观副本**也要**应用它，否则两个人看见不同的战场。
+- **落点**：`shared/protocol.js`（S2C `b.command`）、`server/match/match/commands.js`（登记 + 广播）、
+  `public/js/battle/runner.js`、`server/sim/spec.js`（`SPEC_COMMANDS_KEY` 预排队 + `commandsFromSpec` 归一 +
+  `COMMAND_QUEUE_CAP` 截断）、`server/match/match/clientCombat.js`（`fieldSpecWithCommands`：已经用过的指令随
+  `b.start` 送到**每一个**后来连上的浏览器，否则重连之后那片火就不存在了；没有指令时返回原对象本身 `===`，
+  普通 spec 逐字节不变）。
+- **测试**：`test/match/commands-live.test.js` 前 5 条（战斗期用卡 ⇒ 服务端真的发出 `b.command`；两人连用两张
+  `seq` 单调；旁观者 / 队友也收到同一条；假 battle 直接验接线形状；休整期卡**不会**发出 `b.command`）；
+  `test/sim/commands-channel.test.js` 13/13（含"重连回来"与"一直在跑"在同一时刻看见同一片火）。
+
+### 改：战斗类指令随协议等级放大（最高 3 倍）（DESIGN §44.22）
+
+- **需求**（业主 2026-11-07「n1-19 的难度上升，指令数值固定不能适应，战斗类的增加随难度等级上升数值上升（最高 3 倍）」）：
+  `data/commands.json` 里燃烧瓶是 1000/秒、定点爆破 2000 点，而 n19 把敌方生命抬到 **2.56 倍**、R14 起再乘 1.55 的
+  回合爬升 —— 同一张卡在 N1 是清场工具，在 N19 敲不动皮。
+- **做法**（业主给的三条逐条落地）：只有**战斗类**吃缩放（缩放只发生在 `server/sim/content/commands.js commandContext`
+  那个文件里的效果**全是** `when === 'battle'`）；随**协议等级**上升（`shared/commandData.js
+  commandDifficultyMul(level)`：0 级 = 1、1 级 1.11、19 级 3.00，线性单调）；**最高 3 倍**
+  （`COMMAND_DIFFICULTY_MAX_MUL = 3`，19 级正好 3.000，超出表的等级封顶不越界）。
+  **只缩 `damage` 与 `elementAmount`** —— 半径与时长是**规则**，3×3 变 9×9、10 秒变 30 秒都是另一个游戏；
+  将来数据里加了别的伤害字段，也要在那个函数里**显式列出来**（漏一个的表现是"那一项不随难度涨"，不会报错）。
+- **为什么倍率必须随 BattleSpec 一起下行**：战斗是客户端权威的，服务端复算与浏览器必须拿到**同一个**倍率，
+  否则同一场战斗在两边算出两份结果摘要，而且**不报错**。所以：`Battle opts.protocolLevel`
+  （`server/sim/Battle.js`，缺省 0）→ `buildBattleSpec` 只在 >0 时写 `spec.protocolLevel` 这个键 →
+  `createBattleFromSpec` 读回来 → `battleOptsFromMatch`（三条构建路径的唯一公共入口）从 `owner.protocolLevel` 取，
+  0 级不写键。**0 级 = 逐字节不变**：`commandScaledParams` 在 `mul === 1` 时返回**同一个对象**（不是深拷贝的
+  等价物），与 `bossHitLimit` / `enemySelfDestructAt` 是同一条 KEY DISCIPLINE。
+- **落点**：`shared/commandData.js`、`server/sim/content/commands.js`、`server/sim/Battle.js`、
+  `server/sim/spec.js`、`server/match/match/battleOpts.js`、`test/helpers/battleHarness.js`。
+- **测试**：`test/sim/commands.test.js` 最后 4 条（倍率单调且 0 / 19 两端正确、只缩伤害不动半径时长、**真实战斗里**
+  N19 的燃烧瓶确实烧得更疼（约 3 倍）、休整期三张卡不吃缩放）。
+
+### 改：指令卡卡面的视觉重画（业主 2026-11-07「指令系统目前太丑了只有一个方块加文字」）
+
+- **报障**（业主对着截图说「指令系统目前太丑了只有一个方块加文字」）：旧版是 `rgba(8,11,10,.86)` 的一块矩形、
+  左边一根 3px 薄荷条、三行左对齐的 `10px` 小字 —— 信息是对的，但读起来像表格的一行。三个具体问题：
+  ① 六张卡里 `commandIcons.js` 明明画好了几何徽记，托盘却一次都没调用它，六张牌在余光里完全同形；
+  ② 时机与代价抢同一条视线（都是 11px 一行小字）；③ 零状态反馈（可用 / 置灰 / 瞄准只靠 `opacity` 与边框色）。
+- **做法**（数据与判定**一个字没动**，只重画外壳）：牌面 `clip-path` 切掉右上角 + 顶边一条 2px 时机色带
+  （休整期 mint / 战斗中 amber）、`.3rem` 几何徽记 + 四角游标、阶位一枚罗马数字六边形（取 `--tier-N`；`tier`
+  此前在界面上完全不可见）、代价两枚 chip（资金 = 金菱形、LP = 护盾，两个口袋两个颜色所以 `NO_FUNDS` 与 `NO_LP`
+  不读字也分得开）、说明改成悬停浮层、瞄准加金色脉冲 + 四角游标 + 托盘下方一条「选择目标 · 地块」提示。
+  **窄屏换形态而不是缩小**：`narrow && open` 时托盘变成竖排面板（每行一整张牌，带说明全文），向下长而不是
+  向左右长；折叠按钮上加一条刻度条（每张牌一枚小方块，亮 = 现在能用）。
+- **三条不能踩回来的线**：① 浮层是**纯 CSS**，不是 `components.js` 的 `Tooltip` —— `CommandTray` 必须能被
+  `test/ui/commands.test.js` 当普通函数调用（无 DOM、无 hook 上下文）；② 浮层是按钮的**兄弟节点**，不是子节点；
+  ③ 置灰的牌**不弹**浮层（它的说明就是牌面上那行红字理由）。
+- **落点**：`public/js/ui/commandTray.js`、`public/css/screens/game-commands.css`、`public/js/ui/commandIcons.js`、
+  `public/index.html`（样式表登记）、四个语言包 6 条新词条（`地块` / `免费` / `选择目标` / 三条点按提示）。
+- **测试**：`test/ui/commands.test.js` **28/28**（卡面 model 来自数据不是硬编码、空托盘渲染成 `null`、右缘让开效果
+  磁贴列与倒计时、`game-commands.css` 已登记进 `index.html`、徽记六张齐全、时机两色、刻度条、拖拽阈值等）。
+
+### 改：瞄准态的三层反馈（业主 2026-11-07「选中的效果不明显」）
+
+- **根因**：点完一张指令卡、还没点目标的那一小段时间，屏幕上原本**几乎没有任何变化** —— 卡片只改边框色，棋盘只在
+  鼠标移到格子上时才亮落点预览。玩家点完卡把鼠标移回棋盘之前，看不出自己已经进入瞄准态。
+- **做法**：三层一起回答，且**各自独立**（任何一层失效，另外两层仍然成立）：
+  ① 卡片（金边 + 1.4 s 脉冲 + 四角游标齐亮，`game-commands.css .cmd-card.is-aiming`）；
+  ② 棋盘（整盘一层**常驻**的淡金色底衬 + 十字准星光标，`marks.js CMD_AIM_VEIL` + `screens/game.js`）；
+  ③ HUD（不参与瞄准的元件压暗：盟约条 / 效果列 / 顶栏元信息 / 队伍面板，`game.css .gm.is-cmdaim`）。
+  两条实现细节：底衬用**独立的高亮 group**（`'cmdAimVeil'`，`highlightTiles` 的分组键就是 style 的 group 名），
+  否则清落点会把整盘底衬一起清掉；底衬在 `rec.target !== 'tile'` 的分支里**也要画**（"我正在瞄准"对两种卡是一样的）。
+  **没做的**：没有给棋盘加"可瞄准的格子"预高亮 —— 战斗期的干员卡目标是**战场单位**（不是棋盘棋子），两套坐标在
+  这一层合起来会让"亮着的格子"与"真的能点"不一致。
+- **落点**：`public/css/screens/game-commands.css`、`public/css/screens/game.css`、`public/js/screens/game/marks.js`、
+  `public/js/screens/game.js`（瞄准态 + 拖拽起手 / 松手 + 棋盘点击接管）、`public/js/ui/commandTray.js`。
+- **测试**：`test/ui/commands.test.js` 里瞄准提示条与拖拽那 6 条（拖拽阈值 8px、地块卡拖到格子 ⇒ drop 带坐标、
+  拖到画布外 ⇒ cancel 不扣费、干员卡落在自己干员身上才 drop、对自己的卡拖出去 = 取消、没有起点不误判成拖放）。
+
+### 修：战斗中点地块会被敌人挡住（业主 2026-11-07「战斗时使用指令点击地面好像会被敌人挡住点不了」）
+
+- **根因有两处，都在这条路上**：
+  ① 落点反查走 `view.boardTileAt`，而它有一条"指针下必须是 canvas 本身"的门（用来挡住顶栏 / 托盘 / 商店栏上的点击）。
+  指针压在**一名敌人**身上时 `elementFromPoint` 返回的不一定是 canvas，于是这个完全合法的战场落点被反查成 `null`，
+  一次点击就白丢了。而地块类卡（燃烧瓶 / 定点爆破）落在格子上，战斗期点一个有敌人的格子拿到的是 `pieceClick`
+  （渲染器先 `battleUnitAt`，命中单位就发 `pieceClick`，`emitTileClick` 根本不会跑）—— 敌人扎堆的格子恰恰是这两张卡
+  唯一的用途。
+  ② 进战斗时**没有把休整期那一套棋盘映射收掉**：`prepXf` 只在 `setPrepField` 里被改写、而那条路只在休整期取景里走
+  （最终攻势 / 隐秘核心的休整期用的是 `bossPrepField`，半场偏移 + L/R 镜像）。进战斗后镜头换了、棋盘按 1:1 画，
+  但 `prepXf` 还留着 boss 那一套，于是 `pickBoardTile` 会把每一次拾取再翻一遍、算出来的格子错位。
+- **做法**：渲染器在 `pieceClick` 的 payload 上直接带 `tile`（它**在这一刻就已经知道**是哪一格，没有理由再反查一遍）；
+  `view.boardTileAtUnblocked` 给"已经确认过是棋盘手势"的调用点用（拖拽落下与瞄准点击）；`public/js/screens/game.js`
+  的 `commandTileAt` 先走严格版、落空再走放宽版；进战斗时显式 `setPrepField(IDENTITY)`。
+  另：瞄准期间**不许拖拽**（`editable && !commandAim`）—— 否则 drag.js 的 pointerUp 会在越过阈值后发 `pieceDrop`，
+  玩家点干员的那一下会被当成一次非法落子吞掉，还会弹一句"无法部署在该位置"。
+- **落点**：`public/js/render/app.js`（`boardTileAt` / `boardTileAtUnblocked` / `pieceClick` payload 的 `tile` /
+  进战斗时 `setPrepField(IDENTITY)`）、`public/js/screens/game.js`（`commandTileAt` / `pickCommand` /
+  `commandDragStart` / `commandDragEnd` / 两个棋盘点击 handler / `setCommandAim(null)` 的阶段边界回收）。
+- **测试**：`test/ui/commands.test.js` 的拖放 6 条（同上）。
+
+### 新增：【伊比利亚】盟约（第 24 条）+ 7 名干员改成引擎内容（不再是工坊包）
+
+- **背景**：这一条盟约与相关干员此前是 `workshop/` 下的一份包，本版把它们搬进**引擎内容** —— 于是不装任何素材包、
+  不装工坊包也能抽到、也能打。族内一共 **10 名**成员：4 名官方已有棋子（深靛 / 瑰盐 / 引星棘刺 / 流明）追加
+  盟约归属，6 名自建棋子（蓝毒 / 海沫 / 旅骨 / 温蒂 / 艾丽妮 / 棘刺）。
+- **做法**：
+  - **数据层**：`tools/custom-ops.mjs` 在官方表被消费**之前**注入三处结构 —— 盟约文本与 bb（落到赛季表
+    `bondInfoDict` + `effectInfoDataDict` + `effectBuffInfoDataDict`）、`IBERIA_CHESS`（6 名干员的 12 条棋子行，
+    落到 `charChessDataDict` / `charShopChessDatas` / `chessNormalIdLookupDict`）、`CUSTOM_GARRISONS`（8 条特质，
+    落到 `garrisonDataDict`），然后 `node tools/build-data.mjs --offline` 生成 `data/*.json`。
+    **单一来源**是那个模块的导出（`IBERIA_BOND_ID` / `IBERIA_BOND_BB` / `IBERIA_CHESS` / `IBERIA_CHESS_IDS` /
+    `IBERIA_TIER_OVERRIDES` / `EXTRA_BOND_MEMBERS` / `UNHIDDEN_VISIBLE` / `CUSTOM_EFFECT_KEYS`），
+    `tools/build-data.mjs` 的 `validateAll` 也从它算数量、**不写死**。
+  - **战斗逻辑**：`server/sim/content/bonds/iberia.js`，由 `server/sim/content/bonds.js` 的 `PARTS` 装载，与官方
+    23 条同一条通道。数值全部从 `data/bonds.json` 的 `bb` 读 —— 改数据即生效，代码里不写死任何数值。
+    三条效果：造成伤害给目标挂持续法术伤害（至多 10 层，每层每秒 攻击力 ×（`dot_per_stack` + `dot_per_layer` × 层数））、
+    二档（5 名不同）持续伤害 ×2 并给目标减速（每层 −4%、封顶 −80%）、二档每次造成伤害有概率把伤害弹射到周围敌人
+    （300% 攻击力法术伤害）。**重入纪律**：本模块从 `hit` 里造成伤害，所以自己打的伤害都带 tag 并在入口跳过 ——
+    否则一个 AoE 会自我触发到嵌套保护把整个 tick 的 `kill` / `death` 记账一起吞掉。
+  - **特质**（每人**恰好一条**，精锐行挂 `_b`、普通行挂 `_a`；挂载时先把这一对都从 `garrisonIds` 里清掉再挂，
+    因为 build-data 的升级链会把普通行的 `_a` 带到精锐行，直接 push 会变成两条）：四处**自制 effectKey**
+    —— `custom_iberia_sp_on_kill`（艾丽妮）与 `custom_iberia_ally_skill_gain`（温蒂）在
+    `server/sim/content/garrisons/battle.js`；`SERVER_ADD_BOND_DISTINCT_TIER`（海沫）与
+    `SERVER_ADD_BOND_BOARD_PRICE`（棘刺）在 `server/sim/content/garrisons/meta.js`。其余六人挂官方现有特质。
+  - **干员的 kit**：蓝毒 / 海沫 / 旅骨从工坊 kit 迁入并包成官方契约（`kits/ops/chess_char_{2_20,3_90,3_91}-*.js`）；
+    温蒂 / 艾丽妮 / 棘刺是**转发 kit**（`kits/ops/chess_char_{4_60,5_60,5_61}-*.js`，指向他们原有的官方 kit）。
+    转发 kit 是**必需的**：`kitKeyOf` 只对「补位」「自选」两种 def 按 charId 回落，这三人做成店铺棋子后 `baseId`
+    变成自己，三个查找键都命中不了 ⇒ 会静默掉到通用 kit。注册点 `server/sim/content/kits/index.js`。
+  - **改阶的两枚官方棋子**（`IBERIA_TIER_OVERRIDES`）：引星棘刺 5 → **6**（业主指定；官方棋子 **id 不能改** ——
+    kit 按 `chess_char_5_15_a` 注册，改 id 会掉到通用 kit，所以只改 `chessLevel`，代价是 id 的数字段与实际阶不一致，
+    全库唯一的例外，记在 `docs/IBERIA-ENGINE-CONTENT.md`）；瑰盐 4 → **2**，并**放开**它原本的 `isHidden`
+    （`UNHIDDEN_VISIBLE`），于是它进入可见棋子数。
+  - **额外挂的官方盟约**：棘刺 → `arcaneShip`、温蒂 → `skillfulShip`、蓝毒 → `preciShip`。只改 chess 的 `bondIds`
+    不够 —— 目标盟约的 `chessIdList` 也要收他们（`EXTRA_BOND_MEMBERS`），否则 build-data 的"每条 chess 的 bonds
+    都能在 members 里找到"会报错，界面也会显示成无成员。
+  - **参与禁用抽签**：`iberiaShip.weight = 10`，与官方 19 条常规盟约同权（业主 2026-11-07 指定）。早先写的
+    `weight: 0` 会让它永远不可禁，像 投资人 / 调和 / 协防干员 / 绝技 那 4 条。判定点是 `server/match/pool.js` 的
+    `drawDisabledBonds` 只收 `weight > 0` 的盟约；实测（normal，500 次抽签）被禁 **33.4%**（核心盟约 9 条里抽 3 条，
+    正好 1/3）。被禁时**只有盟约全被禁的干员**才会进禁用名单。
+  - **盟约正文的「受层数影响」**：`effectDesc` 的 `{i:fmt}` 按 `bb[descParamBaseList[i]] + bb[descParamPerStackList[i]] ×
+    层数` 解析。早先 `descParamPerStackList` 写成 `[null, null, null]`，正文就永远显示 10% —— **业主 2026-11-07
+    在 65 层时发现**；两处已是同一公式（`bonds/iberia.js` 的 `dotRatio` 与 `build-data.mjs` 生成的
+    `effectDescParams`）。
+- **落点**：`tools/custom-ops.mjs`、`tools/build-data.mjs`、`data/{bonds,chess,garrisons,effects,tokens,backups,
+  moduleLevels,assets}.json`、`server/sim/content/bonds/iberia.js`、`server/sim/content/bonds.js`、
+  `server/sim/content/garrisons/{battle,meta}.js`、`server/sim/content/kits/index.js` + 6 个 kit 文件、
+  `docs/IBERIA-ENGINE-CONTENT.md`。
+- **测试**：`test/content/bonds_iberia.test.js` **11/11**（3 人激活 / 5 人二档 / 核心盟约 / `weight 10`、黑板键齐全
+  且顶层 bb 与 `env_gbuff_new` 逐键一致、`{0}` 数值随层数变化而不是写死、文本占位符与参数对得上、一档挂 DOT、
+  叠层封顶 10 且每次命中重置、二档 DOT ×2 + 减速、弹射带自己的 tag 且不反触发、非【伊比利亚】不触发、
+  层数影响、读不到记录时不抛）；`test/content/garrisons_battle.test.js` **27/27**（艾丽妮周围 12 格击倒回 3 技力、
+  温蒂周围 4 格干员开技能 +1 层且自己开技能 +0）；`test/content/garrisons_meta.test.js` **32/32**
+  （海沫按不同阶人数加层、棘刺按购买价格之和加层并夹到 `max_layer`）；`test/data.test.js`、
+  `test/backups.test.js` **12/12**、`test/match/pool.test.js` **10/10** 的期望值随之更新
+  （可抽干员池 75 → 72、核心盟约 8 → 9、"池外的可获 6★" 80 → 77、6 阶各档副本份额小幅移动 —— 这是池子变大的
+  自然结果，不是算法改动）。
+- **[ASSUMED]** 原文没给的量（每层比例、弹射概率、弹射半径）标 `[ASSUMED]`，全部放在 `bb` 里可直接改。
+  「周围 N 格」统一按**曼哈顿距离、不含自身**读：温蒂的「周围 4 格」= 距离 1（正交四邻，正好 4 格），
+  艾丽妮的「周围 12 格」= 距离 2（`= 1` 有 4 格 + `= 2` 有 8 格 = 12 格）；切比雪夫半径 2 是 24 格、对不上 12，
+  所以这套读法是唯一能同时对上 4 与 12 的。「购买价格」读 chess 记录的 `price`（经济表 `chessPrice[tier]`，
+  随阶 1:2 / 2:3 / 3:3 / 4:3 / 5:4 / 6:4）—— **别用 `sellPrice`**，本作 `chessSell` 每阶都是 1，用那个会让这条
+  退化成"场上人数"。
+
+### 修：递归闸门现在会记下每一条不同的环（0.19.49 只记得到每个事件名的第一条）
+
+- **报障**（2026-11-06 两场 boss 局被强停的下游症状）：22:19 那场记下的是 `hookDepth:hit`；23:56 那场是另一个环
+  （`damaged` 起头、漏进 `beforeStatus` / `statusApplied` / `fatal` / `kill` / `death`），但那一场**一条
+  `hookDepth:damaged` 的新记录都没有** —— 诊断里只剩下那几个此前没出现过的事件名，第二条环整个不可见。
+- **根因**：0.19.49 把格式化成本压下去时，去重键取的是 `hookDepth:<事件名>` 这个**纯 label**：同一个 label 的第二条、
+  结构完全不同的环，只会计数、不再记 `errors[]`、不再打日志。省的是日志费，代价也是日志信息。
+- **做法**（`server/sim/battle/hooks.js` `_depthError` / 新增 `_frameKey`）：去重键从 `label` 变成 `label|sig`，
+  `sig` 是这一圈的**环指纹** —— 开帧时由「父帧指纹 × 16777619 ⊕ 帧名序号」算出的一个整数。
+  **不拼字符串**：帧名在 per-battle 的 `_frameKeys`（`Map<string,int>`）里换一个序号，每个名字只在第一次出现时
+  查一次表；之后每开一层帧只有一次 `Map.get` 与两次整数运算，**热路径不分配任何对象**。指纹只在**真的换了一条环**
+  时才变，所以"环里换了 owner（同一圈、受害者变了）"仍然命中、仍然不重复格式化。上限 **8 条 / 事件名**
+  （`MAX_DEPTH_SIGNATURES`）：到顶之后新指纹只计数、不再构造 `Error` / 求值 `_chain()`。
+  **一个字不变的东西**：`errorCount` 每次违规照旧 +1（`MAX_BATTLE_ERRORS` 强停判据依赖它）、`errors[]` 仍是 100 条
+  上限、首条记录的消息与栈逐字节相同、`_forceEndTooManyErrors` 与那句强停日志不变。
+- **落点**：`server/sim/battle/hooks.js`、`server/sim/Battle.js`（`_frameSig` / `_frameKeys`，都是账本状态、
+  战斗逻辑一行都不看）。
+- **测试**：`test/sim/hook-depth-record.test.js` **7/7**（一条环转 100 圈 ⇒ 1 条记录且 `errorCount === 100`；
+  同一场战斗里两条结构不同的环 ⇒ 2 条记录、各自带自己的 `chain`；环里换 owner ⇒ 仍 1 条；首条消息逐字节不变；
+  记录条数被上限钉住而 `errorCount` 照旧；`_safe` 那条路同样按环去重；两场同样的战斗事件流与指纹逐位相同）。
+  `test/sim/hook-depth-errors.test.js` **7/7**、`test/sim/diy-spring-cards.test.js` **5/5** 全绿。
+- **不移动 golden**：只改诊断账本，实测把指纹改成恒定值前后 55 个 fast 场景的 digest 逐字节相同。
+
+### 修：增量帧认得 `commandEffects` 这个顶层键（否则每一帧都退回全帧）
+
+- **根因**：`MatchViews.publicView` **只在非空时**才写 `m.public.commandEffects`，所以它第一次出现时增量帧的基线里
+  没有这个键 —— 不在 `server/viewsDelta.js` 的 `SCALAR_KEYS` 里就会让 diff `refuse('unknown top-level key')`，
+  于是**每一帧**都退回全帧。不是错，但把增量帧的意义丢了。
+- **做法**：`SCALAR_KEYS` 加 `'commandEffects'`（与 `hex` / `enemyHexes` 同一条理由）。它在"最后一条效果过期"的那些
+  帧里会消失，那一下由 `gone` 收回。另在 `server/match/match/combat.js` 的 `startCombat` 显式 `resetCommandEffects()`
+  —— **两道保险**（`commandEffectsView` 也按回合过滤），因为"列表无限增长"这类事只在很久之后才看得出来。
+- **落点**：`server/viewsDelta.js`、`server/match/match/combat.js`、`server/match/match/views.js`。
+- **测试**：[ASSUMED] 未找到专门钉这一条的测试；相关行为由 `test/match/commands.test.js` 的
+  "公开视图里出现的是**效果**（没有 `commandId`）"间接覆盖。
+
+### 修：进战斗时没把休整期的棋盘映射收掉（同一批点击问题的另一半）
+
+见上面「战斗中点地块会被敌人挡住」的第二处根因 —— `public/js/render/app.js` 进战斗时显式
+`setPrepField(IDENTITY)`。**这一条与那条是同一个报障的两个根因，拆开写只是为了指路清楚**：
+一条在拾取那道门上（`boardTileAt` / `pieceClick` payload），一条在坐标映射的残留上（`prepXf`）。
+
+
+## 0.19.50 — 2026-11-06
+
+**【圣佑】的狙击不再每回合重新叠：累计子弹量改成整局累计；「交流」表情盘多了 3 页自绘表情。**
+
+### 修：【圣佑】的「累计子弹量」改成跨战斗累计（业主 2026-11-06「每回合都要重新叠」）
+
+- **报障**（业主 2026-11-06「有人说协议源石圣佑弹药伤害现在没有按照累积量造成伤害，现在问题是每回合都要重新叠，
+  修复一下按照文本累计量造成伤害」）：狙击打出的伤害只按**本场**打掉的子弹量算，第二回合开打又从头算起 ——
+  玩家看到的就是「每回合都要重新叠」。
+- **根因**：计数器住在 per-battle store 里，战斗对象一换就归零。上一版（0.19.48）修掉的是「发射后清零」，
+  累计仍**每场从 0 开始**；卡面当时写的是「**本场战斗**累计统计…」，业主 2026-11-06 把口径定成**整局**。
+- **修法**（照 不屈余烬 `indomEmber` 的现成通道：battleInput → 战斗 → 战报 → `_addCumStats`）：
+  - `server/match/hextech.js`：新增 `SANCTUARY_HEX_ID` / `sanctuaryAmmoTotalOf(ps)` / `bankSanctuaryAmmo(ps, pp)`，
+    计数器键 `hex:hex_laterano_sanctuary:ammo`。
+  - `server/match/player/round.js`：`battleInput` 把已累计的子弹量写进 **`PlayerBattleInput.hexAmmoTotal`**
+    （> 0 才写，所以其他人的 battle input 逐字节不变）；`_addCumStats` 调 `bankSanctuaryAmmo` **SET** 回计数器
+    （折两次无害）。
+  - `server/sim/content/hexcards/stone_kjerag_laterano.js`：per-battle store 初始化时从 `ps.input.hexAmmoTotal`
+    起算；`battleEnd` 把打完之后的**新总数**写进 `perPlayer[pid].hexAmmoTotal`。
+    `ammoCounted` 仍是「本场新增」，`ammoTotal` 变成「本局累计」。
+  - 战报通道：`server/sim/spec.js compactResult` 与 `server/match/fields.js validateClientResult` 保留
+    `hexAmmoTotal`，`shared/protocol.js isPerPlayer` 校验它是非负整数。**它不进 `resultDigest`** ——
+    客户端与服务器复算都从同一份 input 起算、走同一条确定性路径。
+  - **防伪**：`validateClientResult` 只允许客户端把总数**往上**报（一场战斗不能把子弹吐回来），
+    低于开打时那个数的战报整份打回复算（`bad('ammo total')`）。
+  - 卡面（`tools/hextech/roster.mjs` + `node tools/build-hextech.mjs`）：改成「**本局**累计统计【拉特兰】干员
+    消耗的子弹量（跨战斗不清零）」，`public/i18n/en.json` 的译文键随之更新。
+  - **兼容**：不带 `hexAmmoTotal` 的输入（老战报 / 测试手搓 / 没这张卡）从 0 起算，与改动前逐字节相同。
+- **测试**：`test/sim/hex-stone-kjerag-laterano.test.js` **43/43**（新增 3 条：第二场从上一局存下的 4 颗起算
+  → 4 + 2 = 6，狙击按 6 × 325 结算；输入里没有这一格时从 0 起算；只有拥有者的战报带这个字段）；
+  `test/match/hex-display.test.js` **8/8**（新增 2 条：`_addCumStats` 折回玩家后 `battleInput().hexAmmoTotal`
+  带着它、SET 幂等、空战报不动它；没有这张卡时既不进计数器也不进 input）；
+  `test/match/clientCombat-review.test.js` **22/22**（新增 1 条：只升不降、缺格合法、无该字段的 spec 不校验）。
+- **golden 不移动**：协议源石不进 golden 语料；改动前后 golden 的失败集合逐字相同（基线本就红，见 0.19.49 记录）。
+- **文档**：`docs/design/match.md` §29、`docs/changelog/0.19.md`「暂未发布」。
+
+### 排查：2026-11-06 另外两场 boss 局被强停，**在本树上复现不出来**（钉住潜在环）
+
+- **报障**（线上 123.60.85.255，build 4bd15d9d0a4f，2026-11-06 22:19 R14 / 23:56 R15）：两场 b1 boss 局中途静止、
+  倒计时照走，最后被服务端按超时接管；日志 `hookDepth:damaged` / `:hit` / `:beforeStatus` 成环，
+  两次都撞 2 万条错误上限 `battle force-ended as a timeout`。成环的帧 owner 是**自选（甄选）棋子**
+  （`chess_char_5_diy1_b` / `chess_char_6_diy1_b`）。
+- **排查结论**：部署树**已经包含 0.19.49 那道修**（`kitSpring.hitIn` 的反击带 `counter`，线上与本树一致），
+  那两天的环**在当前工作树上复现不出来**。实测覆盖面（全部 `errorCount === 0`、零 hookDepth）：
+  `data/chess.json` 全部 **270** 个棋子 × 三种簧；自选池 `backups.diy.ownedPool` 全部 **75** 名干员的
+  **216** 条合法 `skillIndex` 组合 × 三种簧；真实隐藏波 `act1autochess_h08_02` / `_s` × 13 张 boss 图的全量 fuzz；
+  以及约 **100** 场「自选干员 + 随机协议源石卡组」的整场 fuzz。上面每一种组合里簧的反击都真的打出来了
+  （不是空场跑绿灯）。⇒ 线上那两次更可能是**进程版本**或**未进本树的外部内容**造成，而不是本树的现存代码路径。
+- **仍然敞开的那条缝（本版钉住的东西）**：`server/sim/damage.js` 的 `isRetaliation` 只认
+  `counter` / `reflect` / `springCounter` 三个 tag 与 `steadThorn` / `steadShare` 两个标记；
+  **反击装甲**（`hexcards/armor.js`，`tags: ['hex:armor']` + `dmg.hexRiposte`）与**盾墙**（`hexcards/shieldwall.js`，
+  `dmg.shellSplit`）都不在名单里。它们今天不成环，靠的是**各自模块内部的本地防环**，不是共享谓词 ——
+  下游任何一个新 handler 只写 `isRetaliation(dmg)` 就会把环重新接上。这是「两道本地锁」而不是「一道共享闸」。
+- **测试**：`test/sim/diy-spring-cards.test.js`（5 条）。钉的是**最贴近线上形状的组合**：自选干员扛簧、
+  同时开反击装甲与盾墙，必须是零错误、零 hookDepth、且簧的反击与反击装甲的刺回都真的发生。
+  它不是线上环的复现器 —— 文件头写明了这一点与上面那份覆盖面，免得下一个人重跑一遍。
+  另加一条 `isRetaliation` 的单测，把「反击装甲 / 盾墙不在名单里、靠本地防环」这个现状钉成**断言**
+  （将来若有人把它们并进共享谓词，这条会红，提醒他同步改注释与本地锁）。
+- **反向验证（人工做过、未入库）**：把 `byEnemyAttack` 的 tag 排除临时去掉，
+  `test/sim/spring-counter-loop.test.js` 立刻变红并打出
+  `chain: projectile.onHit(enemy_9018_actrpa) > damaged(chess_char_2_08_a) > hit(…) > damaged(…) > …`
+  —— 证明 0.19.49 那道闸是真的承重，不是碰运气。同理把 armor.js 的本地锁去掉**不会**变红，
+  因为簧只对 `phys` 反击、而反击装甲的刺回是 `true` 真伤，两者咬不起来。
+- **golden 不移动**：本版只新增一个测试文件与这条记录，`server/` 一行未改。
+
+### 修：递归闸门现在会记下**每一条不同的环**（0.19.49 只记得到每个事件名的第一条）
+
+- **报障**（2026-11-06 两场 boss 局被强停的下游症状）：22:19 那场记下的是 `hookDepth:hit`；23:56 那场是另一个环
+  （`damaged` 起头、漏进 `beforeStatus` / `statusApplied` / `fatal` / `kill` / `death`），但那一场**一条
+  `hookDepth:damaged` 的新记录都没有** —— 诊断里只剩下那几个此前没出现过的事件名，第二条环整个不可见。
+- **根因**：0.19.49 把格式化成本压下去时，去重键取的是 `hookDepth:<事件名>` 这个**纯 label**：同一个 label 的第二条、
+  结构完全不同的环，只会计数、不再记 `errors[]`、不再打日志。省的是日志费，代价也是日志信息。
+- **修法**（`server/sim/battle/hooks.js` `_depthError` / 新增 `_frameKey`）：去重键从 `label` 变成 `label|sig`，
+  `sig` 是这一圈的**环指纹** —— 开帧时由「父帧指纹 × 16777619 ⊕ 帧名序号」算出的一个整数。
+  - **不拼字符串**：帧名在 per-battle 的 `_frameKeys`（`Map<string,int>`）里换一个序号，每个名字只在第一次出现时
+    查一次表；之后每开一层帧只有一次 `Map.get` 与两次整数运算，**热路径不分配任何对象**。
+  - 帧名序号只在**真的换了一条环**时才变，所以环里换了 owner（同一圈、受害者变了）仍然命中、仍然不重复格式化 ——
+    0.19.49 那个「按环去重、不按 `_chain()` 文本去重」的关键性质原样保住。
+  - **上限 8 条/事件名**（`MAX_DEPTH_SIGNATURES`）：指纹把「一场风暴的记录条数」从 1 条抬到「不同入口的个数」，
+    而病态场景里入口可以很多；到顶之后新指纹只计数、不再构造 `Error` / 求值 `_chain()`，格式化成本仍然是常数。
+- **一个字不变的东西**：`errorCount` 每次违规照旧 +1（`MAX_BATTLE_ERRORS` 强停判据依赖它）、`errors[]` 仍是 100 条上限、
+  首条记录的消息与栈逐字节相同（前缀 / 上限 / 结尾 / `chain` 段）、`_forceEndTooManyErrors` 与那句强停日志不变。
+- **测试**：新增 `test/sim/hook-depth-record.test.js`（7 条）：一条环转 100 圈 ⇒ 1 条记录且 `errorCount === 100`；
+  同一场战斗里两条结构不同的环 ⇒ 2 条记录、各自带自己的 `chain`；环里换 owner ⇒ 仍 1 条；首条消息逐字节不变；
+  记录条数被上限钉住而 `errorCount` 照旧；`_safe` 那条路同样按环去重；两场同样的战斗事件流与指纹逐位相同。
+  `test/sim/hook-depth-errors.test.js` **7/7**、`test/sim/spring-counter-loop.test.js` **3/3**、
+  `test/sim/combat.test.js` **24/24**、`test/sim/battle-budget.test.js` **4/4** 全绿。
+- **反向验证**：把去重键临时改回 0.19.49 的纯 label（运行时替换 `_depthError`），上面那个「两条环」的用例立刻从
+  2 条掉到 1 条 —— 这条测试是真的承重的。
+- **不移动 golden**：本版只改诊断账本（`_depthKeys` / `_frameSig` / `_frameKeys` 都不参与战斗逻辑），
+  实测把指纹改成恒定值前后，55 个 fast 场景的 digest **逐字节相同**；`errorCount` 与 `errors[]` 语义也一字未动。
+
+### 新：「交流」表情盘多了 3 页自绘表情（18 张）
+
+- 表情盘从 6 页变成 **9 页**：官方 6 页原样不动，后面接 3 页本作自己的表情
+  「虫动·新」「米米子·新」「综合」，每页 6 张，仍是官方的 3×2 格子版式。
+- 18 张图直接进仓库（`public/emotes/<id>.png`，128×128 带透明通道），**不再依赖素材下载或本地客户端提取**：
+  没装素材包、没本地客户端的机器也能看见。
+- 服务端按官方那套放行：`g.emote { id }` 的白名单从「36 个官方 id」扩到「36 个官方 + 18 个自绘」
+  （`shared/customEmotes.js`；`shared/protocol.js` 的 `C2S['g.emote']` 读它），1 秒冷却、观战者不能发、
+  AI 队友不参与，全都和官方表情一致。
+- 官方目录一个字节没动：`EMOTE_THEMES` / `EMOTES` 仍是 6 套 × 6 张 = 36，
+  `data/emotes.json`、镜像下载计划、AI 队友用的仍是官方那份。
+- 回归测试：`test/ui/emotes-custom.test.js`（18 个 id、协议白名单、美术文件与尺寸、9 页的分页与记忆主题）。
+
+更新后请按 Ctrl+F5 强刷一次（客户端缓存跟着版本号换）。
+
+
+## 0.19.49 — 2026-11-06
+
+**修「好多人说卡飞」：一条引擎级的 ping-pong 环、一次 CPU 被日志吃满、以及 11 万个白跑的素材 302。**
+
+### 修：受击反伤 × 「碎铳之簧」的反击会互相触发（2026-11-05 两场战斗被强制结束）
+
+- **现象**（2026-11-05 21:49 / 21:53，JCTK 十人房）：战斗进行中突然静止，倒计时照走，最后被服务器按超时接管。
+  服务端日志里 `[sim] hookDepth:damaged failed: hook nesting deeper than 32` 刷了 1027 条，
+  两次撞上 2 万条错误上限被强制结束。
+- **根因**：`kitSpring`（`enemy_9018_actrpa` 法术簧）的反击带 `tags: ['springCounter']`，而受击反伤干员的
+  判定函数 `byEnemyAttack` 只排除 `counter` / `reflect` 两个 tag —— 它**本来就是设计来挡 ping-pong 的**
+  （注释原文：「another counter / reflection (tags 'counter' / 'reflect': no ping-pong)」），
+  只是「簧的反击」不在那份名单里。于是：干员打簧 → 簧反击 → 干员受损 → 干员反伤 → 再打簧 → 簧反击 → …
+- **修复**：簧的反击同时带 `counter`，与 `op-judge` / `op-hsgma2` 等既有写法一致。
+  **官方反伤本来就只在「受到攻击」时触发**，而簧的反击是一次反击 —— 这不是削弱谁，是把漏掉的那一格补上。
+- **回归测试**：`test/sim/spring-counter-loop.test.js`（泡泡 × 法术簧）。该测试在修复前**红**、修复后**绿**，
+  并另外钉住「敌人普通攻击打泡泡照样反伤」，确认没有把反伤关死。
+
+### 修：递归闸门每圈都在白做工（这是「服务器 CPU 被打满」的那一半）
+
+- 每次撞到嵌套闸门都会 `new Error(...)`（抓完整调用栈）＋ 拼一次调用链字符串，
+  而 `_handlerError` 对重复的同一条错误**从第二条起直接丢弃**。线上那次 `errorCount` 冲到 20001，
+  意味着两万次格式化全部白做 —— 单核 CPU 从 5% 涨到 15–18%。
+- 现在只在**第一条真正会被记录**的违规上付这个代价；`errorCount` 照旧每次 +1
+  （`MAX_BATTLE_ERRORS` 的强停判据一个字没动），`errors[]` 与日志首行逐字节相同。
+- **不改战斗结果**：golden 场景在改动前后逐位相同。
+
+### 改：语音 / 音效改由本站直出（不再 302 到外部素材站）
+
+- 线上曾把**全部** `/media/*` 302 到外部 CDN，而服务器本机就有那 11 610 个音频文件（374 MB）。
+  实测本机直出 **2–7 ms**，绕道 CDN 是 **0.25–0.84 s** —— 当天 50.7% 的请求（112 204 次）都花在这条绕路上，
+  且那些 302 响应**没有任何缓存头**，浏览器每次都要重走一遍。
+- 现在 `/media/*` 全部本机直出。URL 带内容哈希时响应 `Cache-Control: public, max-age=31536000, immutable`，
+  浏览器一年内不再回来问；哈希对不上时自动退成 `no-cache`（换素材后不会吃到旧字节）。
+- 顺带修了 Service Worker 里一个断点：`mediaCandidates()` 把哈希段拼到了 `/assets/audio/` 后面
+  （正确位置是 `/assets/` 后面），导致装了资源包的玩家每条语音都查不中缓存、白回 412。
+
+### 改：开局数据帧只编码一次（省 CPU）
+
+- 同一战场的战斗快照对每个观战者内容完全相同，原来每人各做一次 `JSON.stringify`。
+  10 人房实测 `_emit` 里 83% 的 CPU 花在这上面，现在一帧只编一次，**下发的字节一个都没少**。
+- 另把背压红线收紧（快照堆积 256 KB 起丢、发送队列 8 MB 断线），并在断线日志里写明是谁、多少字节。
+
+更新后请按 Ctrl+F5 强刷一次（客户端缓存跟着版本号换）。
+
+### 新：「交流」表情盘多了 3 页自绘表情（18 张）
+
+- 表情盘从 6 页变成 **9 页**：官方 6 页原样不动，后面接 3 页本作自己的表情
+  「虫动·新」「米米子·新」「综合」，每页 6 张，仍是官方的 3×2 格子版式。
+- 18 张图直接进仓库（`public/emotes/<id>.png`，128×128 带透明通道），**不再依赖素材下载或本地客户端提取**：
+  没装素材包、没本地客户端的机器也能看见。
+- 服务端按官方那套放行：`g.emote { id }` 的白名单从「36 个官方 id」扩到「36 个官方 + 18 个自绘」，
+  1 秒冷却、观战者不能发、AI 队友不参与，全都和官方表情一致。
+- 官方目录一个字节没动：`EMOTE_THEMES` / `EMOTES` 仍是 6 套 × 6 张 = 36，
+  `data/emotes.json`、镜像下载计划、AI 队友用的仍是官方那份。
+- 回归测试：`test/ui/emotes-custom.test.js`（18 个 id、协议白名单、美术文件与尺寸、9 页的分页与记忆主题）。
+
 ## 0.19.48 — 2026-11-05
 
 **把 2026-11-04 的两条改动一起发出去（【圣佑】效果栏的累计狙击伤害、【复制】只复制你自己抽到的协议源石）。**

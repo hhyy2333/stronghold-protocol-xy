@@ -41,14 +41,16 @@ cmd /c mklink /J  public\fonts             <主树>\public\fonts
 cmd /c mklink /H  data\local-assets.json   <主树>\data\local-assets.json
 ```
 
-**症状**：不接就跑 `node --test`，会看到两类失败 —— `test/editor.test.js:596` 要 `/data/local-assets.json` 却得到
-404，`test/modAssets.test.js:341` 的 `assert.ok(haveBgm && haveFont)` 直接失败 —— 外加一批跳过（缺素材的用例自己
-跳过）。接好这四处之后，这两条失败就不再出现。**结论：这是工作树搭建问题，不是产品缺陷**
+**症状**：不接就跑 `node --test`，会看到两类失败 —— 读 `data/local-assets.json` 的用例报 404（早先叫
+旧文点名的 `editor` 用例与 `modAssets` 用例，那两个文件今天都不在了；现在同一处判据落在
+`test/custom-art.test.js` 与 `test/asset-index.test.js`），以及要真素材（BGM / 字体）的用例直接失败 —— 外加一批
+跳过（缺素材的用例自己跳过）。接好这四处之后，这两类失败就不再出现。**结论：这是工作树搭建问题，不是产品缺陷**
 （它们报的是接线缺失，不是代码缺陷）。
 
 **缺素材时跳不跳**：多数用例会自己跳过（`test/assets.test.js` 用 `t.skip('fonts not generated …')`），但少数
-**严格判据**缺素材就**硬失败**（`test/modAssets.test.js`：它要拿两份真实文件对照 `/assets` 与 `/fonts` 声明
-`cache-only` 后必须是 412，没有素材就没有对照）。所以只跑测试可以不下载素材；碰到硬失败先 `npm run assets`
+**严格判据**缺素材就**硬失败**（`test/custom-art.test.js` / `test/asset-index.test.js` 要拿 `data/local-assets.json`
+里列出的真实文件与 `/assets`、`/fonts` 的声明对照，`cache-only` 后必须是 412，没有素材就没有对照）。所以只跑
+测试可以不下载素材；碰到硬失败先 `npm run assets`（`data/local-assets.json` 走 `tools/local-extract/extract.py`）
 补齐，别当成代码坏了。
 
 ## 2. 运行测试
@@ -60,8 +62,8 @@ node --test test/content/op_siege.test.js                        # 一个文件
 node --test --test-name-pattern="S3" test/content/op_siege.test.js  # 文件里的部分用例
 node --test                                                      # 全部（多数需要浏览器 / 素材的用例自动跳过；少数严格判据缺素材会硬失败，见 §1 末）
 npm run golden                                                   # 黄金结果：整套固定种子的战斗和对局
-GOLDEN_FULL=1 node --test test/golden.test.js                    # 同上，node:test 形式
-npm run golden:update                                            # 有意改变玩法时重新生成
+GOLDEN_FULL=1 node --test test/golden.test.js                    # 同上，node:test 形式（语料不在本 checkout 时只能看它报"缺语料"）
+npm run golden:update                                            # 有意改变玩法时重新生成（需要完整仓库的语料）
 npm run lint && npm run check:imports && npm run typecheck       # 代码检查、导入边界、类型
 ```
 
@@ -79,9 +81,11 @@ RENDER_E2E=1 node --test 'test/render/*.browser.test.js'         # 渲染
 SIM_E2E=1 node --test 'test/sim/*.browser.test.js'               # 浏览器里的战斗模拟
 ```
 
-**黄金结果**（[test/golden/README.md](test/golden/README.md)）：只重构、不改玩法的提交不能改变
-`test/golden/*.json`；有意改变玩法时运行 `npm run golden:update`，把新文件和改动放在同一个提交里，并在提交说明里写清
-哪些场景变了、为什么。
+**黄金结果**：只重构、不改玩法的提交不能改变 `test/golden.test.js` 读的那些 digest 文件；有意改变玩法时运行
+`npm run golden:update`，把新文件和改动放在同一个提交里，并在提交说明里写清哪些场景变了、为什么。
+`test/golden.test.js` 与 `tools/golden.mjs` 在本 checkout 里都有；**它们读的语料目录本身不在这个 checkout**
+（见 `docs/history/0.3.3.md` 的 §40.5），所以这里的 `npm run golden` 只能确认"缺语料"，拿不到真正的绿。
+完整语料要在带该语料目录的完整仓里复算。
 
 **另一条不跟着 `npm run ci` 跑的闸门**：`node .github/pack-compat.mjs` 把**工坊站线上在跑的包**喂给本仓自己的校验器，
 回答「引擎抬版本之后，玩家手上的包还装不装得上」。工作流 `.github/workflows/pack-compat.yml` 只在**这个工具自己变了**
@@ -119,10 +123,12 @@ SIM_E2E=1 node --test 'test/sim/*.browser.test.js'               # 浏览器里�
   `node --test test/docs-paths.test.js` 守这一条：引用的 `DESIGN §N` 必须是真标题，且同一个标题号
   （`N` / `N.M` / `N.M.K`）不许出现两次。
 - 代码和注释用英文；玩家文档（README、PLAYING、DEPLOY）用简体中文，技术文档用英文。界面上的文字写中文并用 `t('…')`
-  包起来，英文放进 `public/i18n/en.json`（[docs/I18N.md](docs/I18N.md)）。
-- 翻译成新的语言：一个语言就是 `public/i18n/` 里的一个文件，不用改代码。`node tools/i18n.mjs template <语言代码>` 生成骨架，
-  翻译后用 `node tools/i18n.mjs check <语言代码>` 检查，步骤见 [docs/I18N.md](docs/I18N.md)「Adding a language」；语言包是
-  内容包的第一种，格式见 [docs/PACKS.md](docs/PACKS.md)。
+  包起来就完事了 —— **只维护简体中文**，不欠任何语言包译文（[docs/I18N.md](docs/I18N.md) §5）。
+  历史上 0.2.0 起还要求四个语言包（`en` / `ja` / `ko` / `zh-TW`）齐全，那条规则 2026-11-12 起撤销；
+  那四个包留在 `public/i18n/` 里冻结，缺词条就回落到中文源串。
+- 想自己动手补一份译文仍然可以：一个语言就是 `public/i18n/` 里的一个文件，不用改代码。`node tools/i18n.mjs template <语言代码>`
+  生成骨架、翻译完用 `check <语言代码>` 看覆盖率，步骤见 [docs/I18N.md](docs/I18N.md) §5；语言包是内容包的第一种，
+  格式见 [docs/PACKS.md](docs/PACKS.md)。
 - 提交的代码以 GPL-3.0-or-later 发布。本项目坚持非商业，请不要加入广告、付费、打赏等任何变现功能。
 
 ## 5. 添加干员（自选编队）
@@ -135,7 +141,8 @@ SIM_E2E=1 node --test 'test/sim/*.browser.test.js'               # 浏览器里�
 2. 新建 `server/sim/content/kits/ops/op-<codename>.js`（codename 是 charId 去掉 `char_<n>_`），默认导出只有一个键：charId。
 3. 把文件名加进 `server/sim/content/kits/index.js` 的 `OPERATOR_KIT_FILES`，这名干员就能在自选编队里选了。
 4. 写测试 `test/content/op_<codename>.test.js`（照 `test/content/op_siege.test.js` 的写法：每个形态、每个模组、每个技能），
-   跑 `node --test test/content/kits_layout.test.js`，再 `npm run golden:update`（只应新增 `test/golden/diy.json` 的场景）。
+   跑 `node --test test/content/kits_layout.test.js`，再 `npm run golden:update`（只应新增 diy 那一族 golden digest 的场景；
+   语料目录不在本 checkout 时这一步只在完整仓里做）。
 5. PR 里逐项勾选 README 里的「Fidelity checklist」。
 
 自选池里的每一名干员都已经有 kit —— 没有 kit 文件的干员不会被列为自选（`server/sim/content/kits/index.js` 的
@@ -164,16 +171,18 @@ SIM_E2E=1 node --test 'test/sim/*.browser.test.js'               # 浏览器里�
 - **Parallel worktrees**: a new `git worktree` carries only tracked files. Link the four git-ignored locations from an
   existing checkout — the vendored libraries under `public/vendor`, the downloaded art under `public/assets`, the
   generated fonts, and `data/local-assets.json` (Windows `mklink /J`, `mklink /H`; `ln -s` elsewhere) — or two suites
-  fail for reasons that are not product bugs: `test/editor.test.js:596` gets a 404 for `/data/local-assets.json`, and
-  `test/modAssets.test.js:341` fails its `haveBgm && haveFont` assertion. Linking the four makes those two go away.
+  fail for reasons that are not product bugs: suites that read `data/local-assets.json` get a 404
+  (`test/custom-art.test.js`, `test/asset-index.test.js`; the editor and modAssets suites named by earlier versions of
+  this file no longer exist), and suites that need real BGM / fonts fail outright. Linking the four makes those go away.
 - **Tests**: run the targeted files (`node --test <file>`, `--test-name-pattern`), then `node --test` and
   `npm run golden` before a pull request; `npm run lint`, `npm run check:imports`, `npm run typecheck`.
   `npm run ci` (or `node tools/ci.mjs`) runs the steps of `.github/workflows/ci.yml` in order — `setup`, `test`,
   `smoke`, `lint`, `imports`, `typecheck` — and stops at the first failure (`--keep-going`, `--only <steps>`, `--list`);
   it does not run `npm ci`, and it does not run the OS × Node matrix. Browser suites are opt-in: `SP_E2E=1`,
   `SP_REAL_E2E=1` (needs downloaded art), `RENDER_E2E=1`, `SIM_E2E=1` (a local Chrome, `CHROME_PATH`). A refactor never
-  changes `test/golden/*.json`; an intended gameplay change runs `npm run golden:update` and commits the digests with the
-  change, naming the scenarios that moved. Separate from `npm run ci`: `node .github/pack-compat.mjs` feeds the packs
+  changes the golden digests (the corpus directory is not in this checkout — `docs/history/0.3.3.md`
+  §40.5); an intended gameplay change runs `npm run golden:update` and commits the digests with the change, naming the
+  scenarios that moved. Separate from `npm run ci`: `node .github/pack-compat.mjs` feeds the packs
   live on the workshop site to this repository's own validator — "do the packs players already have still install?" The
   workflow `.github/workflows/pack-compat.yml` runs it when the tool itself changes or on a manual dispatch, and exit
   code 2 (the catalogue could not be fetched) is never green.
@@ -190,9 +199,10 @@ SIM_E2E=1 node --test 'test/sim/*.browser.test.js'               # 浏览器里�
   wrong. Section numbers are **ours**: `docs/DESIGN.md` is the only index, and from the inserted §28 / §29 our numbering
   runs two ahead of upstream, so upstream `§N` is our `§(N+2)` (upstream §32 = our §34, upstream §33 = our §35).
   `node --test test/docs-paths.test.js` requires every `DESIGN §N` citation to be a real heading, and every heading
-  number to be unique. Code and comments in English; player-facing text in Chinese through `t('…')` with the English in
-  `public/i18n/en.json`. A new language is one file in `public/i18n/` and no code: `node tools/i18n.mjs template <code>`,
-  translate, `node tools/i18n.mjs check <code>` (docs/I18N.md "Adding a language"; packs in general: docs/PACKS.md).
+  number to be unique. Code and comments in English; player-facing text in Chinese through `t('…')` — **Simplified Chinese
+  is the only maintained language**, so no string owes a translation to any pack (docs/I18N.md §5). A pack is optional:
+  one file in `public/i18n/` and no code, `node tools/i18n.mjs template <code>` then `check <code>` (docs/I18N.md §5;
+  packs in general: docs/PACKS.md).
   Code is GPL-3.0-or-later; no monetisation features.
 - **Adding an operator (自选)**: follow "How to add an operator (自选)" in
   [server/sim/content/kits/README.md](server/sim/content/kits/README.md): `op-<codename>.js` keyed by the charId,

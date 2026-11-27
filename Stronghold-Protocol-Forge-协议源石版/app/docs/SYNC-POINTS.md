@@ -20,10 +20,10 @@
 | ② | `server/match/match/intents.js` 加 `case '…'` 分支 | 消息过了协议层、**没人处理**：客户端发了、服务端什么都不做，**没有任何报错** |
 | ③ | `test/match/fuzz.test.js` 的 **`randomIntent`** 给它一个合法形状（该文件的 `GAME` 是从 `Object.keys(C2S)` 现推的，所以新意图**自动进名单**，但生成器要会造它） | **全量当场两条红**（fuzz 造不出、或造出判不过的消息） |
 | ④ | `public/js/ui/gameActions.js` 加「动作 → 意图」映射 | 界面上**没有发出它的入口** ⇒ 这个意图永远不会被发出来（哑） |
-| ⑤ | **i18n 词条**（仅当它产生玩家可见文字：错误提示、动作标签、toast）：`public/i18n/{en,ja,ko,zh-TW}.json` 四个包都要有。代码里的中文源串走 `t('中文')` | 界面显示**中文源串原样**或空白（英文 / 日文 / 韩文 / 繁中玩家看到不一致的界面） |
+| ⑤ | **玩家可见文案**（仅当它产生文字：错误提示、动作标签、toast）：代码里写 `t('中文')` | 不走 `t()` 的中文会被 `test/i18n.test.js` 的「未包裹字面量」那条抓住；**不必**补语言包（§5） |
 
 **钉它的测试**：`test/match/fuzz.test.js`（③）· `test/protocol*` / 各 `test/match/*.test.js` 里按消息驱动的那些（①）·
-`test/docs-consistency.test.js`（`C2S` 里几条形状被逐句钉住）· i18n 判据 `node tools/i18n.mjs check --all --strict`（⑤）。
+`test/docs-consistency.test.js`（`C2S` 里几条形状被逐句钉住）· `test/i18n.test.js` 的「未包裹字面量」（⑤）。
 
 > **有意的摩擦**：`$optional` 与判据两条路都要留 —— `$optional` 管「键根本没出现」，判据里的
 > `v === undefined || v === null` 管「显式给了 null」。只留一条，包就会把一个合法消息当成缺字段。
@@ -33,13 +33,21 @@
 >
 > **`room.*`（房间级意图）的落点不一样**：②落在 `server/lobby.js` 的 `onMessage`（不是 `intents.js` —— 那里只收对局内
 > 的 `g.*`），③不适用（`test/match/fuzz.test.js` 的 `GAME` 只从 `g.*` 里取），④落在房间屏
-> （`public/js/screens/room.js`，不是 `gameActions.js`），⑤照旧（玩家可见文案要进四个语言包）。先例：`room.setSeatCap`
+> （`public/js/screens/room.js`，不是 `gameActions.js`），⑤照旧（玩家可见文案走 `t('中文')`，不必进语言包，见 §5）。先例：`room.setSeatCap`
 > （`docs/META.md` §1.9a）与 `room.mods`（§1.9c）。
 >
 > **给一条既有意图加一个可选字段**（比新意图轻，但那条「两条路都要留」的摩擦一样）：① 同一格加判据 + 登记进
 > `$optional`；② 不动（handler 只是多解一个字段）；③ 不动；④ 落在那条意图真正的发出点；⑤ 只有产生玩家可见文字时
 > 才要。**加性可选字段不抬 `PROTOCOL_VERSION`**（判据是「推送帧的形状变了」；先例 `records.mine`）—— 但要在
 > `shared/protocol.js` 那一格把理由写下来。先例：`room.join.consent`（W7, `docs/design/mod-layer.md` §28.53）。
+
+> **先例**：`g.command`（策略指令，official act3 的「策略技能的主动使用」）走的就是这五处 ——
+> `shared/protocol.js` 一格、`server/match/match/intents.js` 一个 `case`（转 `ps.useCommand`）、
+> `test/match/fuzz.test.js` 的 `randomIntent`（四种目标形态各一条合法形状）、`public/js/ui/gameActions.js` 的
+> `command(target)`、以及界面的 `public/js/ui/commandButton.js`（它产生玩家可见文字：指令名、原因、剩余次数）。
+> **目标形态不在协议层判**：一条消息覆盖 `NO_TARGET` / `COMMON_CHESS` / `SHOP_SLOT` / `MAP_TILE` 四种，
+> 由服务端按该策略自己的 `skillInfo.targetType` 判（`server/match/regimenCommands.js targetOf`），
+> 所以字段全部 `$optional`，形态不匹配回 `BAD_TARGET` 而不是 `BAD_MSG`。
 
 ---
 
@@ -98,15 +106,18 @@
 
 ---
 
-## 5. 加一条 i18n 词条 —— **1 处 + 1 条判据**
+## 5. 加一条界面文案 —— **1 处，没有同步点**
 
-| # | 同步点 | 漏了会怎样 |
+| # | 落点 | 说明 |
 |---|---|---|
-| ① | `public/i18n/{en,ja,ko,zh-TW}.json` **四个包都要有**（中文是源语言，串写在代码里过 `t('中文')`） | 那一档语言的界面回落到中文源串 / 空白 |
+| ① | 代码里写 `t('中文')`（`tParts` / `N_` / `tc` 按语境） | 中文既是源串也是 msgid，所以写完就是完成态。**不需要动 `public/i18n/*.json`**：四个语言包自 2026-11-12 起冻结（docs/I18N.md §5），缺词条就回落到中文源串，这是预期行为 |
 
-**判据**：`node tools/i18n.mjs check --all --strict`（`--all` 查所有语言包，`--strict` 让警告也退非零）。
+**判据**：无。`node tools/i18n.mjs check --all --strict` 仍可当**只读工具**跑（看各包覆盖率、占位符错误），
+它报的 missing **不是**验收项。注意 `npm run ci` 从来没有这一步 —— 真正的闸一直是 `test/i18n.test.js` 里那两条断言，
+其中「未包裹字面量」仍然有效，「每个 msgid 都在 `en.json`」自本政策起成为历史库存（见 docs/I18N.md §5.1）。
 
-> 只加一个语言包不算完成 —— 这条判据是**跨包**的。
+> 历史：0.2.0–0.19.x 期间这里要求 `{en,ja,ko,zh-TW}` 四个包齐全、以 `check --all --strict` 为跨包判据。
+> 业主要求「只维护简体中文」之后这条撤销 —— 少写一份译文不再算漏。
 
 ---
 

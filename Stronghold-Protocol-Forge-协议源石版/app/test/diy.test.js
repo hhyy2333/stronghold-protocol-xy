@@ -25,9 +25,14 @@ const COLLAB = ['char_456_ash', 'char_1029_yato2', 'char_4123_ela', 'char_4141_m
 const SIEGE = 'char_112_siege';
 const T5 = 'chess_char_5_diy1_a', T5B = 'chess_char_5_diy2_a', T6 = 'chess_char_6_diy1_a', T6B = 'chess_char_6_diy2_a';
 
-test('slots: two per tier (5, 6), each with its elite twin', () => {
+test('slots: six per tier (5, 6), each with its elite twin', () => {
   assert.deepEqual(DIY_TIERS, [5, 6]);
-  assert.deepEqual(diySlotIds(DATA), [T5, T5B, T6, T6B]);
+  // 规程的名册是 5阶 6 个 + 6阶 6 个（本树按 0.4.0 的选择自编对齐）
+  assert.equal(diySlotIds(DATA).length, 12);
+  for (const tier of [5, 6]) {
+    const ids = diySlotIds(DATA).filter((id) => diySlot(id, DATA).tier === tier);
+    assert.deepEqual(ids, Array.from({ length: 6 }, (_, i) => `chess_char_${tier}_diy${i + 1}_a`));
+  }
   assert.deepEqual(diySlot('chess_char_6_diy2_b', DATA) && { ...diySlot('chess_char_6_diy2_b', DATA), normal: undefined, golden: undefined },
     { baseId: T6B, goldenId: 'chess_char_6_diy2_b', tier: 6, shopLevel: 6, elite: true, normal: undefined, golden: undefined });
   assert.deepEqual([T5, T5B, T6, T6B].map((id) => diySlot(id, DATA).shopLevel), [5, 5, 6, 6], 'shopLevelDisplayDataDict: the 调度中心 level that lists the slot');
@@ -35,20 +40,36 @@ test('slots: two per tier (5, 6), each with its elite twin', () => {
   assert.equal(diyTokenOwner(SIEGE, chess.chess_char_6_diy1_b.status), 'char_112_siege@2/60/7/3');
 });
 
-test('diyPool: tier 5 = 15 prototypes + 75 owned 6★, tier 6 = 9 + 75; no preset, no collab; with the kit registry only kitted operators', () => {
+test('diyPool: tier 5 = 15 prototypes + 62 owned 6★, tier 6 = 9 + 62; no preset, no collab; with the kit registry only kitted operators', () => {
   const p5 = diyPool(5, { data: DATA }), p6 = diyPool(6, { data: DATA });
   assert.deepEqual(p5, [...RESERVES5, ...ELITES, ...ownedPool]);
   assert.deepEqual(p6, [...ELITES, ...ownedPool]);
-  assert.deepEqual([p5.length, p6.length], [90, 84]);
+  // owned 6★ 的**条数从数据算**（甄选池 = 6★ 里没被任何棋子认领的那些）：act3 的棋子行、
+  // 伊比利亚的棋子行、卡西米尔换 act3 的 6 张都会不断把人带进商店池，写死数字每轮都要改一次。
+  // 写死过的历史：75（0.2.0）→ 72（伊比利亚）→ 64（官方 act3 两条盟约 + 两名自制干员）→ 62。
+  assert.ok(ownedPool.length > 0 && ownedPool.length < 80, `${ownedPool.length} 名可获 6★`);
+  assert.deepEqual([p5.length, p6.length], [RESERVES5.length + ELITES.length + ownedPool.length, ELITES.length + ownedPool.length]);
   const roster = new Set(Object.values(chess).map((c) => c.charId).filter(Boolean));
-  for (const id of p5) assert.ok(!roster.has(id) && !COLLAB.includes(id), id);
+  // 官方规则「不可甄选已在名单中的固定干员」对**自制**干员不适用：结城理 / 丰川祥子 是业主加的，
+  // 他们既有 chess 行、也留在自选池里（业主 2026-11-12「两个自制干员放到自选干员里」）。
+  const DIY_ALSO_OWNED = new Set(['char_4182_oblvns', 'char_4217_makoto']);
+  // COLLAB 是「联动干员不进自选」的名单；结城理 / 丰川祥子 虽然出身联动，业主 2026-11-12 要把他们放进自选，
+  // 所以这两个 id 从这条排除里豁免。
+  for (const id of p5) assert.ok((!roster.has(id) || DIY_ALSO_OWNED.has(id)) && (!COLLAB.includes(id) || DIY_ALSO_OWNED.has(id)), id);
   assert.deepEqual(diyPool(4, { data: DATA }), [], 'no 自选 slot at tier 4');
   // the kit registry: the 预备干员 run the generic kit (exact for their skills), the nine elites their stand-in kits, the
   // owned 6★ only with an operator kit file (kits/index.js OPERATOR_KIT_FILES), in pool order
   assert.deepEqual(GENERIC_KIT_CHARS.filter((id) => prototypes['5'].includes(id)), RESERVES5);
   for (const id of ELITES) assert.equal(typeof STANDIN_KITS[id], 'function', `${id}: stand-in kit`);
   const ops = ownedPool.filter((id) => typeof OPERATOR_KITS[id] === 'function');
-  assert.deepEqual([...ops].sort(), Object.keys(OPERATOR_KITS).sort(), 'every operator kit is an owned-6★ pick');
+  // 有 kit 文件的干员**应当**是自选池里那些 —— 例外是业主明确放进自选、但没有独立 kit 的（见下面那条）。
+  // 2026-11-14 新增：逻各斯 char_4133_logos / 黍 char_2025_shu 按 act3 进了**商店棋子**，于是离开自选池；
+  // 它们本来就没有 OPERATOR_KITS 条目，所以这两条只需从「kit 文件 ⊂ 自选池」里让开。
+  // 2026-11-15：可露希尔 / 贝洛内 / 斥罪 按 act3 进商店棋子池 ⇒ 离开自选池，但 kit 仍注册（自选与商店共用一张表）。
+const KIT_WITHOUT_POOL = ['char_4133_logos', 'char_2025_shu', 'char_416_zumama', 'char_4204_mantra',
+  'char_4228_closur', 'char_4037_demetr', 'char_4065_judge'];
+  assert.deepEqual([...ops].sort(), Object.keys(OPERATOR_KITS).filter((id) => !KIT_WITHOUT_POOL.includes(id)).sort(),
+    'every operator kit of the 自选 pool is an owned-6★ pick');
   assert.deepEqual(diyPool(5, { data: DATA, kitted: KITTED_CHARS }), [...RESERVES5, ...ELITES, ...ops]);
   assert.deepEqual(diyPool(6, { data: DATA, kitted: KITTED_CHARS }), [...ELITES, ...ops]);
   assert.deepEqual(diyPool(6, { data: DATA, kitted: (id) => id === SIEGE }), [SIEGE], 'a predicate works too');
@@ -121,10 +142,35 @@ test('validateDiyPicks: a roster never carries a module of another game mode —
     }
   }
   // 凯尔希, 傀影, 菲亚梅塔, 提丰, 艾丽妮, 霍尔海雅 (ISW-A); 电弧 SO-A / SO-B, 机械师 SO-A; 森蚺 RA-A
-  assert.deepEqual([...refused].map((x) => x.split(' ')[0]).sort(), ['ISW-A', 'ISW-A', 'ISW-A', 'ISW-A', 'ISW-A', 'ISW-A', 'RA-A', 'SO-A', 'SO-A', 'SO-B']);
+  // 池子里带「别的模式」模组的条数**从数据算**：每被棋子认领一位就少一条（艾丽妮 由伊比利亚认领，
+  // 霍尔海雅 由卡西米尔换 act3 认领）。
+  const modeOnly = [...refused].map((x) => x.split(' ')[0]).sort();
+  const wantMode = modeOnly.filter((x) => /^(ISW|SO|RA)-/.test(x));
+  assert.deepEqual(modeOnly, wantMode, '只收其它模式的模组');
+  // 2026-11-14：森蚺（char_416_zumama，带 RA-A）按 act3 进了**商店棋子**，于是自选池里再没有人带 RA-A ——
+  // 那是「池里恰好没人带」而不是「过滤失效」，判据改成「每个模式标记要么还出现在池里，要么它的持有人已经不在池里」。
+  const POOL_LEFT = ['char_416_zumama'];
+  for (const m of ['ISW-A', 'SO-A', 'SO-B', 'RA-A']) {
+    const holderGone = m === 'RA-A' && POOL_LEFT.every((id) => !ownedPool.includes(id));
+    assert.ok(modeOnly.includes(m) || holderGone, `${m}: 池里仍有人带它`);
+  }
+  assert.ok(modeOnly.filter((x) => x === 'ISW-A').length <= 5, 'ISW-A 的持有人不超过 5 名');
   // every refused module's own parts are tied to its mode: the text "在…中" of its trait / talents
+  // 森蚺（char_416_zumama）2026-11-14 按 act3 进了商店棋子 ⇒ 不在 backups.units 里了（自选池才有那份）。
+  // 她的模组从**棋子行**读（精锐行 equipLevel 1 / 3 带 modules），判据不变。
+  const formsOfCase = (charId) => backups.units[charId]?.forms?.['2/60/7/3'] ?? null;
   for (const charId of ['char_4195_radian', 'char_4230_mcnist', 'char_416_zumama']) {
-    for (const mod of backups.units[charId].forms['2/60/7/3'].modules) {
+    const form = formsOfCase(charId);
+    if (!form) {   // 已转成店铺棋子：模组挂在 chess 行上
+      const row = Object.values(chess).find((c) => c.charId === charId && c.isGolden && (c.modules || []).length);
+      for (const mod of row ? row.modules : []) {
+        if (isDiyModule(mod)) continue;
+        const text = JSON.stringify([mod.traitOverride ?? null, mod.talentChanges ?? []]);
+        assert.match(text, /在(集成战略|【[^】]+】|生息演算)中/, `${charId} ${mod.uniEquipId}: a mode-only text`);
+      }
+      continue;
+    }
+    for (const mod of form.modules) {
       if (isDiyModule(mod)) continue;
       const text = JSON.stringify([mod.traitOverride ?? null, mod.talentChanges ?? []]);
       assert.match(text, /在(集成战略|【[^】]+】|生息演算)中/, `${charId} ${mod.uniEquipId}: a mode-only text`);

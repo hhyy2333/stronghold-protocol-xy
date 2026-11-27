@@ -5,6 +5,12 @@ import { ERR, PHASE } from '../../shared/constants.js';
 import { GameData } from '../../server/match/gamedata.js';
 import { DATA, makeMatch, give, giveItem, checkInvariants, chessOfTier, withoutHextech } from './harness.js';
 
+/**
+ * 装备在**装备专用整备区**（业主 2026-11-11，官方教程 key_auto_chess_hand_equip_tile「这里是**装备专用**的整备区，
+ * 我们获得的所有装备都会首先放置在这里」）：`itemBench`（可见 5 格）+ `itemTemp`（无界溢出队列）。看装备一律看这两个区。
+ */
+const benchIds = (ps) => [...ps.itemBench, ...ps.itemTemp].filter((p) => p && p.kind === 'item').map((p) => p.id);
+
 /** Fill every free hand slot with distinct plain equipment (nothing merges), so a piece put into temp stays there. */
 function fillHand(ps) {
   const plain = Object.values(DATA.items).filter((i) => i.itemType === 'EQUIP' && !i.isGolden && i.kind === 'passive').map((i) => i.itemId ?? i.id);
@@ -103,17 +109,31 @@ test('shop slots per level (+ the item slot), buy prices by tier, SOLD_OUT, NO_F
   assert.equal(ps.hand[9].id, slot0.id, 'hand fills right→left');
   assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { error: ERR.SOLD_OUT });
   assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 15 }).error, ERR.BAD_TARGET);
-  // a display is not a reservation: an empty pool makes the buy fail
+  // 橱窗里已经展示出来的干员，库存见底也能买（#498 / 路标月报#2：owned 9 + 橱窗 4 ⇒ 13；acquireChess 记 deficit，
+  // 后续 rollShop 才不再出它）—— 早先这条断言写的是「空池子 ⇒ SOLD_OUT」，与 #498 之后的规则相反。
   const s1 = ps.shop.slots[1];
+  assert.equal(s1.kind, 'chess', 'slot 1 is a chess slot at L1 (the item slot is the last one)');
   const taken = m.pool.take(s1.id, 100);
-  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 1 }), { error: ERR.SOLD_OUT });
-  m.pool.give(s1.id, taken);
-  // full hand blocks buys
+  assert.equal(m.pool.left(s1.id), 0, 'the pool is empty');
+  const handBefore = ps.hand.filter(Boolean).length;
+  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 1 }), { ok: true }, 'a displayed operator stays purchasable (#498)');
+  assert.equal(ps.hand.filter(Boolean).length, handBefore + 1);
+  assert.equal(m.pool.left(s1.id), 0, 'the purchase records the deficit, the pool stays at 0');
+  if (taken) m.pool.give(s1.id, taken);
+  // a full hand still blocks 干员 purchases（PRTS 手牌区「当常规手牌区全满无空位时…无法执行使手牌溢出的操作」）
   const fillers = chessOfTier(3).filter((x) => m.pool.has(x) && x !== s1.id);
   for (let i = 0; ps.hand.some((x) => x == null); i++) give(m, ps, fillers[i]);
+  assert.equal(ps.hand.some((x) => x == null), false, 'the hand is full');
   if (ps.countCopies(m.gd.baseIdOf(s1.id)) === 0) assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 1 }), { error: ERR.HAND_FULL });
+  // 但**买装备不被干员手牌满挡住**（业主 2026-11-11 规则 4；官方教程 key_auto_chess_hand_equip_tile「这里是
+  // **装备专用**的整备区，我们获得的所有装备都会首先放置在这里」）：手牌一件不动，装备落 itemBench（满了进 itemTemp）。
   const itemSlot = ps.shop.slots.findIndex((s) => s && s.kind === 'item');
-  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: itemSlot }), { error: ERR.HAND_FULL });
+  const boughtId = ps.shop.slots[itemSlot].id;
+  const handIdx = ps.hand.map((p) => (p ? p.uid : null));
+  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: itemSlot }), { ok: true }, 'a full hand does not block an equipment purchase');
+  assert.deepEqual(ps.hand.map((p) => (p ? p.uid : null)), handIdx, 'the hand is untouched');
+  assert.deepEqual(benchIds(ps), [boughtId], 'the bought equipment is on the 装备整备区, not in the hand');
+  assert.equal(ps.find(ps.itemBench.filter(Boolean)[0].uid).area, 'itembench', 'it took a visible bench cell');
   checkInvariants(m);
   m.dispose();
 });
@@ -152,14 +172,17 @@ test('refresh: 1 fund, free refreshes first, rerolls every slot; freeze: one tog
   assert.deepEqual(ps.shop.slots.slice(1, keep.length + 1).map((s) => s && s.id), keep);
   assert.equal(ps.shop.frozen, false, 'the freeze is consumed at the round start');
   assert.ok(ps.shop.slots.every((s) => !s || !s.frozen));
-  // refresh while frozen rerolls everything; the new slots stay frozen until the next round
+  // 冻结中手动刷新：**刷新取消冻结**，新牌不冻结（官方，业主 2026-10-14 的实测；GitHub #584，DESIGN §34.14.7 ——
+  // server/match/player/economy.js refresh()「A manual refresh cancels the freeze」）。旧断言「刷新后仍冻结」与这条规则相反。
   m.handle('p_0', { t: 'g.freeze' });
+  assert.equal(ps.shop.frozen, true, 'frozen again');
   ps.funds = 50;
   const before = ps.shop.slots.map((s) => s && s.id).join();
   let changed = false;
   for (let i = 0; i < 5 && !changed; i++) { m.handle('p_0', { t: 'g.refresh' }); changed = ps.shop.slots.map((s) => s && s.id).join() !== before; }
   assert.ok(changed, 'refresh rerolls frozen slots');
-  assert.ok(ps.shop.slots.every((s) => !s || s.frozen));
+  assert.equal(ps.shop.frozen, false, 'a manual refresh cancels the freeze');
+  assert.ok(ps.shop.slots.every((s) => !s || !s.frozen), 'the new cards are not frozen');
   m.dispose();
 });
 
@@ -177,24 +200,26 @@ test('selling: +1 (normal and elite, board or hand), items return to the hand, i
   assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: it.uid }).error, ERR.BAD_TARGET);
   assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: a.uid }), { ok: true });
   assert.equal(ps.funds, 1);
-  assert.ok(ps.hand.some((p) => p && p.uid === it.uid), 'equipment returned to the hand');
+  // 卖干员时回收的装备回**装备整备区**（业主 2026-11-11 规则 3），不占干员手牌位
+  assert.deepEqual(benchIds(ps), ['chess_item_1_02_e_a'], 'equipment returned to the 装备整备区');
+  assert.equal(ps.hand.some((p) => p && p.uid === it.uid), false, 'and not to the hand');
   assert.equal(m.pool.left(id), m.pool.cap(id));
   assert.deepEqual(m.handle('p_0', { t: 'g.destroy', uid: it.uid }), { ok: true });
-  assert.ok(!ps.hand.some((p) => p && p.uid === it.uid));
+  assert.deepEqual(benchIds(ps), [], 'destroyed from the bench');
   assert.equal(ps.funds, 1, 'destroying pays nothing');
   assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: 424242 }).error, ERR.BAD_TARGET);
-  // a board chess carrying equipment is not sold while neither the hand nor the temp slots can take the equipment back
+  // 带装备的干员：装备回装备整备区（规则 3），**不再**跟干员抢手牌 / temp 位 —— 所以手牌全满也不会挡住这一单，
+  // 也不会有「装备溢进 temp」这回事。
   const b = give(m, ps, chessOfTier(4).find((x) => m.pool.has(x)), 'board', [10, 3]);
   b.items.push(ps.newPiece('item', 'chess_item_1_01_e_a'), ps.newPiece('item', 'chess_item_3_03_e_a'));
   const fill = chessOfTier(1).filter((x) => m.pool.has(x));
   for (let i = 0; ps.hand.some((p) => p == null); i++) give(m, ps, fill[i]);
-  const fill2 = chessOfTier(2).filter((x) => m.pool.has(x));
-  for (let i = 0; i < 4; i++) give(m, ps, fill2[i], 'temp');
-  assert.equal(m.handle('p_0', { t: 'g.sell', uid: b.uid }).error, ERR.HAND_FULL, '2 items, 1 free temp slot');
-  assert.ok(ps.find(b.uid) && b.items.length === 2, 'nothing lost');
-  ps.resolveTemp();
-  assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: b.uid }), { ok: true });
-  assert.equal(ps.temp.filter(Boolean).length, 2, 'the equipment overflowed into temp');
+  assert.equal(ps.hand.some((p) => p == null), false, 'the hand is full');
+  const benchBefore = benchIds(ps).length;
+  assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: b.uid }), { ok: true }, 'a full hand never blocks selling a carrier');
+  assert.equal(benchIds(ps).length, benchBefore + 2, 'both items came back to the bench');
+  assert.deepEqual(benchIds(ps).slice(-2).sort(), ['chess_item_1_01_e_a', 'chess_item_3_03_e_a'], 'the two carried items');
+  assert.equal(ps.temp.some((p) => p && p.kind === 'item'), false, 'nothing overflowed into the operator temp row');
   checkInvariants(m);
   m.dispose();
 });

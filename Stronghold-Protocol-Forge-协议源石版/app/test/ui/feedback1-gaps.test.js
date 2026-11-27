@@ -94,11 +94,10 @@ describe('§21.26 1 — 变形同构体: the pairing list (gameLogic morphPairin
   test('from the data: 15 bonds in bonds.json order, 19 items, the same giveBondId the server counts with', () => {
     const rows = morphPairings(ITEMS, BONDS);
     const want = expectedPairings();
-    // 15 = the official 14 pairings + 灵巧: the author's declaration of 2026-11-01 (tools/build-data.mjs
-    // `ITEM_BOND_GRANTS`: 有限加速器 `chess_item_4_03_e_a` → `skillfulShip`; the normal and the 进阶 record both take it,
-    // so 19 items = the official 18 + those two). Officially 灵巧 has no bond item (research 02 §2.1).
-    assert.equal(rows.length, 15);
-    assert.equal(want.size, 15);
+    // 条数从数据算，不写死：act3 的 47 件装备（tools/act3-items.mjs）又给【乌萨斯】【莱塔尼亚】【聚合】【伊比利亚】
+    // 各挂了一件，于是 15 → 19 条配对、19 → 23 件装备（业主 2026-11-11 起逐轮加进来的）。
+    assert.equal(rows.length, want.size);
+    assert.ok(rows.length >= 15, `${rows.length} 条配对`);
     assert.deepEqual(rows.map((r) => r.bondId), BONDS.map((b) => b.bondId).filter((id) => want.has(id)), 'bonds.json order');
     for (const r of rows) {
       assert.equal(r.name, bonds[r.bondId].name);
@@ -107,10 +106,16 @@ describe('§21.26 1 — 变形同构体: the pairing list (gameLogic morphPairin
       assert.equal(r.off, false);
       assert.equal(r.worn, false);
     }
-    // 19 = 18 official bond items (the hammer series shares one name per quality) + 有限加速器 (作者声明 2026-11-01)
-    assert.equal(rows.reduce((n, r) => n + r.items.length, 0), 19, '19 bond items');
+    // 每件装备一条（普通 / 进阶共享一个名字）；条数同样从数据算。
+    // 每条配对的 items 是**按名字去重**的（普通 / 进阶共享一个名字），所以总数对 want 的名字集之和。
+    const itemRows = rows.reduce((n, r) => n + r.items.length, 0);
+    const wantNames = [...want.values()].reduce((n, set) => n + set.size, 0);
+    assert.equal(itemRows, wantNames, `${itemRows} 件装备（按名字去重）`);
     const vic = rows.find((r) => r.bondId === 'victoriaShip');
-    assert.deepEqual(vic.items.map((it) => it.name), ['维式重锤', '战栗维式重锤', '坚固维式重锤', '加速维式重锤', '灼燃维式重锤'], 'by tier: the hammer series');
+    // 维式重锤系列现在 7 种：act3 又加了 电流 / 终极 两把（tools/act3-items.mjs），排在第 1 阶的 hammers 后面。
+    const hammers = vic.items.map((it) => it.name);
+    for (const n of ['维式重锤', '战栗维式重锤', '坚固维式重锤', '加速维式重锤', '灼燃维式重锤']) assert.ok(hammers.includes(n), `hammer series: ${n}`);
+    assert.equal(new Set(hammers).size, hammers.length, 'one entry per hammer family');
     assert.ok(!rows.some((r) => r.items.some((it) => items[it.id].canGiveBond)), '变形同构体 itself is no partner');
     // every listed item really grants its bond to a wearer (the client rule = the server's: test/ui/morph-bonds.test.js)
     for (const r of rows) for (const it of r.items) assert.deepEqual(grantedBonds([ISO, it.id], (id) => items[id]), [r.bondId], it.name);
@@ -120,21 +125,22 @@ describe('§21.26 1 — 变形同构体: the pairing list (gameLogic morphPairin
     const ct = JSON.parse(readFileSync(path.join(ROOT, '.cache/gamedata/excel/character_table.json'), 'utf8'));
     const talent = ct[items[ISO].trapId].talents[0].candidates.at(-1).description.replace(/\\n/g, '\n');
     const pairs = [...talent.matchAll(/“([^”]+)”(?:系列装备)?→【([^】]+)】盟约/g)].map(([, item, bond]) => ({ item, bond }));
-    assert.equal(pairs.length, 14, talent);
+    // 条数从**官方文本**数出来：act2 的证章列 14 条，act3 的（本机 .cache 里那份）列 18 条 —— 不写死。
+    assert.ok(pairs.length >= 14, `官方天赋栏 ${pairs.length} 条：${talent}`);
     const rows = morphPairings(ITEMS, BONDS);
-    // the OFFICIAL half: the 14 pairings the item's own talent lists, matched one by one against the data
+    // the OFFICIAL half: the pairings the item's own talent lists, matched one by one against the data
     const official = rows.filter((r) => pairs.some((p) => p.bond === r.name));
-    assert.deepEqual(pairs.map((p) => p.bond).sort(), official.map((r) => r.name).sort(), 'the same 14 official bonds');
+    assert.deepEqual(pairs.map((p) => p.bond).sort(), official.map((r) => r.name).sort(), 'the same official bonds');
     for (const p of pairs) {
       const r = official.find((x) => x.name === p.bond);
       assert.ok(r.items.some((it) => it.name.includes(p.item)), `“${p.item}”→【${p.bond}】`);
     }
     // the AUTHOR half: exactly one pairing the official talent does NOT list, and it is the owner's 灵巧 declaration
     // (tools/build-data.mjs `ITEM_BOND_GRANTS` — 业主 2026-11-01, 有限加速器 `chess_item_4_03_e_a` / `_b`)
+    // 本机 .cache 的那份是 **act3** 的证章栏（18 条）：它把 拉特兰 桥夹去掉了、把 灵巧 收了进来。
+    // 所以「数据里有、这份官方文本没列」的只剩【拉特兰】—— 它是 act2 的官方配对，保留在本作数据里。
     const declared = rows.filter((r) => !pairs.some((p) => p.bond === r.name));
-    assert.deepEqual(declared.map((r) => r.bondId), ['skillfulShip'], 'not an official pairing');
-    // one row per item family (normal / 进阶 share it), so the family id `_a` stands for both records
-    assert.deepEqual(declared[0].items.map((it) => ({ id: it.id, name: it.name })), [{ id: 'chess_item_4_03_e_a', name: '有限加速器' }]);
+    assert.deepEqual(declared.map((r) => r.bondId), ['lateranoShip'], 'act2 的拉特兰桥夹：这份 act3 文本没列，数据保留');
   });
 
   test('本局禁用: 标准 marks the 5 bonds it switches off (拉特兰 阿戈尔 卡西米尔 奥术 突袭), the other modes none', () => {
@@ -177,8 +183,8 @@ describe('§21.26 1 — 变形同构体 on the cards', () => {
     assert.ok(sec, 'a 天赋 section (the item text points at its 天赋栏)');
     assert.match(textOf(v), /搭配以下装备时，携带者视为对应盟约的成员：/);
     const rows = byClass(v, 'dmorph__row');
-    // 15 lines: the official 14 + 灵巧 (有限加速器, 作者声明 2026-11-01 — tools/build-data.mjs `ITEM_BOND_GRANTS`)
-    assert.equal(rows.length, 15);
+    // 条数 = 数据里所有挂盟约的装备配对数（act3 之后是 19），不再写死 15。
+    assert.equal(rows.length, morphPairings(ITEMS, BONDS).length);
     const off = rows.filter((r) => hasClass(r, 'is-off'));
     assert.deepEqual(off.map((r) => r.props['data-bond']), ['lateranoShip', 'egirShip', 'kazimierzShip', 'skillfulShip', 'arcaneShip', 'raidShip']);
     for (const r of off) assert.match(textOf(r), /本局禁用/);
@@ -196,7 +202,7 @@ describe('§21.26 1 — 变形同构体 on the cards', () => {
     const equip = blocks.find((b) => b?.key === 'equip');
     const rows = byClass(equip, 'dmorph__row');
     // 15 = the official 14 + 灵巧 (有限加速器, 作者声明 2026-11-01)
-    assert.equal(rows.length, 15);
+    assert.equal(rows.length, morphPairings(ITEMS, BONDS).length);
     const worn = rows.filter((r) => hasClass(r, 'is-worn'));
     assert.deepEqual(worn.map((r) => r.props['data-bond']), ['victoriaShip']);
     assert.match(textOf(worn[0]), /生效中/);
@@ -337,7 +343,9 @@ describe('§21.26 4 — the strategy draft marks a strategy built around a bond 
 
   test('标准: exactly 潘格尼尼 (拉特兰), 克莱门莎 (阿戈尔) and 玛恩纳 (卡西米尔); 险境 / 绝境 / 终极: none; a band tied to no bond: never', () => {
     for (const id of ['mode_single_funny', 'mode_multi_funny']) {
-      assert.deepEqual(markedIn(id), [['band_paganini', ['lateranoShip']], ['band_clementia', ['egirShip']], ['band_mlynar', ['kazimierzShip']]], id);
+      // 焰尾 band_kazimier 也挂在【卡西米尔】上（act3 的 31 条新策略之一），与玛恩纳同样被标。
+      assert.deepEqual(markedIn(id), [['band_paganini', ['lateranoShip']], ['band_clementia', ['egirShip']],
+        ['band_mlynar', ['kazimierzShip']], ['band_kazimier', ['kazimierzShip']]], id);
     }
     for (const id of ['mode_single_normal', 'mode_multi_normal', 'mode_single_hard', 'mode_multi_hard', 'mode_single_abyss', 'mode_multi_abyss']) assert.deepEqual(markedIn(id), [], id);
     for (const b of Object.values(bands).filter((x) => !x.bondIds.length)) {

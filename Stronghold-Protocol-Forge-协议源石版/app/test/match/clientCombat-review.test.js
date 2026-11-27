@@ -93,6 +93,29 @@ const plainKey = Object.keys(DATA.enemies).find((k) => {
 const uncountedKey = Object.keys(DATA.enemies).find((k) => gd.enemy(k) && gd.enemy(k).notCountInTotal);
 const perPlayer = (o = {}) => ({ killed: 0, total: 4, leaked: [], perfect: true, layerGains: {}, coins: 0, damageDealt: 0, bossDamage: 0, healingDone: 0, deaths: 0, unitsEnd: [], unitStats: [], ...o });
 
+// 业主 2026-11-06：【圣佑】的「累计子弹量」是**对局级**的，随 battle input 进来（`hexAmmoTotal`）、随战报回去。
+// 一场战斗不可能把子弹「吐回来」，所以客户端报回来的总数只能**不小于**开打时那个数 —— 往下报就是造假，整份打回复算。
+test('validation: 圣佑的累计子弹量只能升不能降（低于开打时的数就打回复算）', () => {
+  const spec = buildBattleSpec({ battleId: 'v-ammo', fieldId: 'n:p', kind: 'normal', seed: 1, round: 3, timeLimit: 60,
+    players: [{ playerId: 'p', units: [], bonds: {}, hexAmmoTotal: 12 }], spawns: [{ enemyKey: plainKey, count: 1, time: 1 }], flags: { layerGainsEnabled: true } });
+  const raw = (o = {}) => ({ reason: 'cleared', time: 30, killed: 0, total: 1, perPlayer: { p: perPlayer({ total: 1, ...o }) }, errors: 0 });
+  assert.equal(specBounds(spec, gd).players.get('p').hexAmmoTotal, 12, 'specBounds 读 input 的累计');
+  const honest = validateClientResult(spec, raw({ hexAmmoTotal: 16 }), { gd });
+  assert.ok(honest.ok, honest.reason);
+  assert.equal(honest.result.perPlayer.p.hexAmmoTotal, 16, '只升：报上来的新总数留下');
+  const same = validateClientResult(spec, raw({ hexAmmoTotal: 12 }), { gd });
+  assert.ok(same.ok, '这一场一颗子弹都没花也一样合法');
+  const shrunk = validateClientResult(spec, raw({ hexAmmoTotal: 5 }), { gd });
+  assert.deepEqual(shrunk, { ok: false, reason: 'ammo total' }, '往下报 ⇒ 造假，打回复算');
+  const missing = validateClientResult(spec, raw({}), { gd });
+  assert.ok(missing.ok, '没报这一格也合法（这一场没开技能）');
+  assert.equal('hexAmmoTotal' in missing.result.perPlayer.p, false, '而且不会凭空补一个 0');
+  // 没有这个字段的 spec（没有这张卡 / 老战报）⇒ 与从前一样，什么都不校验
+  const bare = buildBattleSpec({ battleId: 'v-ammo-bare', fieldId: 'n:p', kind: 'normal', seed: 2, round: 3, timeLimit: 60,
+    players: [{ playerId: 'p', units: [], bonds: {} }], spawns: [{ enemyKey: plainKey, count: 1, time: 1 }], flags: { layerGainsEnabled: true } });
+  assert.equal(specBounds(bare, gd).players.get('p').hexAmmoTotal, 0);
+});
+
 test('validation: leaks marked counted:false are only accepted for enemies that never count', () => {
   assert.ok(plainKey && uncountedKey);
   const spec = buildBattleSpec({ battleId: 'v1', fieldId: 'n:p', kind: 'normal', seed: 1, round: 3, timeLimit: 60,

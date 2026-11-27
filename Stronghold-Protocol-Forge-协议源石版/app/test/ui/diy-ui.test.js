@@ -79,8 +79,13 @@ describe('自选编队 model (ui/diyModel.js)', () => {
     assert.deepEqual(M.setPick({}, T6A, { charId: SHARP }), { [T6A]: { charId: SHARP } });
   });
 
-  test('the four slots by tier, with the 调度中心 level that sells them', () => {
-    assert.deepEqual(M.diySlotList(D).map((s) => [s.slotId, s.tier, s.shopLevel]), [[T5A, 5, 5], [T5B, 5, 5], [T6A, 6, 6], [T6B, 6, 6]]);
+  test('the twelve slots by tier, with the 调度中心 level that sells them', () => {
+    // 规程的名册是 5阶 6 个 + 6阶 6 个（本树按 0.4.0 的选择自编对齐）：数据顺序 = tier 5 的六个，然后 tier 6 的六个。
+    const want = [
+      ...Array.from({ length: 6 }, (_, i) => [`chess_char_5_diy${i + 1}_a`, 5, 5]),
+      ...Array.from({ length: 6 }, (_, i) => [`chess_char_6_diy${i + 1}_a`, 6, 6]),
+    ];
+    assert.deepEqual(M.diySlotList(D).map((s) => [s.slotId, s.tier, s.shopLevel]), want);
   });
 
   test('the picker lists only kitted operators (prototypes first), marks one another slot holds', () => {
@@ -241,15 +246,18 @@ describe('自选编队 tab (screens/diy.js)', () => {
     }
   }
 
-  test('four slots by tier: an empty slot to fill, a filled one shows the operator, its tag, skill and module', () => {
+  test('the slots by tier: an empty slot to fill, a filled one shows the operator, its tag, skill and module', () => {
     const tree = expand(DiyPanelView({ m: data.get('assets'), picks: { [T5A]: SIEGE_PICK, [T6A]: { charId: SHARP } }, legal: { [T5A]: SIEGE_PICK, [T6A]: { charId: SHARP } }, kitted: KIT, onSet() {}, picking: null, onPicking() {} }));
     const slots = [...walk(tree)].filter((v) => hasClass(v, 'diy-slot'));
-    assert.deepEqual(slots.map((v) => v.props['data-slot']), [T5A, T5B, T6A, T6B]);
+    // 12 个槽位（规程）：这一屏按数据顺序全画出来，填了的显示干员、空的是「选择干员」
+    assert.deepEqual(slots.map((v) => v.props['data-slot']),
+      [...Array.from({ length: 6 }, (_, i) => `chess_char_5_diy${i + 1}_a`), ...Array.from({ length: 6 }, (_, i) => `chess_char_6_diy${i + 1}_a`)]);
     const siege = slots[0];
     assert.equal(siege.props['data-char'], SIEGE);
     const txt = textOf(siege);
     assert.ok(txt.includes(DATA.backups.units[SIEGE].name) && txt.includes('已持有') && txt.includes('S3') && txt.includes('SOL-X'), txt);
-    assert.ok(textOf(slots[2]).includes('原型'));
+    // slots 现在是 12 个（规程）：索引 0 是 5 阶第 1 格（推进之王），索引 6 才是 6 阶第 1 格（Sharp 原型）。
+    assert.ok(textOf(slots[6]).includes('原型'));
     assert.ok(hasClass(slots[1], 'is-empty') && textOf(slots[1]).includes('选择干员'));
   });
 

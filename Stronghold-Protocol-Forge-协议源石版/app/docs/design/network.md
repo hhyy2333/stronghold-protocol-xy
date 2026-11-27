@@ -59,15 +59,24 @@ built. The wire rules (`server/viewsDelta.js` builds a delta, `public/js/matchDe
   board), the deploy field (`deployFieldOf` → `normal`, so placement legality checked the wrong half) and the team panel's
   frames, on the client only — the server was still sending nested arrays, so every Node test stayed green. Fixed in
   0.19.4+ (`clonePublic` → `copyValue`); the regression test lives in `test/match/public-delta.test.js`.
+- **Stream numbers (`seq` / `base`).** Every frame the room broadcasts carries a fresh `seq` (one counter per match,
+  full or delta, never rewinding, not even across a reset point), and a delta names the `seq` it patches in `base`. A
+  client keeps the number of the frame its materialized state came from, so the NEXT delta can be checked against it: a
+  `base` that is not the number it holds means a frame was lost or arrived out of order, and the merge is refused on
+  that very frame. A FULL frame is a baseline only when it is NEWER than the state it replaces — an older one (a reordered
+  delivery, a replay of the lobby's kept `lastPublic`) is dropped, never merged, because accepting it would rewind the
+  baseline and make every following delta fail. Frames without numbers (an older server, a `StubMatch`, a test fixture)
+  merge exactly as before: nothing to check, nothing refused.
 - **Reset points (the next frame is FULL):** the first frame; any membership change — a join, a leave, a disconnect, a
   reconnect/resync, a spectator arriving (the ROOM shares one baseline, so the whole room gets a full frame, not just the
   member that lagged); a broadcast the sockets did not all take; and the keepalive, which turns every
   `PUBLIC_FULL_EVERY`-th frame full. A (re)connecting client, a new spectator and a joiner therefore always see a FULL
   frame first, never a delta.
-- **Self-healing.** Two independent paths: the client answers an unmergeable frame (a delta with no baseline, a patch that
-  names no seat) by sending `g.publicFull`, which answers that one client with a full frame; and the server's keepalive
-  makes every 32nd consecutive delta full, so a lost or mis-merged frame cannot diverge forever. A client that cannot merge
-  MUST NOT apply the frame half-way.
+- **Self-healing.** Three independent paths, and the first two are now immediate: the client answers an unmergeable frame
+  (a delta with no baseline, a patch that names no seat, a `base` that does not match the number it holds) by sending
+  `g.publicFull`, which answers that one client with a full frame — that is the next-frame recovery the stream numbers
+  bought; a stale frame is simply dropped; and the server's keepalive still makes every 32nd consecutive delta full, so
+  even a client that never noticed cannot diverge forever. A client that cannot merge MUST NOT apply the frame half-way.
 - **Failure shapes.** A delta the client refuses changes nothing (last-writer-wins on the next full frame); the frame stream
   is JSON text and `players` / `fields` order in a delta follows `order` / the field list, never the client's state.
 - **Workshop packs and `publicView()` (the author's contract).** A pack may wrap the view (DESIGN §28.14 `matchClass`) and
@@ -77,8 +86,10 @@ built. The wire rules (`server/viewsDelta.js` builds a delta, `public/js/matchDe
      `Set`, `NaN` / `Infinity`, functions and class instances are not — the diff cannot tell whether they changed, so the
      engine does not patch them. `undefined` is not a JSON value either (a key whose value is `undefined` is simply not
      sent, exactly as JSON would drop it). A cyclic structure or a `BigInt` throws.
-  2. **A top-level key the room's baseline has never carried is a reset point.** It reaches clients on a FULL frame; from
-     then on it is part of the baseline and diffs like any engine key.
+  2. **A top-level key the room's baseline has never carried rides the next delta WHOLE — it is not a reset point.**
+     There is no whitelist to register it in (the old `SCALAR_KEYS` list was removed in 0.19.54 precisely so that adding a
+     key could not silently buy a room-wide full frame); from that frame on it is part of the baseline and diffs like any
+     engine key. The same holds for an engine field: adding one is a one-line change, never a registration.
   The first rule **cannot be enforced on a third-party pack** (the engine does not control what an overridden method
   returns), so the engine degrades instead of trusting it: a value outside the JSON set, a new top-level key, or a differ
   that throws all make the NEXT FRAME FULL for the whole room (`server/viewsDelta.js` `ok: false`, `messaging.js` wraps the
