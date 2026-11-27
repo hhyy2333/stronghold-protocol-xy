@@ -1,12 +1,14 @@
 // Emotes (交流, research 09 §4): the 36 official in-match emotes of 盟约 — 6 themes × 6 (shared/constants.js
-// EMOTE_THEMES / EMOTES, generated reference data/emotes.json). Official emotes are pictures only: nothing here ever
-// renders an emote's text (our labels are aria-labels only).
+// EMOTE_THEMES / EMOTES, generated reference data/emotes.json) — followed by this fork's own 18, in 3 more pages of 6
+// (shared/customEmotes.js). Official emotes are pictures only: nothing here ever renders an emote's text (our labels are
+// aria-labels only).
 //
 //   EmoteArt    the emote picture: the local-client art (data/local-assets.json → emoticon/<dir>/<picId>) first, else
 //               the copy setup downloads from the public mirror (data/assets.json → ui['emoticon/<dir>/<picId>'];
 //               GitHub issue #42), each tried in turn when one fails to load; a neutral glyph when neither is there.
 //               An empty box only while a manifest is still in flight; a timeout or a failed manifest (GitHub #99)
-//               uses that glyph, and a later success replaces it.
+//               uses that glyph, and a later success replaces it. Our own emotes skip all of that: their art is
+//               committed (/emotes/<id>.png, shared/customEmotes.js), so the URL is known before any manifest loads.
 //   EmoteBubble the pop bubble beside the sender's avatar in the team panel (official emoji_bubble_bkg: a dark rounded
 //               square with a tail pointing left + the icon only); pop-in, 3 s, fade. The parent keys it by the emote's
 //               seq so a newer emote replaces the old one and pops again, and passes the arrival time (`at`) so a
@@ -14,13 +16,15 @@
 //   EmoteWheel  bottom-left 交流 button (official emoji_btn / emoji_btn_disable) + panel (emoji_bkg): one page per theme
 //               with 3×2 cells (emoji_cell_bkg), pager dots, swipe / drag / arrow keys / wheel to change the page (the
 //               wheel turns one page per gesture, a plain vertical mouse wheel included, like Unity's ScrollRect). The
-//               panel reopens on the theme of the last emote sent (localStorage). Sending closes the panel and greys
-//               the button for the 1 s cooldown (chatCD), counted from the send so a remount keeps it.
+//               pages are the official six then ours three (EMOTE_WHEEL_THEMES). The panel reopens on the theme of the
+//               last emote sent (localStorage). Sending closes the panel and greys the button for the 1 s cooldown
+//               (chatCD), counted from the send so a remount keeps it.
 // Official UI sprites come from the local ui/battle extraction when present; CSS draws look-alikes otherwise.
 // Styles: public/css/emotes.css (injected on first use when the page does not link it).
 
 import { useEffect, useRef, useState } from '../../vendor/hooks.module.js';
 import { EMOTE_THEMES, EMOTE_COOLDOWN_MS, EMOTE_BUBBLE_MS, emoteInfo, emoteArtGroup } from '../../../shared/constants.js';
+import { CUSTOM_EMOTE_THEMES, customEmoteInfo } from '../../../shared/customEmotes.js';
 import { html } from './components.js';
 import { GIcon } from './gameComponents.js';
 import { data, useData, localAsset, artUrls, nextArtUrl } from '../data.js';
@@ -28,6 +32,16 @@ import { loadPref, savePref } from '../store.js';
 import { t } from '../../../shared/i18n.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
+
+/**
+ * The wheel's pages: the 36 official emotes first (EMOTE_THEMES, the official page order), then this fork's own 18
+ * (CUSTOM_EMOTE_THEMES, 3 × 6 — shared/customEmotes.js). The official part is untouched: an official-only consumer
+ * keeps reading EMOTE_THEMES.
+ */
+export const EMOTE_WHEEL_THEMES = Object.freeze([...EMOTE_THEMES, ...CUSTOM_EMOTE_THEMES]);
+
+/** Catalog record of a wheel emote — official first, then ours; null for anything else (safe for any input). */
+export const wheelEmoteInfo = (id) => emoteInfo(id) || customEmoteInfo(id);
 
 export const EMOTE_CSS_HREF = '/css/emotes.css';
 const PREF_THEME = 'emoteTheme';
@@ -52,19 +66,22 @@ export function ensureEmoteCss(doc = globalThis.document) {
 }
 
 /**
- * URLs of an emote's official art, best first: the local-client picture, then the mirror copy (data.js artUrls). Empty
- * when the id is unknown or neither manifest lists the picture (a path that is not listed is never requested).
- * @param {string} id official emoji id
+ * URLs of an emote's art, best first: our own emotes have one committed picture, the official ones are the local-client
+ * picture, then the mirror copy (data.js artUrls). Empty when the id is unknown or neither manifest lists the picture
+ * (a path that is not listed is never requested).
+ * @param {string} id an official emoji id or one of ours
  * @returns {string[]}
  */
 export function emoteArtUrls(id) {
+  const own = customEmoteInfo(id);
+  if (own) return [own.art];
   const e = emoteInfo(id);
   return e ? artUrls(emoteArtGroup(id), e.picId) : [];
 }
 
 /**
- * URL of an emote's official art (the first of emoteArtUrls), or null.
- * @param {string} id official emoji id
+ * URL of an emote's art (the first of emoteArtUrls), or null.
+ * @param {string} id an official emoji id or one of ours
  */
 export function emoteArtUrl(id) {
   return emoteArtUrls(id)[0] || null;
@@ -78,7 +95,7 @@ export const emoteUiSprite = (name) => localAsset('ui/battle', name);
 
 /** Index of a theme in the wheel (0 when unknown). */
 export function themeIndex(themeId) {
-  const i = EMOTE_THEMES.findIndex((t) => t.themeId === themeId);
+  const i = EMOTE_WHEEL_THEMES.findIndex((t) => t.themeId === themeId);
   return i < 0 ? 0 : i;
 }
 
@@ -90,11 +107,11 @@ export function lastThemeIndex() {
 
 /** Remember the theme of a sent emote. */
 export function rememberTheme(themeId) {
-  if (EMOTE_THEMES.some((t) => t.themeId === themeId)) savePref(PREF_THEME, themeId);
+  if (EMOTE_WHEEL_THEMES.some((t) => t.themeId === themeId)) savePref(PREF_THEME, themeId);
 }
 
 /** Clamp a page index into the wheel. */
-export const clampPage = (i) => Math.max(0, Math.min(EMOTE_THEMES.length - 1, Math.trunc(Number(i)) || 0));
+export const clampPage = (i) => Math.max(0, Math.min(EMOTE_WHEEL_THEMES.length - 1, Math.trunc(Number(i)) || 0));
 
 /**
  * Page change for a finished horizontal drag / swipe: -1 (previous), +1 (next) or 0.
@@ -194,7 +211,7 @@ export function EmoteBubble({ id, class: cls, ttl = EMOTE_BUBBLE_MS, at }) {
   const life = Math.max(300, Number(ttl) || EMOTE_BUBBLE_MS);
   const [age] = useState(() => bubbleAge(at, Date.now(), life)); // fixed at mount: the CSS animation runs from there
   const bg = emoteUiSprite('emoji_bubble_bkg');
-  const e = emoteInfo(id);
+  const e = wheelEmoteInfo(id);
   const style = [`--ebubble-ttl:${life}ms`, age && `--ebubble-age:${Math.round(age)}ms`, bg && `--ebubble-bg:url("${bg}")`].filter(Boolean).join(';');
   return html`<div class=${cx('ebubble', bg && 'has-sprite', cls)} style=${style} role="img"
     aria-label=${e ? t(e.label) : t('表情')} data-emote=${e ? e.id : ''}>
@@ -258,7 +275,7 @@ export function EmoteWheel({ onSend, open, onToggle, disabled = false, cooldownM
 
   const send = (id) => {
     if (swallowClick.current) { swallowClick.current = false; return; }
-    const e = emoteInfo(id);
+    const e = wheelEmoteInfo(id);
     const now = Date.now();
     if (!e || cooling || disabled || cooldownLeft(lastSentAt, now, cooldownMs) > 0) return;
     lastSentAt = now;
@@ -281,7 +298,7 @@ export function EmoteWheel({ onSend, open, onToggle, disabled = false, cooldownM
     const off = e.clientX - d.x0;
     if (!d.moved && Math.abs(off) < DRAG_SLOP_PX) return;
     if (!d.moved) { d.moved = true; try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ } }
-    const edge = (off > 0 && live.current.page === 0) || (off < 0 && live.current.page === EMOTE_THEMES.length - 1);
+    const edge = (off > 0 && live.current.page === 0) || (off < 0 && live.current.page === EMOTE_WHEEL_THEMES.length - 1);
     setDx(edge ? off / 3 : off); // rubber band at the first / last page
   };
   const endDrag = (e, cancelled) => {
@@ -302,7 +319,7 @@ export function EmoteWheel({ onSend, open, onToggle, disabled = false, cooldownM
     if (step) go(live.current.page + step);
   };
 
-  const theme = EMOTE_THEMES[clampPage(page)];
+  const theme = EMOTE_WHEEL_THEMES[clampPage(page)];
   const btnSprite = emoteUiSprite(disabled || cooling ? 'emoji_btn_disable' : 'emoji_btn');
   const panelBg = emoteUiSprite('emoji_bkg');
   const cellBg = emoteUiSprite('emoji_cell_bkg');
@@ -325,10 +342,10 @@ export function EmoteWheel({ onSend, open, onToggle, disabled = false, cooldownM
         </div>
       </div>
       <button type="button" class="ewheel__nav is-prev" aria-label=${t('上一组表情')} disabled=${page <= 0} onClick=${() => go(page - 1)}><${GIcon} name="chevronLeft" /></button>
-      <button type="button" class="ewheel__nav is-next" aria-label=${t('下一组表情')} disabled=${page >= EMOTE_THEMES.length - 1} onClick=${() => go(page + 1)}><${GIcon} name="chevronRight" /></button>
+      <button type="button" class="ewheel__nav is-next" aria-label=${t('下一组表情')} disabled=${page >= EMOTE_WHEEL_THEMES.length - 1} onClick=${() => go(page + 1)}><${GIcon} name="chevronRight" /></button>
       <div class="ewheel__dots" role="tablist" aria-label=${t('表情主题')}>
-        ${EMOTE_THEMES.map((th, i) => html`<button key=${th.themeId} type="button" role="tab" class=${cx('ewheel__dot', i === page && 'is-on')}
-          aria-selected=${i === page ? 'true' : 'false'} aria-label=${`${t(th.name)} ${i + 1}/${EMOTE_THEMES.length}`} onClick=${() => go(i)}></button>`)}
+        ${EMOTE_WHEEL_THEMES.map((th, i) => html`<button key=${th.themeId} type="button" role="tab" class=${cx('ewheel__dot', i === page && 'is-on')}
+          aria-selected=${i === page ? 'true' : 'false'} aria-label=${`${t(th.name)} ${i + 1}/${EMOTE_WHEEL_THEMES.length}`} onClick=${() => go(i)}></button>`)}
       </div>
     </div>` : null}
   </div>`;

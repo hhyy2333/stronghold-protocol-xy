@@ -375,6 +375,12 @@ export function HexOverlay({ hex, enemy = [], own = [], busyIdx = null, onPick, 
   if (!hex || !hex.myOffer.length) return null;
   const picked = hex.myPick;
   const waiting = picked == null;
+  /**
+   * 这一批有几张（普瑞赛斯 业主 2026-11-16「选择协议源石时变成5选1」: 5 instead of the official three）。The prompt line and
+   * the batch-reroll label both read the LIVE length of the offer rather than a constant 3, so a widened offer never
+   * claims to be a 三选一.
+   */
+  const offerCount = hex.myOffer.length;
   // 整批刷新（header 那颗）与单张刷新（每张卡角上）各有各的次数：整批仍是一次/局，单张是**每张卡各一次**
   // （业主 2026-10-20「单个刷新应该3个都能刷一次」）。
   //
@@ -428,7 +434,7 @@ export function HexOverlay({ hex, enemy = [], own = [], busyIdx = null, onPick, 
       <header class="spov__head">
         <div class="spov__titles">
           <${MicroLabel} tone="gold">${t('PROTOCOL // 协议源石')}</${MicroLabel}>
-          <h2 class="spov__title hxov__title"><span class="hx-glitch" data-text=${t('协议源石')}>${t('协议源石')}</span><span class="spov__bar">|</span><span class="spov__desc">${waiting ? t('从三枚协议源石中选择一枚') : t('已选择')}</span></h2>
+          <h2 class="spov__title hxov__title"><span class="hx-glitch" data-text=${t('协议源石')}>${t('协议源石')}</span><span class="spov__bar">|</span><span class="spov__desc">${waiting ? t('从 {n} 枚协议源石中选择一枚', { n: offerCount }) : t('已选择')}</span></h2>
           <p class="spov__sub">${hex.exclusive ? t('盟约专属协议 · 只出现已激活盟约的专属协议源石') : ''}${hex.exclusive ? ' · ' : ''}${hex.untimed ? t('选择一项（无时间限制）') : t('倒计时结束后仍未选定将自动分配')}${waiting ? t(' · 点击卡牌选中，再次点击确认') : ''}</p>
         </div>
         <div class="spov__turn">
@@ -437,7 +443,7 @@ export function HexOverlay({ hex, enemy = [], own = [], busyIdx = null, onPick, 
               title=${armedName ? t('确认选择「{armedName}」（再次点击卡牌亦可）', { armedName }) : t('确认选择')}
               onClick=${() => tap({ idx: armed })}>${t('确认选择')}<//>` : null}
           ${hex.myRerolls > 0 ? html`<button type="button" class="toolbtn toolbtn--amber hxov__reroll" disabled=${!canReroll} data-testid="hex-reroll"
-            aria-label=${t('刷新全部三张')} title=${rerollLabel}
+            aria-label=${t('刷新全部 {n} 张', { n: offerCount })} title=${rerollLabel}
             onClick=${() => { if (canReroll) { setArmed(null); onReroll(); } }}>
             <${Img} src=${refreshIconUrl()} class="toolbtn__img" fallback=${html`<${Icon} name="refresh" />`} />
             <span>${t('刷新')}</span>
@@ -446,10 +452,10 @@ export function HexOverlay({ hex, enemy = [], own = [], busyIdx = null, onPick, 
           ${hex.untimed ? null : html`<${Countdown} deadline=${hex.turnDeadline} total=${hex.timerSec || undefined} size="sm" />`}
         </div>
       </header>
-      <div class="spov__grid spov__grid--3">
+      <div class=${cx('spov__grid', offerCount <= 3 ? 'spov__grid--3' : 'spov__grid--wide')}>
         ${hex.myOffer.map((c) => html`<${HexCard} key=${`${c.id}:${c.idx}`} hex=${c}
           armed=${armed === c.idx} picked=${picked === c.idx} faded=${picked != null && picked !== c.idx}
-          busy=${busyIdx === c.idx} vanishing=${vanishIdx === c.idx} vanishDir=${c.idx} onClick=${() => tap(c)}
+          busy=${busyIdx === c.idx} vanishing=${vanishIdx === c.idx} vanishDir=${c.idx % 3} onClick=${() => tap(c)}
           onReroll=${canRerollSlot(c.idx) ? () => cardReroll(c.idx) : null}
           rerollTitle=${t('只刷新这一张')} />`)}
       </div>

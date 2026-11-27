@@ -291,6 +291,9 @@
 .bpop__facts { display: flex; gap: .16rem; font-size: calc(.15 * var(--t)); color: var(--text-lo); }
 .bpop__facts b { color: #fff; font-size: calc(.18 * var(--t)); }
 .bpop__facts small { font-size: calc(.12 * var(--t)); }
+/* 盟约弹窗：「层数 N」+「+M」—— M 是临时层数（官方的金色加号） */
+.bpop__facts .num.is-temp { color: var(--gold-2); }
+.bpop__temp { margin-left: .06rem; color: var(--gold-2); font-size: calc(.16 * var(--t)); }
 .bpop__off { margin: .08rem 0 0; font-size: calc(.14 * var(--t)); color: var(--text-lo); border-left: 2px solid rgba(255, 255, 255, .2); padding-left: .08rem; }
 .bpop__tiers { display: flex; gap: .06rem; }
 .bpop__tier { display: flex; align-items: baseline; gap: .02rem; padding: .02rem .12rem; border: 1px solid var(--line-2); color: var(--text-dim); font-size: calc(.13 * var(--t)); }
@@ -586,6 +589,21 @@ button.bpop__harmony:hover { border-style: solid; color: #fff; }
 /* ---- the temp overflow row's notice (ui/underframe.js TempRowNotice, user playtest #3 item 3): a dashed red frame
    around 临时整备区 and a label at its end. Over the field, under every HUD panel (.gm__hud z 3), never takes the
    pointer (the pieces under it stay draggable). ---- */
+/* act3 的【装备专用整备区】（业主 2026-11-11）：整备区行左侧的标题 + 右侧的「+N」溢出角标（ui/itemBench.js） */
+.itembench { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
+.itembench * { pointer-events: none; }
+.itembench__label {
+  position: absolute; white-space: nowrap;
+  font-size: .13rem; letter-spacing: .08em; color: rgba(176, 204, 255, .78);
+  padding: .01rem .06rem; border-left: 2px solid rgba(120, 168, 255, .55); background: rgba(8, 14, 22, .55);
+}
+.itembench__badge {
+  position: absolute; transform: translate(0, -50%); display: grid; place-items: center;
+  min-width: .34rem; height: .26rem; padding: 0 .08rem;
+  font-family: var(--font-num); font-weight: 700; font-size: .15rem; color: #e2ecff;
+  background: rgba(38, 74, 136, .85); border: 1px solid rgba(126, 172, 255, .72);
+  box-shadow: 0 0 .14rem rgba(56, 112, 208, .35);
+}
 .tempnote { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
 .tempnote * { pointer-events: none; }
 .tempnote__frame { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
@@ -926,6 +944,10 @@ button.bpop__harmony:hover { border-style: solid; color: #fff; }
    crowding the title (and the card's own corner control sat in that gap). The grid keeps its geometry and only gains
    breathing room above it — the same value on a phone, scaled by the same rem the rest of the overlay uses. */
 .hxov .spov__grid--3 { grid-template-columns: repeat(3, minmax(0, 4.3rem)); grid-template-rows: auto; gap: .3rem; margin-top: .42rem; }
+/* 普瑞赛斯 (业主 2026-11-16「选择协议源石时变成5选1」): five cards instead of three. The batch keeps the same single
+   row on the same three-column overlay width — the grid holds five equal columns, so the cards scale down together
+   instead of falling back to the portrait slivers the old 3-card rule was written against. */
+.hxov .spov__grid--wide { grid-template-columns: repeat(5, minmax(0, 1fr)); grid-template-rows: auto; gap: .22rem; margin-top: .42rem; }
 
 /* the compact card of the enemy rows (top bar / 敌方情报 tab / the overlay footer): a miniature of the same card —
    the tier's 阶位 art, like the full card and the effects tile. The chip used to keep the mod's rune plate "because the
@@ -990,6 +1012,8 @@ button.bpop__harmony:hover { border-style: solid; color: #fff; }
   .hxcard__name { font-size: calc(.23 * var(--t)); }
   .hxcard__desc { font-size: calc(.17 * var(--t)); -webkit-line-clamp: 4; }
   .hxov .spov__grid--3 { grid-template-columns: repeat(3, minmax(0, 3.6rem)); gap: .2rem; margin-top: .26rem; }
+  /* 5 张的那一批在手机上同样收窄（普瑞赛斯），与上面那条同一个理由 */
+  .hxov .spov__grid--wide { gap: .14rem; margin-top: .26rem; }
   /* the tier face is landscape and short; on a phone the grid may have to scroll rather than clip the effect text */
   .hxcard.has-tier .hxcard__desc { font-size: calc(.16 * var(--t)); -webkit-line-clamp: 3; }
   .hxov__foot { gap: .08rem .14rem; padding-top: .1rem; }

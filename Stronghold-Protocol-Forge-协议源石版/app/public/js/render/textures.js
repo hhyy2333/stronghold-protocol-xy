@@ -51,7 +51,7 @@ const PROC_UNIT = 112;
 export const MATERIALS = [
   'road', 'road2', 'road3', 'roadN', 'roadN2', 'floor', 'floor2', 'preview', 'wall', 'wallSide', 'forbid', 'forbid2', 'forbidSide',
   'sep', 'sepSide', 'fence', 'fenceSide', 'start', 'end', 'telin', 'telout', 'hand', 'temp', 'benchSide', 'benchSideTemp', 'mire',
-  'smog', 'deepsea', 'infection', 'infection2', 'cliff', 'blank', 'lowSide', 'margin',
+  'smog', 'deepsea', 'infection', 'infection2', 'cliff', 'blank', 'lowSide', 'margin', 'speedup',
   // high-ground plates by connectivity (horizontal strip L/M/R, vertical strip B(near)/VM/T(far); 'wall' = single)
   'wallL', 'wallM', 'wallR', 'wallB', 'wallVM', 'wallT',
   // textured props
@@ -384,6 +384,24 @@ const MAT_DRAW = {
   },
   infection(ctx, x, y, s, r) { floorBase(ctx, x, y, s, r); originiumOverlay(ctx, x, y, s, false); },
   infection2(ctx, x, y, s, r) { floorBase(ctx, x, y, s, r); originiumOverlay(ctx, x, y, s, true); },
+  /**
+   * 加速地板 (act3 tile_speedup): a ribbed travelator deck with mint chevrons, so the tile reads as "this one moves
+   * you" at a glance and in the accent the board already uses for its own favourable markers (COLORS.mint).
+   */
+  speedup(ctx, x, y, s, r) {
+    bevelTile(ctx, x, y, s, { light: '#3c4b52', dark: '#2a363c', seamColor: '#141d21', hi: 'rgba(120,230,200,0.16)' });
+    ctx.fillStyle = 'rgba(10,16,19,0.5)';
+    for (let k = 0; k < 7; k++) ctx.fillRect(x + 10, y + 12 + k * ((s - 24) / 7), s - 20, 3);
+    const cx = x + s / 2, cy = y + s / 2, u = s * 0.11;
+    ctx.strokeStyle = 'rgba(90,240,205,0.9)'; ctx.lineWidth = Math.max(2, s * 0.035); ctx.lineCap = 'round';
+    for (let k = -1; k <= 1; k += 2) {
+      const ox = cx + k * u * 1.55;
+      ctx.beginPath();
+      ctx.moveTo(ox - u * 0.7, cy - u); ctx.lineTo(ox + u * 0.1, cy); ctx.lineTo(ox - u * 0.7, cy + u);
+      ctx.stroke();
+    }
+    speckle(ctx, x + 6, y + 6, s - 12, s - 12, r, 90, ['rgba(120,230,200,0.10)', 'rgba(0,0,0,0.12)']);
+  },
   cliff(ctx, x, y, s) {
     const g = ctx.createLinearGradient(x, y, x, y + s);
     g.addColorStop(0, 'rgba(70,80,86,1)'); g.addColorStop(0.08, 'rgba(38,45,49,1)'); g.addColorStop(1, 'rgba(10,13,14,0)');

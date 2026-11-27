@@ -29,7 +29,7 @@ import { useGameData, BandIcon, RichText, PlayerAvatar, LpTower, Sprite } from '
 import { StepHeader, ExitModal } from '../ui/matchChrome.js';
 import { MatchInfoDialog, matchInfoModel } from '../ui/matchInfo.js';
 import { actions, act } from '../ui/gameActions.js';
-import { normalizeDraft, sortedPlayers } from '../ui/gameLogic.js';
+import { normalizeDraft, sortedPlayers, pregameStepCount, pregameStepIndex } from '../ui/gameLogic.js';
 import { useStore } from '../store.js';
 import { data } from '../data.js';
 import { audio } from '../audio.js';
@@ -37,6 +37,7 @@ import { modeOffBonds, bandOffBonds, bandOffLine } from '../ui/gameLogic.js';
 import { t, tParts, tName } from '../../../shared/i18n.js';
 // the draft's duplicate switch: data/config.json bandDraft.duplicatesAllowed, one definition for the server and the client
 import { BAND_DRAFT_DEFAULTS } from '../../../shared/bandDraft.js';
+import { PHASE } from '../../../shared/constants.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
 
@@ -156,6 +157,7 @@ export function autoPickBand(sel, { bands, taken, myPick = null, defaultId = DEF
   if (sel && !has(sel) && list.some((b) => b.bandId === sel)) return sel;
   return timeoutBand(list, taken, defaultId, { duplicatesAllowed: dup });
 }
+
 
 /**
  * The tip under the co-op draft order: the one skip, the turn clock and what a turn that runs out assigns me (the
@@ -295,7 +297,7 @@ export function BandDraftScreen() {
 
   return html`<div class="screen draft">
     <div class="brief__bg" aria-hidden="true"></div>
-    <${StepHeader} step=${2} of=${2} title=${t('选择策略')} micro="STRATEGY // BAND CHECK" pub=${clock ? { ...pub, deadline: clock.deadline } : { ...pub, deadline: 0 }}
+    <${StepHeader} step=${pregameStepIndex(gd.config, 'BAND_DRAFT')} of=${pregameStepCount(gd.config)} title=${t('选择策略')} micro="STRATEGY // BAND CHECK" pub=${clock ? { ...pub, deadline: clock.deadline } : { ...pub, deadline: 0 }}
       total=${clock ? clock.total : null} onExit=${() => setExit(true)} />
     <main class="draft__main">
       <aside class="draft-order">

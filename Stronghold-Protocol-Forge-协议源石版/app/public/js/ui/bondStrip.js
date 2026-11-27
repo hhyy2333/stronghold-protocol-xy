@@ -81,8 +81,8 @@ export const BondStrip = modComponent('game.bondStrip', function BondStrip({ bon
       const next = nextThreshold(b.count ?? 0, th);
       return html`<div key=${b.bondId} role="listitem" data-bond=${b.bondId} data-harmony=${b.harmony > 0 ? b.harmony : null}
           class=${cx('bslot', b.active && 'is-active', openId === b.bondId && 'is-open')}>
-        <${BondDisc} name=${rec?.name || b.bondId} icon=${bondIconUrl(m, b.bondId)} layers=${rec?.noStack ? undefined : b.layers ?? 0}
-          tier=${b.tier ?? 0} maxTier=${Math.max(1, th.length)} active=${!!b.active} size="sm" showName=${true}
+        <${BondDisc} name=${rec?.name || b.bondId} icon=${bondIconUrl(m, b.bondId)} layers=${rec?.noStack ? undefined : totalLayers(b)}
+          total=${tempOf(b)} tier=${b.tier ?? 0} maxTier=${Math.max(1, th.length)} active=${!!b.active} size="sm" showName=${true}
           layersDisabled=${layersDisabled} onClick=${() => onOpen(b.bondId)}
           title=${`${rec?.name || b.bondId} ${b.count ?? 0}/${next ?? th[th.length - 1] ?? '-'}${b.harmony > 0 ? t('（含调和 +{harmony}）', { harmony: b.harmony }) : ''}`} />
         <span class=${cx('bslot__count', 'num', next == null && 'is-max')}>${b.count ?? 0}<small>/${next ?? th[th.length - 1] ?? '-'}</small></span>
@@ -92,6 +92,11 @@ export const BondStrip = modComponent('game.bondStrip', function BondStrip({ bon
   </div>`;
   return layersDisabled ? html`<${Tooltip} text=${t('层数叠加已禁用')} placement="bottom">${strip}<//>` : strip;
 });
+
+/** 该盟约的临时层数（官方「击倒叠层」叠出来、不进固定层数的那些；runner 的 bondTemp）。 */
+const tempOf = (b) => Math.max(0, Math.floor(Number(b && b.temp) || 0));
+/** 格子上显示的总层数 = 固定层数 + 临时层数（官方：有临时层时数字变金色）。 */
+const totalLayers = (b) => (Number(b && b.layers) || 0) + tempOf(b);
 
 /**
  * Bond detail popup.
@@ -112,6 +117,10 @@ export function BondPopup({ bondId, entry, priv, banned = [], onClose, onMember,
   if (!b) return null;
   const count = entry?.count ?? 0;
   const layers = entry?.layers ?? 0;
+  // 临时层数（官方「击倒叠层」）：效果按**总层数**算（sim 的 effectiveLayers = 固定 + 临时），
+  // 弹窗里把两者分开写：「层数 55」＋「+122」。
+  const tempLayers = tempOf(entry);
+  const showLayers = layers + tempLayers;
   const th = Array.isArray(entry?.thresholds) && entry.thresholds.length ? entry.thresholds : b.thresholds || [];
   const tier = off ? 0 : entry?.tier ?? bondTier(count, th, b.maxCount);
   const active = !off && (entry ? !!entry.active : tier > 0);
@@ -148,7 +157,7 @@ export function BondPopup({ bondId, entry, priv, banned = [], onClose, onMember,
         <h3 class="bpop__name">${b.name}</h3>
         <div class="bpop__facts">
           ${off ? null : html`<span>${t('在场')} <b class="num">${count}</b>${next != null ? html`<small class="num">/${next}</small>` : null}${countsHand ? html`<small>${t('（含整备区）')}</small>` : null}${harmony ? html`<small class="bpop__hnote" data-harmony=${harmony}>${t('（含{harmonyName} +{harmony}）', { harmonyName, harmony })}</small>` : null}</span>`}
-          ${b.noStack ? html`<span>${t('层数不显示')}</span>` : html`<span>${t('层数')} <b class="num t-mint">${layers}</b></span>`}
+          ${b.noStack ? html`<span>${t('层数不显示')}</span>` : html`<span data-temp=${entry?.temp > 0 ? entry.temp : null}>${t('层数')} <b class="num${entry?.temp > 0 ? ' is-temp' : ' t-mint'}">${layers}</b>${entry?.temp > 0 ? html`<b class="bpop__temp num">+${entry.temp}</b>` : null}</span>`}
           <span class=${active ? 't-mint' : 't-lo'}>${active ? (th.length > 1 ? t('已激活 · {tier} 阶', { tier }) : t('已激活')) : off ? t('本局禁用') : t('未激活')}</span>
         </div>
       </div>
@@ -158,8 +167,8 @@ export function BondPopup({ bondId, entry, priv, banned = [], onClose, onMember,
       ${th.map((n, i) => html`<span key=${i} class=${cx('bpop__tier', i < tier && 'is-on')}><b class="num">${n}</b><small>${b.maxCount != null ? t('名及以下') : tc('bond-threshold', '名')}</small></span>`)}
     </div>
     ${hasNow ? html`<section class="bpop__sec bpop__sec--now">
-      <h4>${t('当前效果')} ${b.noStack ? null : html`<small class="num">${t('（{layers} 层）', { layers })}</small>`}</h4>
-      <${RichText} as="p" text=${formatBondEffect(b, layers)} class="bpop__desc" />
+      <h4>${t('当前效果')} ${b.noStack ? null : html`<small class="num">${t('（{layers} 层）', { layers: showLayers })}</small>`}</h4>
+      <${RichText} as="p" text=${formatBondEffect(b, showLayers)} class="bpop__desc" />
     </section>` : null}
     <section class="bpop__sec">
       <h4>${t('盟约效果')}</h4>

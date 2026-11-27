@@ -195,6 +195,9 @@ function buildState() {
     stats: { dmgDealt: 184230, kills: 96, leaks: 3, gold: 58, refreshes: 11, merges: 3 },
   };
   if (VARIANTS.has('loadout')) priv.loadout = mockLoadout(board, slots);
+  // 策略指令（?variant=command）：默认给「电气化！」—— SHOP_SLOT / EQUIP 那条，业主 2026-11-14 报「拖拽不了」
+  // 的那条。&cmd=chess 换成干员形态、&cmd=tile 换成地块形态，三个形态各有一条 e2e。
+  if (VARIANTS.has('command')) priv.command = mockCommand(priv, VARIANTS);
   if (VARIANTS.has('reward')) {
     priv.shop.rewardOffer = { tier: 5, slots: shuffle(visibleChess(5)).slice(0, 3).map((c) => ({ kind: 'chess', id: c.chessId, price: 0, sold: false })) };
   }
@@ -216,6 +219,9 @@ function buildState() {
   };
   if (VARIANTS.has('boss') || VARIANTS.has('bossR')) pub.round = pub.bossRound;
   S = { stage, pub, priv, layers: {}, battle: null, pool, requests: [] };
+  // E2E 钩子：把 mock 服务端（含它记下的每一条 C2S）暴露给无头测试 —— 它的传输层是内存函数、
+  // 不是 HTTP，所以测试抓不到网络请求，只能读这里。
+  if (typeof window !== 'undefined') window.__mockS = S;
 }
 
 /**
@@ -755,6 +761,17 @@ async function mockRequest(t, f = {}) {
       store.set({ room: { ...room, spectators: room.spectators.filter((x) => x.playerId !== f.playerId) } });
       return {};
     }
+    // 策略指令：真实服务端是 regimenCommands.useRegimenCommand（阶段 + available + 目标形态三重门）。
+    // 这里只按 mock 能判的那几条守：休整期、未就绪、且这条指令真的在 —— 原来写的是从未定义过的
+    // commandOnly()，于是每次 g.command 都在 requests.push 之后抛 ReferenceError：请求被记下了
+    // （所以 E2E 看起来是通过的），但次数不递减、界面也不刷新。
+    case 'g.command': {
+      prepOnly();
+      if (!p.command) fail('BAD_TARGET');
+      if (p.command.available === false) fail('BAD_TARGET');
+      p.command.remaining = Math.max(0, (p.command.remaining ?? 0) - 1);
+      refreshPrivate(); return {};
+    }
     default: return {};
   }
 }
@@ -847,3 +864,29 @@ async function boot() {
     hurtDevice: (i, dmg) => S?.battle?.hurtDevice?.(i, dmg) ?? false };
 }
 boot().catch((err) => console.error('[mock] boot failed', err));
+
+/**
+ * 一条可用的策略指令（m.private.command 的形状，见 server/match/regimenCommands.js commandView）。
+ * @param {any} priv @param {Set<string>} variants
+ */
+function mockCommand(priv, variants) {
+  const kind = variants.has('cmdno') ? 'NO_TARGET'
+    : variants.has('cmdchess') ? 'COMMON_CHESS' : variants.has('cmdtile') ? 'MAP_TILE' : 'SHOP_SLOT';
+  const base = {
+    bandId: 'band_bldsk', bandName: '华法琳', name: '电气化！', effectId: 'aceffect_band_86',
+    desc: data.lookup('effects', 'aceffect_band_86')?.desc || '【电气化！】拖拽使用：选择调度中心的一件装备使其立刻销毁…',
+    targetType: kind, targetFilterType: kind === 'SHOP_SLOT' ? 'EQUIP' : null,
+    skillType: 'ACTIVE', skillAvailType: 'ROUND_RESET', remaining: 1, cost: 1, available: true, reason: '',
+    passive: false,
+  };
+  if (kind === 'COMMON_CHESS') { base.name = '全场聚焦'; base.bandName = '缪尔赛思'; base.targetFilterType = null; }
+  if (kind === 'MAP_TILE') { base.name = '溃心领域'; base.bandName = '妮芙'; base.targetFilterType = null; }
+  // NO_TARGET（?variant=cmdno）：天空盒「内部货源」那条 —— 业主 2026-11-15「天空盒策略点不了」。
+  // 它没有目标可拖，只能点按施放；两个字段换成它自己的，免得测试读到的说明与真实指令不符。
+  if (kind === 'NO_TARGET') {
+    base.bandId = 'band_price'; base.bandName = '天空盒'; base.name = '内部货源';
+    base.effectId = 'aceffect_band_73'; base.cost = 0;
+    base.desc = data.lookup('effects', 'aceffect_band_73')?.desc || '【内部货源】点击使用：下一件购买的装备价格-1（最多减至0）';
+  }
+  return base;
+}

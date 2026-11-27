@@ -18,6 +18,7 @@ import { useEffect, useState } from '../../vendor/hooks.module.js';
 import { html, Modal, Button, TierChip, MicroLabel } from './components.js';
 import { UnitThumb, RichText, GIcon } from './gameComponents.js';
 import { localAsset } from '../data.js';
+import { slotPolicy } from './gameLogic/bonds.js';
 import { t, tParts } from '../../../shared/i18n.js';
 
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
@@ -39,6 +40,11 @@ export function replaceRequest(ctx, intent, getChess = () => null, getItem = () 
   if (equipped.length < 2) return null;
   const rec = (id) => getItem(id) || null;
   const shown = getChess(target.id) || null;
+  // 对话框里那个「已满（used/cap）」的两个数：分母是**这名干员自己的**装备位上限（玩家级 priv.equipCap，
+  // 「暴躁铁皮」按基棋 id 的 4 在 ctx.capOf 里已经取过 max），分子按这一页的装备位策略数（plus 档变形同构体不占位）。
+  const slot = slotPolicy();
+  const cap = slot.slotCap(ctx?.capOf ? ctx.capOf(target) : ctx?.equipCap ?? 2);
+  const used = slot.slotsUsed(target.items, getItem);
   return {
     targetUid: target.uid,
     targetId: target.id,
@@ -48,6 +54,8 @@ export function replaceRequest(ctx, intent, getChess = () => null, getItem = () 
     golden: !!target.golden,
     item: { uid: item.uid, id: item.id, name: rec(item.id)?.name || t('装备') },
     options: equipped.map((it) => ({ uid: it.uid, id: it.id, name: rec(it.id)?.name || it.id })),
+    used,
+    cap,
   };
 }
 
@@ -113,13 +121,20 @@ export function EquipReplaceDialog({ request, getItem = () => null, busy = false
   const confirmIcon = localAsset('ui/battle', 'equip_replace_comfirm_icon');
   const swapIcon = localAsset('ui/battle', 'equip_replace_replace_icon');
   // A focused button owns Enter through its native click, including Cancel and the item options.
+  // 「已满」的分子/分母都按**这名干员自己的**上限写（暴躁铁皮是 4），不是数据里那个 2 —— 那两个数由 replaceRequest
+  // 从 ctx.capOf / slotPolicy().slotsUsed 算好放进 request（used / cap）；这里只负责显示。
   return html`<div class="eqr-host" style=${style} onKeyDown=${(e) => { if (e.key === 'Enter' && e.target?.tagName !== 'BUTTON' && chosen && !busy) { e.preventDefault(); onConfirm(chosen.uid); } }}>
     <${Modal} open=${true} tone="red" class="eqr" width="min(7.6rem, 96vw)" micro="EQUIPMENT · REPLACE" title=${t('替换装备')} onClose=${onCancel}
       actions=${html`
         <${Button} variant="secondary" data-sfx="back" icon="close" class="eqr__cancel" onClick=${onCancel}>${t('取消')}<//>
         <${Button} variant="danger" class="eqr__ok" disabled=${!chosen} loading=${busy} data-autofocus onClick=${() => chosen && onConfirm(chosen.uid)}>
           ${confirmIcon ? html`<img class="eqr__ok-icon" src=${confirmIcon} alt="" draggable=${false} />` : null}${t('确认替换')}<//>`}>
-      <p class="eqr__lead">${tParts('「{name}」的装备栏已满（2/2）。选择一件装备进行替换，{warn}。', { name: html`<b>${request.targetName}</b>`, warn: html`<b class="t-red">${t('被替换的装备将被销毁')}</b>` })}</p>
+      <p class="eqr__lead">${tParts('「{name}」的装备栏已满（{used}/{cap}）。选择一件装备进行替换，{warn}。', {
+        name: html`<b>${request.targetName}</b>`,
+        used: String(Number.isInteger(request.used) ? request.used : request.cap ?? 2),
+        cap: String(Number.isInteger(request.cap) ? request.cap : 2),
+        warn: html`<b class="t-red">${t('被替换的装备将被销毁')}</b>`,
+      })}</p>
       <div class="eqr__top">
         <div class="eqr__op" title=${request.targetName}>
           <span class="eqr__ava"><${UnitThumb} kind="chess" id=${request.targetId} golden=${request.golden} size="md" rec=${request.targetRec || null} /></span>

@@ -360,6 +360,11 @@
   text-shadow: 0 0 3px #000, 0 1px 2px #000, 0 0 6px #000;
   font-variant-numeric: tabular-nums;
 }
+/* 总层数里含**临时层数**时数字变金色（官方：击倒叠出来的临时层并进格子上的总数） */
+.bond__count.is-temp {
+  color: var(--gold-2);
+  text-shadow: 0 0 4px rgba(242, 189, 62, .55), 0 1px 2px #000, 0 0 6px #000;
+}
 .bond__name { font-size: calc(var(--disc) * .27); color: var(--text-md); text-shadow: 0 1px 2px #000; white-space: nowrap; }
 .bond.is-active .bond__name { color: var(--text-hi); }
 .bond.is-disabled .bond__core { filter: grayscale(1) brightness(.55); }

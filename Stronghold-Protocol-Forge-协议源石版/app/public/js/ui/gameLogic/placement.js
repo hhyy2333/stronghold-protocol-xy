@@ -181,7 +181,7 @@ export function effectiveStage(stage, overrides = {}, layout = null) {
 /**
  * Index every own piece by uid.
  * @param {any} priv m.private
- * @returns {Map<number, { piece:any, area:'board'|'hand'|'temp', row?:number, col?:number, idx?:number }>}
+ * @returns {Map<number, { piece:any, area:'board'|'hand'|'temp'|'itembench', row?:number, col?:number, idx?:number }>}
  */
 export function indexPieces(priv) {
   const map = new Map();
@@ -191,8 +191,12 @@ export function indexPieces(priv) {
   (Array.isArray(priv?.hand) ? priv.hand : []).forEach((p, idx) => {
     if (isObj(p) && Number.isInteger(p.uid)) map.set(p.uid, { piece: p, area: 'hand', idx });
   });
-  (Array.isArray(priv?.temp) ? priv.temp : []).forEach((p, idx) => {
-    if (isObj(p) && Number.isInteger(p.uid)) map.set(p.uid, { piece: p, area: 'temp', idx });
+  // act3（业主 2026-11-12「完全按官图」）：临时整备区不再占一行 ⇒ 那里的件不上桌：不索引，拖不到、也点不到。
+  // 规则与服务端不变（privateView.temp 仍有内容；Ready 仍被它挡；手牌有空位就自动移入）。
+  // act3 的【装备专用整备区】（业主 2026-11-11）：装备住 itemBench（可见格，idx = 列），干员的 hand / temp 不再装它们。
+  // itemTemp（隐藏溢出队列）没有格子，不上桌 —— 不索引，拖不到、也点不到。
+  (Array.isArray(priv?.itemBench) ? priv.itemBench : []).forEach((p, idx) => {
+    if (isObj(p) && Number.isInteger(p.uid) && idx < GEO.ITEM_SIZE) map.set(p.uid, { piece: p, area: 'itembench', idx });
   });
   return map;
 }
@@ -220,6 +224,19 @@ export function placementContext({ priv, stage, editable, field = 'normal', getC
   // item dropped on an operator carrying two popped the replace dialog instead of just attaching (owner report
   // 2026-10-18「整装待发好像不生效」). A priv without the field (an older server, a test's hand-made one) keeps 2.
   const equipCap = Number.isInteger(priv?.equipCap) && priv.equipCap > 0 ? priv.equipCap : 2;
+  /**
+   * 这名干员的装备位上限：`priv.equipCaps[基棋 id]` 优先，缺省是玩家级的 equipCap。
+   * 官方 act3 的「暴躁铁皮」（char_618_acrbot）是 equipSlotNum:4 的特殊干员 —— 只认 priv.equipCap 的话
+   * 它永远只有 2 格，第三件就会被判「已满」弹替换框（业主 2026-11-12 实测「怎么只能装2个装备」）。
+   * @param {any} piece 棋子（读 .id）
+   * @returns {number}
+   */
+  const capOf = (piece) => {
+    const id = piece && typeof piece.id === 'string' ? piece.id : null;
+    const base = id ? id.replace(/_b$/, '_a') : null;
+    const own = base && priv?.equipCaps ? priv.equipCaps[base] : null;
+    return Number.isInteger(own) && own > 0 ? Math.max(equipCap, own) : equipCap;
+  };
   const ov = stageOverrides(priv, getEffect);
   // the own normal board keeps the data's deploy tiles (with the terrain overrides folded in); the boss field of a
   // boss round's prep is read from the legend + its devices under the same overrides (server deploy map, field)
@@ -232,7 +249,7 @@ export function placementContext({ priv, stage, editable, field = 'normal', getC
   const goal = goalPointKeys(stage, field, L);
   // `moduleLevels` (data/moduleLevels.json): the 3 级模组 data for the player's own operators when the player owns
   // 【特限恢复】 (ownerRangeOf → deployedRecord) — null keeps every record at the data's own level.
-  return { priv, pieces, boardAt, handAt, deploy, goal, cap, count, field, editable: !!editable, getChess, getToken, getItem, backups, layout: L, equipCap, moduleLevels };
+  return { priv, pieces, boardAt, handAt, deploy, goal, cap, count, field, capOf, editable: !!editable, getChess, getToken, getItem, backups, layout: L, equipCap, moduleLevels };
 }
 
 /**
@@ -362,7 +379,7 @@ function unitAllowed(ctx, piece, row, col, owner = null) {
  *   board ← EQUIP item: equip the chess on that tile. board ← MAGIC (Arts): used on that tile.
  * @param {ReturnType<typeof placementContext>} ctx
  * @param {number} uid
- * @param {{area:'board',row:number,col:number}|{area:'hand',idx:number}|{area:'outside'}} target
+ * @param {{area:'board',row:number,col:number}|{area:'hand',idx:number}|{area:'itembench',idx:number}|{area:'outside'}} target
  * @returns {{ ok: boolean, action?: 'move'|'swap'|'orient'|'equip'|'art', reason?: string, code?: string }}
  */
 export function canPlace(ctx, uid, target) {
@@ -373,6 +390,16 @@ export function canPlace(ctx, uid, target) {
   if (!isObj(target)) return no('BAD_TILE', t('无法部署在该位置'));
   const piece = src.piece;
   const isMagic = piece.kind === 'item' && ctx.getItem(piece.id)?.itemType === 'MAGIC';
+
+  // 装备专用整备区（GEO.ITEM_ROW，GEO.ITEM_SIZE 格）：只能放装备，而且只放「它已经在那儿」这一种情况 —— 列由服务端按
+  // 第一个空格分配（PlayerState.stowItem），g.move 不认 itembench（契约：不加新 intent），所以换位在客户端不发任何意图。
+  if (target.area === 'itembench') {
+    const idx = target.idx;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= GEO.ITEM_SIZE) return no('BAD_TILE', t('无法放置在该位置'));
+    if (piece.kind !== 'item') return no('BAD_TILE', t('无法放置在该位置'));
+    if (src.area === 'itembench' && src.idx === idx) return no('ALREADY', t('位置未变化'));
+    return no('NO_MOVE', t('装备整备区的顺序由系统安排'));
+  }
 
   if (target.area === 'hand') {
     const idx = target.idx;
@@ -477,7 +504,7 @@ export function equipReplaces(ctx, uid, targetPiece) {
   const rec = ctx.getItem(ctx.pieces.get(uid)?.piece?.id);
   const slot = slotPolicy();
   if (slot.isSlotless(rec)) return false;
-  if (slot.slotsUsed(targetPiece.items, ctx.getItem) < slot.slotCap(ctx.equipCap ?? 2)) return false;
+  if (slot.slotsUsed(targetPiece.items, ctx.getItem) < slot.slotCap(ctx.capOf ? ctx.capOf(targetPiece) : ctx.equipCap ?? 2)) return false;
   if (!consumedOnEquip(rec)) return !equipMerges(ctx, uid);
   const promotes = Array.isArray(rec.buffs) && rec.buffs.some((b) => PROMOTE_KEYS.has(b?.key));
   return !(promotes && targetPiece.golden);
@@ -551,8 +578,8 @@ export function dropIntent(ctx, uid, target) {
 
 /**
  * Why a drag released over the field was refused (null when there is nothing to say): the canPlace reason for a
- * board tile / hand slot, a generic line for other tiles of the own board rows (lanes, blocked tiles) and the
- * temporary bench. Releasing on the piece's own slot or far from the board says nothing.
+ * board tile / hand slot, a generic line for other tiles of the own board rows (lanes, blocked tiles), the temporary
+ * bench and the act3 equipment bench. Releasing on the piece's own slot or far from the board says nothing.
  * @param {ReturnType<typeof placementContext>} ctx
  * @param {number} uid
  * @param {{row:number, col:number, area?:string|null, idx?:number}|null} tile last hovered tile (render tileHover)
@@ -560,10 +587,16 @@ export function dropIntent(ctx, uid, target) {
  */
 export function dropFailureReason(ctx, uid, tile) {
   if (!ctx?.editable || !ctx.pieces?.get(uid) || !isObj(tile)) return null;
+  if (tile.area === 'temp') return ctx.pieces.get(uid).area === 'temp' ? null : t('临时整备区无法放入单位');
+  if (tile.area === 'itembench') {
+    // 落回自己那一格：不吭声；落到别的整备格：说一句（列由服务端分配，见 canPlace）
+    const src = ctx.pieces.get(uid);
+    const idx = Number.isInteger(tile.idx) ? tile.idx : tile.col;
+    return src.area === 'itembench' && src.idx === idx ? null : t('装备整备区的顺序由系统安排');
+  }
   let target = null;
   if (tile.area === 'board') target = { area: 'board', row: tile.row, col: tile.col };
   else if (tile.area === 'hand') target = { area: 'hand', idx: Number.isInteger(tile.idx) ? tile.idx : tile.col };
-  else if (tile.area === 'temp') return ctx.pieces.get(uid).area === 'temp' ? null : t('临时整备区无法放入单位');
   else if (Number.isInteger(tile.row) && tile.row >= GEO.FIELD.r0 && tile.row <= GEO.FIELD.r1) return t('无法部署在该位置');
   else return null;
   const res = canPlace(ctx, uid, target);

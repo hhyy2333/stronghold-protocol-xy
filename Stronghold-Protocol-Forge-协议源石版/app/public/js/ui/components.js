@@ -209,12 +209,12 @@ export function TierChip({ tier, golden = false, size = 'md', class: cls }) {
 
 /**
  * Bond disc: round glyph disc with segmented tier ring, stack count and name.
- * @param {{ name?: string, icon?: string, count?: number, layers?: number, tier?: number, maxTier?: number,
+ * @param {{ name?: string, icon?: string, count?: number, layers?: number, total?: number, tier?: number, maxTier?: number,
  *   active?: boolean, disabled?: boolean, layersDisabled?: boolean, size?: 'sm'|'md'|'lg', showName?: boolean,
  *   onClick?: Function, class?: string, title?: string }} props
  */
 export function BondDisc({
-  name = '', icon, count, layers, tier = 0, maxTier = 3, active = false, disabled = false, layersDisabled = false,
+  name = '', icon, count, layers, total, tier = 0, maxTier = 3, active = false, disabled = false, layersDisabled = false,
   size = 'md', showName = true, onClick, class: cls, title,
 }) {
   // Remember which URL failed (a per-URL flag can't race a reset effect).
@@ -243,7 +243,7 @@ export function BondDisc({
           ? html`<img class="bond__icon" src=${icon} alt="" draggable=${false} onError=${() => setBadSrc(icon)} />`
           : html`<span class="bond__glyph">${glyph}</span>`}
       </span>
-      ${stack != null ? html`<span class="bond__count">${stack}</span>` : null}
+      ${stack != null ? html`<span class=${cx('bond__count', total > 0 && 'is-temp')}>${stack}</span>` : null}
       ${disabled ? html`<span class="bond__ban" aria-label=${t('禁用')}><${Icon} name="close" /></span>` : null}
     </span>
     ${showName && name ? html`<span class="bond__name">${name}</span>` : null}

@@ -28,7 +28,7 @@ import {
   SKINS_KEY, skinsStore, availableSkins, hasSkinChoices, chosenSkin, setSkin, clearSkin,
   installAppearanceSync,
 } from './skins.js';
-import { appearanceFirstEnabled } from './portraitChain.js';
+import { appearanceFirstEnabled, localArtUrl, localManifestOf } from './portraitChain.js';
 import { installBuiltinSkinProvider } from './skinProvider.js';
 import { t } from '../../../shared/i18n.js';
 
@@ -43,7 +43,13 @@ const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
  */
 function ownRow(charId, manifest) {
   const rec = isObj(manifest) && isObj(manifest.chars) ? manifest.chars[charId] : null;
-  const art = rec ? str(rec.portrait) || str(rec.avatar) : null;
+  // 自制美术（docs/CUSTOM-ART.md）：**只在自选池**的原创干员（结城理 / 丰川祥子）清单里没有
+  // `portrait` / `avatar`，只有 `portraitLocal` / `avatarLocal` 元数据。只读静态字段 ⇒ 时装选择器里
+  // 「默认」那一格是空的（业主 2026-11-19「有些素材干员立绘又消失了」）。与 portraitChain 同一条判据：
+  // 本机覆盖层优先、静态值兜底；没有 local 清单时这一层不存在，与从前逐字相同。
+  const local = localManifestOf();
+  const art = (rec ? localArtUrl(local, rec.portraitLocal) || localArtUrl(local, rec.avatarLocal)
+    || str(rec.portrait) || str(rec.avatar) : null) || null;
   return { id: '', own: true, name: '', series: null, pack: '', art };
 }
 

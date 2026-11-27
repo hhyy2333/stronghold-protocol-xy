@@ -840,7 +840,7 @@ export async function createFieldView(host, options = {}) {
     if (h) return h;
     const t = pieceTile(p);
     if (!t) return null;
-    return boardWorld(t.row, t.col, p.area === 'hand' || p.area === 'temp');
+    return boardWorld(t.row, t.col, p.area === 'hand' || p.area === 'temp' || p.area === 'itembench');
   }
 
   function setPrep(ps, options) {
@@ -857,6 +857,8 @@ export async function createFieldView(host, options = {}) {
       if (!Array.isArray(arr)) return;
       arr.forEach((pc, i) => {
         if (area === 'temp' && i >= GEO.TEMP_SIZE) return; // Hidden overflow waits for a visible slot.
+        // act3 的【装备专用整备区】：可见格 GEO.ITEM_SIZE 个，itemTemp 的溢出件同样等一个空格（不上桌）
+        if (area === 'itembench' && i >= GEO.ITEM_SIZE) return;
         if (!pc || typeof pc !== 'object' || !Number.isInteger(pc.uid)) return;
         if (area === 'board') {
           if (!Number.isInteger(pc.row) || !Number.isInteger(pc.col)) return;
@@ -870,7 +872,8 @@ export async function createFieldView(host, options = {}) {
     ownPen = Array.isArray(src.nextEnemies) ? src.nextEnemies : null;
     setPenList(ownPen);
     addList(src.hand, 'hand');
-    addList(src.temp, 'temp');
+    // act3（完全按官图）：临时整备区不再占一行 —— 它是内部队列，不上桌（privateView.temp 仍有内容，服务端规则不变）
+    addList(src.itemBench, 'itembench');
     addList(src.board, 'board');
     const seen = new Set();
     const prevBoard = new Set(prepPieces.filter((p) => p.area === 'board').map((p) => p.uid));
@@ -917,7 +920,7 @@ export async function createFieldView(host, options = {}) {
           promotions.push({ uid: e.uid, id: e.piece.id, area: e.area, row: e.row ?? null, col: e.col ?? null, idx: e.idx ?? null, copies: promoFrom.get(e.uid).length });
           if (promotions.length > 20) promotions.shift();
         } else if (e.area === 'board' && prevBoard.size && !prevBoard.has(e.uid)) { landPiece(v, 'board'); fx.deploy(v); }
-        else if (before.length && (e.area === 'hand' || e.area === 'temp') && !before.some((g) => g.uid === e.uid)) {
+        else if (before.length && (e.area === 'hand' || e.area === 'temp' || e.area === 'itembench') && !before.some((g) => g.uid === e.uid)) {
           // an operator that just arrived on the bench — bought, a reward, a grant — lands there (PR #416); a summon that comes
           // with its owner's placement does not, nor does an item
           if (e.piece.kind === 'chess') landPiece(v, 'buy');
@@ -1272,7 +1275,7 @@ export async function createFieldView(host, options = {}) {
     const key = hlKey(style, group);
     const range = RANGE_GROUPS.has(key) || style === 'range';
     let t = tilesToDisp(IDENTITY, list);
-    if (range) t = t.filter(([r]) => r !== GEO.HAND_ROW && r !== GEO.TEMP_ROW);
+    if (range) t = t.filter(([r]) => r !== GEO.HAND_ROW && r !== GEO.TEMP_ROW && r !== GEO.ITEM_ROW);
     if (mode === 'prep' && prepXf !== IDENTITY) t = tilesToDisp(prepXf, t);
     tiles.setHighlights(t, style, key, { stripes: range && key !== 'rangeStand' && !board3d });
   }
@@ -1421,7 +1424,16 @@ export async function createFieldView(host, options = {}) {
       const v = battleUnitAt(ev.x, ev.y);
       if (v) {
         const info = infos.get(v.id) || v.info;
-        const payload = { unitId: v.id, uid: info?.uid ?? null, unit: info, button: e.button, detail: e.button === 2, clientX: e.clientX, clientY: e.clientY };
+        // `tile`：这一下点击落在**哪一格**（棋盘空间，已过 `pickBoardTile` 的棋盘↔场地换算）。
+        //
+        // 为什么带在 payload 上而不是让调用方再算一次：渲染器**在这一刻就已经知道**是哪一格了，没有理由再反查一遍
+        // （反查要过「指针下必须是 canvas」那道门，指针压在单位上时 `elementFromPoint` 不一定是 canvas）。
+        const t = pickBoardTile(ev.x, ev.y);
+        const payload = {
+          unitId: v.id, uid: info?.uid ?? null, unit: info, button: e.button, detail: e.button === 2,
+          clientX: e.clientX, clientY: e.clientY,
+          tile: t && t.row >= 0 && t.col >= 0 ? { row: t.row, col: t.col } : null,
+        };
         emit('pieceClick', payload);
         if (e.button === 2) emit('pieceDetail', payload);
         return;
@@ -1531,6 +1543,14 @@ export async function createFieldView(host, options = {}) {
     clearHl();
     renderT0Battle = null;
     mode = 'battle';
+    // ⚠ 进战斗时把**休整期那一套棋盘映射**收掉（业主 2026-11-07「战斗时点击地面好像被挡住点不了」的真因）。
+    //
+    // `prepXf` 只在 `setPrepField` 里被改写（app.js:691-694），而那条路只在休整期取景里走（app.js:648-650）：
+    // 最终攻势 / 隐秘核心的休整期用的是 `bossPrepField`（半场偏移 + L/R 镜像）。进战斗后镜头换了、棋盘按 1:1 画，
+    // 但 `prepXf` **还留着 boss 那一套** —— 于是 `pickBoardTile` 会把每一次拾取再翻一遍（app.js:834-839），
+    // 算出来的格子错位；对着一张错的格子，`inField` 判不过就回 BAD_TILE，表现就是「点了没反应 / 好像被挡住」。
+    // 战斗棋盘是恒等映射，所以这里显式归零；`setPrepField` 自己会因为 mode !== 'prep' 而跳过重画，正好。
+    setPrepField(IDENTITY);
     // a scouted teammate's board may arrive with the map's own stage: take it first, so the rect below is that map's
     if (meta.stageId && (!stageRec || stageRec.id !== meta.stageId)) {
       const st = data.stage(meta.stageId);

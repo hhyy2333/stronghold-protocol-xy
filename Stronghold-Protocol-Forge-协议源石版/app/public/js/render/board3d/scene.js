@@ -88,6 +88,31 @@ export function sceneGroupVisible(rect, areas) {
   return (areas || []).some((a) => cx >= a.c0 - 0.5 && cx <= a.c1 + 0.5 && cy >= a.r0 - 0.5 && cy <= a.r1 + 0.5);
 }
 
+/**
+ * act3 的「同一张图、三段可切换」：一个 stage 的 scene 有三组 chunk，按本回合是普通 / 联防 / 首领
+ * 只开其中一组（`regimen:normal` / `regimen:unite` / `regimen:boss`）。judge 与 r3 的
+ * regimenSceneGroups（public/js/render/board3d/regimenScene.js）同一口径：
+ *   * 战斗区在上部（r0 ≤ 0 且 r1 ≤ 6）→ 首领段
+ *   * 否则整场宽（任一 area 的 c1 ≥ 20）→ 联防段
+ *   * 其余 → 普通段
+ * act1 / act2 的 group 名是 '' / HIDDEN@n，不以 regimen: 开头，所以不经过这里，行为逐字节不变。
+ * @param {string} name chunk 的 group 名
+ * @param {Array<{r0:number,r1:number,c0:number,c1:number}>} areas 本回合要画的地面矩形
+ * @returns {boolean|null} null = 这个 group 不走 act3 规则（调用方按矩形判）
+ */
+export function regimenFieldVisible(name, areas) {
+  if (typeof name !== 'string' || !name.startsWith('regimen:')) return null;
+  const list = Array.isArray(areas) ? areas : [];
+  // 判据按本作的场地几何写，不照抄 r3 的坐标（r3 的首领区从第 0 行起，本作是 bossLeft/bossRight 的 r0=1）：
+  //   * 首领场：战斗区整个落在棋盘上半（r1 <= 6）——本作 deployTiles.bossLeft/bossRight 都是 r0 1 / r1 5
+  //   * 联防场：任一 area 横跨到第 18 列以后（GEO.UNITE_RECT 是列 0–20；普通场只到第 10 / 18 列且 r0 >= 9）
+  //   * 其余：普通场
+  const boss = list.some((a) => a && a.r1 <= 6 && a.r1 < 9);
+  const unite = !boss && list.some((a) => a && a.c1 >= 20);
+  const field = boss ? 'boss' : unite ? 'unite' : 'normal';
+  return name === `regimen:${field}`;
+}
+
 const areaKey = (list) => (list || []).map((a) => `${a.r0},${a.r1},${a.c0},${a.c1}`).sort().join(';');
 
 const mergeInto = (list) => {
@@ -404,7 +429,11 @@ export class BoardScene {
     this.sceneWater = [];
     const buckets = new Map();
     for (const c of pack.chunks || []) {
-      if (c.group && !sceneGroupVisible(pack.groups?.[c.group], this.area)) continue;
+      if (c.group) {
+        // act3 的三段按本回合的场次切；act1/act2 的 HIDDEN@n 仍按矩形判
+        const byField = regimenFieldVisible(c.group, this.area);
+        if (byField === null ? !sceneGroupVisible(pack.groups?.[c.group], this.area) : !byField) continue;
+      }
       const info = infos[c.material] || null;
       const mk = sceneMaterialKey(c, info);
       let bucket = buckets.get(mk);

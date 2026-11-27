@@ -12,7 +12,7 @@ const SUCCESS_SFX = {
   'g.buy': 'buy', 'g.sell': 'sell', 'g.refresh': 'refresh', 'g.freeze': 'freeze', 'g.levelUp': 'levelup',
   'g.move': 'drop', 'g.equip': 'equip', 'g.art': 'artPlace', 'g.reward': 'pick', 'g.choice': 'pick',
   'g.band': 'confirm', 'g.bandSkip': 'back', 'g.infoReady': 'ready', 'g.emote': 'emote', 'g.destroy': 'back',
-  'g.unequip': 'back',
+  'g.unequip': 'back', 'g.command': 'confirm',
   'g.hex': 'pick', 'g.hexReroll': 'refresh',
 };
 
@@ -98,8 +98,17 @@ export const actions = {
   infoReady: (setupRevision = 0) => act('g.infoReady', { setupRevision }),
   rerollSetup: (setupRevision) => act('room.rerollSetup', { setupRevision }, { sfx: 'confirm' }),
   band: (bandId) => act('g.band', { bandId }),
+  // 规程 选择自编：确认本局带哪些自选槽位（空数组 = 禁用自选）
+  diyBring: (slots) => act('g.diyBring', { slots }),
   bandSkip: () => act('g.bandSkip'),
   buy: (slot) => act('g.buy', { slot }),
+  // 策略指令（策略指令，official act3「策略技能的主动使用」）：一条消息覆盖四种目标形态，只发这一条指令用得上的字段 ——
+  //   command()                    NO_TARGET
+  //   command({ uid })             COMMON_CHESS
+  //   command({ slot })            SHOP_SLOT
+  //   command({ row, col })        MAP_TILE
+  // 目标形态由服务端按该策略自己的 targetType 判；发错形态回 BAD_TARGET 的中文提示（act() 统一 toast）。
+  command: (target = null) => act('g.command', target && typeof target === 'object' ? target : {}),
   // a tap while the previous g.refresh is still on the wire is dropped (GitHub #501) — see onRefreshBusy above
   refresh: () => {
     if (refreshPending) return Promise.resolve(false);

@@ -23,7 +23,7 @@ import { render } from '../../vendor/preact.module.js';
 import { html, TierChip } from './components.js';
 import { GEO } from '../../../shared/constants.js';
 import { itemIconUrl, tokenAvatarUrl, enemyIconUrl } from './assetUrls.js';
-import { avatarUrlOf, currentAppearanceLookup } from './portraitChain.js';
+import { avatarUrlOf, currentAppearanceLookup, localArtUrl, localManifestOf } from './portraitChain.js';
 import { layoutOf, mapRectOf } from '../render/layout.js';
 import { penRect } from '../render/pen.js';
 import { tileKey, hasFlag, UF, penPlacement, fieldTile, ownStandIn, ownDiyRecord } from './gameLogic.js';
@@ -33,13 +33,32 @@ const DRAG_PX = 6;
 const DMG_TTL = 900;
 const cx = (...p) => p.flat().filter(Boolean).join(' ');
 
-/** Avatar URL for a UnitInfo `avatar` asset id (chars / E2 / tokens / enemies). */
-function unitArt(m, info) {
+/**
+ * Avatar URL for a UnitInfo `avatar` asset id (chars / E2 / tokens / enemies).
+ * Exported for test/ui/custom-art-local.test.js — 只在自选池的原创干员（结城理 / 丰川祥子）的头像
+ * 走的是 `avatarLocal` 覆盖层，这条判据必须能被直接钉住。
+ */
+export function unitArt(m, info) {
   const id = info?.avatar || info?.defId;
   if (!m || !id) return null;
   if (info.side === 'enemy' || String(id).startsWith('enemy_')) return enemyIconUrl(m, id);
   if (String(id).startsWith('token_')) return tokenAvatarUrl(m, id);
   const chars = m.chars || {};
+  // 自制美术（docs/CUSTOM-ART.md）：结城理 / 丰川祥子 这类**只在自选池**的原创干员，清单里只有
+  // `avatarLocal` / `avatarE2Local` 元数据（真实 URL 在被忽略的 data/local-assets.json 里），
+  // 没有 `avatar` / `avatarE2`。这里从前只读静态字段 ⇒ 他们的棋子在手牌 / 战场上画不出头像
+  // （业主 2026-11-19「有些素材干员立绘又消失了」）。与 portraitChain / assets.js 同一条判据：
+  // 本机覆盖层优先、别名兜底；没有 local 清单时这一层不存在，与从前逐字相同。
+  const local = localManifestOf();
+  if (local) {
+    const own = localArtUrl(local, chars[id]?.avatarLocal);
+    if (own) return own;
+    if (String(id).endsWith('_2')) {
+      const base = chars[id.slice(0, -2)];
+      const e2 = localArtUrl(local, base?.avatarE2Local) || localArtUrl(local, base?.avatarLocal);
+      if (e2) return e2;
+    }
+  }
   if (chars[id]?.avatar) return chars[id].avatar;
   if (String(id).endsWith('_2') && chars[id.slice(0, -2)]) return chars[id.slice(0, -2)].avatarE2 || chars[id.slice(0, -2)].avatar;
   return null;
@@ -131,8 +150,11 @@ export function createFallbackView(host, opts = {}) {
     const r = st.rect;
     const cols = r.c1 - r.c0 + 1;
     const prep = st.mode === 'prep';
-    const hasTemp = prep && Array.isArray(st.priv?.temp) && st.priv.temp.some(Boolean);
-    const rows = r.r1 - r.r0 + 1 + (prep ? 2.6 + (hasTemp ? 1.2 : 0) : 0); // + gap + hand (+ temp) rows
+    // act3（业主 2026-11-12「完全按官图」）：临时整备区不再占一行 —— 它是内部队列，不上桌
+    const hasTemp = false;
+    // act3 的【装备专用整备区】：干员整备区下面再一行（它与手牌行是两块地方，不能挤在一起）
+    const hasBench = prep && Array.isArray(st.priv?.itemBench);
+    const rows = r.r1 - r.r0 + 1 + (prep ? 2.6 + (hasBench ? 1.2 : 0) : 0); // + gap + hand (+ 装备整备区, 临时整备区的旧位) rows
     // keep clear of the HUD: top bar + bond strip above, shop bar (prep) / switcher (combat) below
     const top0 = rem * 2.0;
     const bottom0 = h - rem * (prep ? 3.3 : 1.1);
@@ -147,8 +169,14 @@ export function createFallbackView(host, opts = {}) {
   }
 
   const tilePos = (L, row, col) => ({ x: (col - st.rect.c0) * L.tile, y: (st.rect.r1 - row) * L.tile });
-  const handPos = (L, idx) => ({ x: idx * L.tile, y: (L.rows + 0.6) * L.tile });
+  // 行的上下顺序与 canvas 一致（row 越大越远离镜头 = 越靠上）：装备整备区在干员整备区**上面**一行
+  const handPos = (L, idx) => ({ x: idx * L.tile, y: (L.rows + 1.72) * L.tile });
   const tempPos = (L, idx) => ({ x: (GEO.TEMP_C0 + idx) * L.tile, y: (L.rows + 1.72) * L.tile });
+  /**
+   * 装备专用整备区（GEO.ITEM_SIZE 格）：**占临时整备区原来那一行**（业主 2026-11-12「临时整备区的位置在act3中
+   * 变成了装备整备区的」），也就是干员整备区下面、紧挨着它的一行；临时整备区不再占行。
+   */
+  const itemBenchPos = (L, idx) => ({ x: (GEO.ITEM_C0 + idx) * L.tile, y: (L.rows + 0.6) * L.tile });
 
   // ---- pieces (prep) ---------------------------------------------------------------------------------------
   function pieceArt(p) {
@@ -210,6 +238,7 @@ export function createFallbackView(host, opts = {}) {
       if (!t) continue;
       if (t.dataset.drop === 'board') return { area: 'board', row: Number(t.dataset.row), col: Number(t.dataset.col) };
       if (t.dataset.drop === 'hand') return { area: 'hand', idx: Number(t.dataset.idx) };
+      if (t.dataset.drop === 'itembench') return { area: 'itembench', idx: Number(t.dataset.idx) };
     }
     return { area: 'outside', clientX, clientY };
   }
@@ -386,13 +415,20 @@ export function createFallbackView(host, opts = {}) {
         const p = st.priv.hand?.[i];
         if (p) { const hp = heldPos(p) || pos; pieces.push(html`<${Piece} key=${p.uid} p=${p} x=${hp.x} y=${hp.y} L=${L} area="hand" />`); }
       }
-      const temp = Array.isArray(st.priv.temp) ? st.priv.temp : [];
-      if (temp.some(Boolean)) {
-        for (let i = 0; i < GEO.TEMP_SIZE; i++) {
-          const pos = tempPos(L, i);
-          hand.push(html`<div key=${`t${i}`} class="ff-slot ff-slot--temp" style=${`transform:translate(${pos.x}px,${pos.y}px);width:${L.tile}px;height:${L.tile}px`}></div>`);
-          const p = temp[i];
-          if (p) { const hp = heldPos(p) || pos; pieces.push(html`<${Piece} key=${p.uid} p=${p} x=${hp.x} y=${hp.y} L=${L} area="temp" />`); }
+      // 临时整备区的可见行已按 act3 官图撤掉（业主 2026-11-12「完全按官图」）：它是内部队列，不上桌；
+      // 服务端规则不变（privateView.temp 仍有内容、Ready 仍被它挡、手牌有空位就自动移入）。
+      // act3 的【装备专用整备区】（业主 2026-11-11）：装备自己的一行，与干员整备区并排但分开
+      if (Array.isArray(st.priv.itemBench)) {
+        const lpos = itemBenchPos(L, 0);
+        // 标签从整备区的**第一个格子**起（业主 2026-11-12「右移4格」后它不再贴着左边，否则会飘到干员行那侧）
+        hand.push(html`<div class="ff-hand-label ff-hand-label--items" style=${`left:${lpos.x}px;top:${lpos.y - L.tile * 0.34}px`}><span>${t('装备整备区')}</span><i></i></div>`);
+        for (let i = 0; i < GEO.ITEM_SIZE; i++) {
+          const pos = itemBenchPos(L, i);
+          const hov = st.hoverTarget?.area === 'itembench' && st.hoverTarget.idx === i ? dropState(st.hoverTarget) : null;
+          hand.push(html`<div key=${`b${i}`} class=${cx('ff-slot', 'ff-slot--itembench', hov && `is-hover-${hov}`)} data-drop="itembench" data-idx=${i}
+            style=${`transform:translate(${pos.x}px,${pos.y}px);width:${L.tile}px;height:${L.tile}px`}><span class="num">${i + 1}</span></div>`);
+          const p = st.priv.itemBench[i];
+          if (p) { const hp = heldPos(p) || pos; pieces.push(html`<${Piece} key=${p.uid} p=${p} x=${hp.x} y=${hp.y} L=${L} area="itembench" />`); }
         }
       }
     }
@@ -552,7 +588,8 @@ export function createFallbackView(host, opts = {}) {
       const br = root.querySelector('.ff-board')?.getBoundingClientRect();
       if (!br) return null;
       let p = null;
-      if (row === GEO.HAND_ROW && col >= 0 && col < GEO.HAND_SIZE && st.mode === 'prep') p = handPos(L, col);
+      if (row === GEO.ITEM_ROW && col >= GEO.ITEM_C0 && col < GEO.ITEM_C0 + GEO.ITEM_SIZE && st.mode === 'prep') p = itemBenchPos(L, col - GEO.ITEM_C0);
+      else if (row === GEO.HAND_ROW && col >= 0 && col < GEO.HAND_SIZE && st.mode === 'prep') p = handPos(L, col);
       else if (row === GEO.TEMP_ROW && col >= GEO.TEMP_C0 && col < GEO.TEMP_C0 + GEO.TEMP_SIZE && st.mode === 'prep') p = tempPos(L, col - GEO.TEMP_C0);
       else if (row >= st.rect.r0 && row <= st.rect.r1 && col >= st.rect.c0 && col <= st.rect.c1) p = tilePos(L, row, col);
       if (!p) return null;

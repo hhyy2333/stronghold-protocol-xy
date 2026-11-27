@@ -189,15 +189,25 @@ export function facingIntent(piece, target, dir) {
 }
 
 /**
- * Whether 销毁 may be offered for item `uid`: a loose item in the hand or the temp slots. Items equipped on an operator
- * (a piece's `items`, or an entry some other index marks `equipped`) are locked — g.destroy would be refused.
+ * 未装备的装备可能待的地方。act3（业主 2026-11-11）起装备住**装备专用整备区**：`itemBench`（可见格，
+ * `indexPieces` 记作 `itembench`）与 `itemTemp`（隐藏溢出队列，不上桌）；旧存档与测试直塞里仍可能在
+ * `hand` / `temp`。服务端 `server/match/player/items.js` 的 `isLooseItemArea` 认的就是这同一组名字 ——
+ * 两边点名必须一致，少一个地方客户端就会把「能销毁」判成「已配发」。
+ */
+const LOOSE_ITEM_AREAS = new Set(['hand', 'temp', 'itembench', 'itemtemp']);
+
+/**
+ * Whether 销毁 may be offered for item `uid`: a loose item (装备整备区 / 手牌 / 临时整备区). Items equipped on an
+ * operator (a piece's `items`, or an entry some other index marks `equipped`) are locked — g.destroy would be refused.
+ * act3 之前这里只认 hand / temp，装备搬进 itemBench 之后每一件都判成「已配发」⇒ 所有装备都销毁不了（业主
+ * 2026-11-12「所有的装备都无法销毁了」）。
  * @param {{ pieces: Map<number, any> }} ctx placementContext / indexPieces view
  * @param {number} uid
  */
 export function itemDestroyable(ctx, uid) {
   const e = ctx?.pieces?.get(uid);
   if (!e || e.piece?.kind !== 'item' || e.equipped) return false;
-  if (e.area !== 'hand' && e.area !== 'temp') return false;
+  if (!LOOSE_ITEM_AREAS.has(e.area)) return false;
   for (const o of ctx.pieces.values()) {
     if (o.piece?.kind === 'chess' && Array.isArray(o.piece.items) && o.piece.items.some((it) => it && it.uid === uid)) return false;
   }
@@ -207,7 +217,7 @@ export function itemDestroyable(ctx, uid) {
 /**
  * Underframe (selection diamond) of a tapped own piece (research 09 §1.2 / §5): the buttons it offers.
  *   board operator → 撤退 (to the bench) + 出售 +N · board summon → 撤退 · bench / temp operator → 出售 +N ·
- *   item or Art (bench / temp) → 销毁 · bench summon → nothing.
+ *   item or Art (未装备：装备整备区 / 手牌 / 临时整备区) → 销毁 · bench summon → nothing.
  * @param {{ pieces: Map<number, any>, getChess?: (id:string)=>any }} ctx
  * @returns {{ retreat: boolean, sell: number|null, destroy: boolean } | null} sell = the price shown ("+N")
  */

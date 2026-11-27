@@ -33,6 +33,7 @@ export function pieceTile(piece) {
   if (!piece || typeof piece !== 'object') return null;
   if (piece.area === 'hand' && Number.isInteger(piece.idx)) return { row: GEO.HAND_ROW, col: piece.idx };
   if (piece.area === 'temp' && Number.isInteger(piece.idx)) return { row: GEO.TEMP_ROW, col: GEO.TEMP_C0 + piece.idx };
+  if (piece.area === 'itembench' && Number.isInteger(piece.idx)) return { row: GEO.ITEM_ROW, col: GEO.ITEM_C0 + piece.idx };
   if (Number.isInteger(piece.row) && Number.isInteger(piece.col)) return { row: piece.row, col: piece.col };
   return null;
 }
@@ -42,19 +43,24 @@ export function pieceSlot(piece) {
   if (!piece || typeof piece !== 'object') return null;
   if (piece.area === 'hand' && Number.isInteger(piece.idx)) return { area: 'hand', idx: piece.idx };
   if (piece.area === 'temp' && Number.isInteger(piece.idx)) return { area: 'temp', idx: piece.idx };
+  if (piece.area === 'itembench' && Number.isInteger(piece.idx)) return { area: 'itembench', idx: piece.idx };
   if (Number.isInteger(piece.row) && Number.isInteger(piece.col)) return { area: 'board', row: piece.row, col: piece.col };
   return null;
 }
 
 /**
  * Classify a grid tile as a potential drop slot.
- * @returns {{area:'board',row,col}|{area:'hand',idx}|{area:'temp',idx}|null}
+ * @returns {{area:'board',row,col}|{area:'hand',idx}|{area:'temp',idx}|{area:'itembench',idx}|null}
  */
 export function tileSlot(tile, geo = GEO) {
   if (!tile || !Number.isInteger(tile.row) || !Number.isInteger(tile.col)) return null;
   const { row, col } = tile;
+  // act3 的【装备专用整备区】（业主 2026-11-11）：GEO.ITEM_ROW 那一行、可见格 GEO.ITEM_SIZE 个 —— 与干员手牌行彻底分开
+  // 业主 2026-11-12「右移4格」：装备整备区占临时整备区原来的 5 格（第 ITEM_C0..ITEM_C0+ITEM_SIZE-1 列）
+  if (row === geo.ITEM_ROW && col >= geo.ITEM_C0 && col < geo.ITEM_C0 + geo.ITEM_SIZE) return { area: 'itembench', idx: col - geo.ITEM_C0 };
   if (row === geo.HAND_ROW && col >= 0 && col < geo.HAND_SIZE) return { area: 'hand', idx: col };
-  if (row === geo.TEMP_ROW && col >= geo.TEMP_C0 && col < geo.TEMP_C0 + geo.TEMP_SIZE) return { area: 'temp', idx: col - geo.TEMP_C0 };
+  // 临时整备区不再占一行（业主 2026-11-12「完全按官图」）：它的那一行现在就是装备整备区，所以这里没有 temp 落点。
+  // 协议里的 { area: 'temp' } 目标仍被服务端接受（内部队列），只是界面上没有可落的那一格。
   const F = geo.FIELD;
   if (row >= F.r0 && row <= F.r1 && col >= F.c0 && col <= F.c1) return { area: 'board', row, col };
   return null;
@@ -77,6 +83,9 @@ export function resolveDrop(p) {
   const slot = tileSlot(tile, p.geo || GEO);
   if (!slot) return { kind: 'cancel', reason: 'notTarget' };
   if (slot.area === 'temp') return { kind: 'cancel', reason: 'temp' };
+  // 装备整备区里的落点：服务端 g.move 只认 hand / temp / board（契约要求不加新 intent），所以落在整备区一律原地不动 ——
+  // 装备拖到干员身上那条路是 canPlace 的 'equip'（g.equip 按 uid），在 app.js 的 tile 判定里，不走这里。
+  if (slot.area === 'itembench') return { kind: 'cancel', reason: 'itembench' };
   if (sameSlot(slot, from) && slot.area !== 'board') return { kind: 'cancel', reason: 'same' };
   if (!isLegal(p.canPlace, piece, slot)) return { kind: 'cancel', reason: 'illegal' };
   return { kind: 'drop', target: slot };
@@ -94,12 +103,13 @@ export function dragStandTile(move, geo = GEO) {
   if (!t) return null;
   if (t.area === 'board' && Number.isInteger(t.row) && Number.isInteger(t.col)) return { row: t.row, col: t.col, bench: false };
   if (t.area === 'hand' && Number.isInteger(t.idx)) return { row: geo.HAND_ROW, col: t.idx, bench: true };
+  if (t.area === 'itembench' && Number.isInteger(t.idx)) return { row: geo.ITEM_ROW, col: geo.ITEM_C0 + t.idx, bench: true };
   return null;
 }
 
 /** Legality via the UI callback (board → (piece,row,col); hand → (piece, HAND_ROW, idx)). Throwing ⇒ illegal. */
 export function isLegal(canPlace, piece, slot) {
-  if (!slot || slot.area === 'temp' || slot.area === 'outside') return false;
+  if (!slot || slot.area === 'temp' || slot.area === 'itembench' || slot.area === 'outside') return false;
   if (typeof canPlace !== 'function') return true;
   const row = slot.area === 'board' ? slot.row : GEO.HAND_ROW;
   const col = slot.area === 'board' ? slot.col : slot.idx;

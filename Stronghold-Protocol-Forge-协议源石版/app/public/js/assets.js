@@ -126,10 +126,19 @@ export function tokenAvatarUrl(m, tokenId) {
 export const bondIconUrl = (m, bondId) => str(get(get(m, 'bonds'), str(bondId) || ''));
 export const bandIconUrl = (m, bandId) => str(get(get(m, 'bands'), str(bandId) || ''));
 
-/** Item icon by trapId (`trap_1041_acarm041`) or item record (`{ trapId | iconId }`). */
-export function itemIconUrl(m, item) {
+/**
+ * Item icon by trapId (`trap_1041_acarm041`) or item record (`{ trapId | iconId }`).
+ *
+ * 官方清单的 `items` 先查。本作**自制**的协议源石装备（幽魂 / 恶魔之契 / 残光 / 加护 / 万物归虚 / 尸山 / 百变 /
+ * 骑士徽章 / 不屈余烬）没有官方 sprite：它们的图是作者自己的 PNG，解包/导入到
+ * `public/assets/local/hextech/item/<iconId>.png` 并登记进 data/local-assets.json `groups['hextech/item']`。
+ * `local` 可选；不传时只看官方清单，调用方自己画字形（与 ui/assetUrls.js 的 itemIconUrl 同一条口径）。
+ * @param {any} m 清单 @param {any} item items.json 记录或 iconId/trapId 字符串 @param {any} [local] data/local-assets.json
+ */
+export function itemIconUrl(m, item, local = null) {
   const id = isObj(item) ? (str(item.iconId) || str(item.trapId)) : str(item);
-  return id ? str(get(get(m, 'items'), id)) : null;
+  if (!id) return null;
+  return str(get(get(m, 'items'), id)) || localAssetUrl(local, 'hextech/item', id);
 }
 
 /** Skill icon by iconId, or by skillId via `skillsById`. Falls back to the empty skill icon. */
@@ -312,8 +321,8 @@ export function validSpine(sp) {
 }
 
 /** Best 2D picture for a unit asset id (operator avatar, token avatar, enemy icon, item icon). */
-export function unitPictureUrl(m, id) {
-  return avatarUrl(m, id) || tokenAvatarUrl(m, id) || enemyIconUrl(m, id) || itemIconUrl(m, id) || null;
+export function unitPictureUrl(m, id, local = null) {
+  return avatarUrl(m, id) || tokenAvatarUrl(m, id) || enemyIconUrl(m, id) || itemIconUrl(m, id, local) || null;
 }
 
 // ---- audio ---------------------------------------------------------------------------------------------------
@@ -1050,7 +1059,7 @@ export function createAssets(options) {
     profIcon: (p, kind) => profIconUrl(m(), p, kind),
     subProfIcon: (s) => subProfIconUrl(m(), s),
     ui: (name) => uiUrl(m(), name),
-    picture: (id) => unitPictureUrl(m(), id),
+    picture: (id) => unitPictureUrl(m(), id, localManifest),
     spineEntry: (id, o) => spineEntry(m(), id, localManifest ? { ...o, local: localManifest } : o),
     hasBack: (id, o) => hasBackSpine(m(), id, o),
     audio: {

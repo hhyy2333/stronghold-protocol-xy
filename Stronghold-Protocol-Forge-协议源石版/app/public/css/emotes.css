@@ -47,8 +47,13 @@
 /* ---- panel: one page per theme ----------------------------------------------------------------------------- */
 /* emoji_bkg is 313×231 with a soft shadow margin; its opaque plate spans x 15–297, y 13–212. The cells, the pager
    and the CSS fallback plate all use that geometry. */
+/* z-index 11：面板与它要压住的东西全在同一个 `.gm__hud` 层叠上下文里（game.js 只有那一层），所以这个数就是
+   相对它们的真实优先级 —— 承伤面板 .dmgrep(8) / 作战统计 .tarena(8) / 干员详情 .dpanel(9) / 敌人抽屉 .edrawer(9)
+   都在左下角这一带，低于 9 就会被盖住、点不着（2026-10-11「表情面板被聊天框挡住了…该点的地方点不着」同一类）。
+   同时必须低于**占据整屏的弹窗**：策略选择 .spov(20)、暂停 .pauseov(65)、离开 .awayov(70)，否则打开弹窗时
+   表情盘会浮在最上面。11 是这两组之间的空档（10 被 .bpop--beside 系列占着）。test/ui/emotes.test.js 钉住这条。 */
 .ewheel__panel {
-  position: absolute; left: -.15rem; bottom: calc(100% + .02rem); z-index: 5;
+  position: absolute; left: -.15rem; bottom: calc(100% + .02rem); z-index: 11;
   width: 3.13rem; height: 2.31rem; padding: 0; box-sizing: border-box;
   background: none; border: 0; border-radius: 0; box-shadow: none;
   transform-origin: .45rem 100%;

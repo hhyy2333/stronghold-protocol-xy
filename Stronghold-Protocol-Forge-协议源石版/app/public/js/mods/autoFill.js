@@ -30,7 +30,16 @@ export function autoFillDigest(plan) {
 export function shouldAutoFill({ plan = null, busy = false, tried = null, dismissed = null } = {}) {
   if (busy || !plan) return false;
   if (plan.ok === true || plan.needed === false) return false;
-  if (!(Number(plan.missingFiles) > 0)) return false;
+  // 「有文件不对」≠「有文件不存在」：plan.missingFiles 只数**不存在**的键（align.js 的 missing() 是 existence-only），
+  // 而 plan.ok 还要求每个文件的字节哈希吻合、且整包哈希重算等于房间声明的那个。所以「本机缺 0 个文件 + 仍未就绪」
+  // 是一种真实状态 —— 缓存里躺着**内容不对**的旧字节（换包、蓝绿切流后的典型形态）。原先这里只认 missingFiles > 0，
+  // 于是这种状态下自动补齐永不触发，玩家看到「本机缺 0 个模组文件」+「模组仍未就绪」，只能靠手点「补齐模组」。
+  // 2026-11-14 业主「不能补齐模组」就是这个死锁（同一份 plan 里 packs[].ok === false）。
+  // 判据改成「还有包没对齐」：缺文件，或某个包虽然文件齐全但哈希对不上 —— 两者 sync() 都会重取（它对已存但
+  // hash 不符的文件走 re-fetch，见 sync.js 的 worker）。
+  const shortFiles = Number(plan.missingFiles) > 0;
+  const stalePack = Array.isArray(plan.packs) && plan.packs.some((p) => p && p.ok === false && p.known !== false);
+  if (!shortFiles && !stalePack) return false;
   if (Array.isArray(plan.unknown) && plan.unknown.length > 0) return false;
   const key = autoFillDigest(plan);
   if (key && (key === tried || key === dismissed)) return false;
