@@ -257,7 +257,7 @@ const DEFAULT_PERSONAL = ['official-skins-273', 'official-skins-models-1', 'offi
 | `public/js/ui/skinPicker.js` | `SkinSection` 真渲染（我方 `screens/loadout.js:2` 已经在 import 它，位置现成） | +80~120 行 |
 | 新增一个内置「外观提供者」 | `appearance(ctx) → { lookup(kind, charId, id) }`（按 `sp.pref.skins` 回答）。**注意**：`portraitChain` 的步骤 0 只问**C 层面板注册的那一个**（`portraitChain.js:192/224`，一个进程最多一个），所以这一格要么做成随包面板，要么给我方内置一条注册路径 | +30~60 行 |
 | `public/js/ui/settings.js` / 偏好键 | 给 `skinByChar`（或 `sp.pref.skins`）一格 + 一个「显示别人的皮肤」开关 | +20 行 |
-| i18n | `皮肤` / `默认` / `套外观` / `显示其他玩家的皮肤` × 4 语言包（`public/i18n/{en,ja,ko,zh-TW}.json`） | 4×~8 条 |
+| i18n | `皮肤` / `默认` / `套外观` / `显示其他玩家的皮肤` × 文案（当年 4 语言包；现已冻结，只写中文） | 4×~8 条（当年） |
 | CSS | 选择器五格网格（融合版 `.lo-skins` 是 `repeat(5, minmax(0,1fr))`，`docs/SKINS.md:237-244`） | +40 行 |
 
 **刀二 · 局内 Spine（M，2–3 天）**：

@@ -20,6 +20,10 @@ _recover-src/
 _port-0.2.4-to-0.3.0/
 
 # --- 大体量：下载的工具、部署/构建产物、历史副本（勿进仓库）---
+# 卫戍协议规程_完整解包/：本机官方客户端的解包成果（5.15 GB / 29,865 文件），数据版本 79.2.0。
+#   它是改数据、对数值、做卡面时的**唯一事实来源**，所以不能删；但它是本机客户端解包，
+#   29,865 个 json/jsonl 全量进 git 只会让历史膨胀，也涉及「别单独再分发」这条口径。
+卫戍协议规程_完整解包/
 ffmpeg-*/
 03-工具/
 05-部署/
@@ -85,6 +89,11 @@ Stronghold-Protocol-Forge-协议源石版/服务器/
 .workbuddy/
 .edge-cf/
 ludo/
+# _archive/：归档区（2026-11-15 整理时建）。根目录散件、探针、调试日志、临时目录全被移进来，
+#   全是已退役的一次性产物，留着只为能一条命令还原、以及能回溯「当时那坨东西长什么样」。
+#   整目录挡住，也顺手解决了「移进来的东西被 git 当成新增未跟踪」的问题 —— 否则 git status
+#   会多出几十条 ?? 噪声（那 39,526 个 data-roster 文件尤其致命）。
+_archive/
 undefined
 tmp-yan.mjs
 pack-01925.mjs
@@ -97,3 +106,27 @@ Stronghold-Protocol-Forge-协议源石版/app/workshop/.mod-backups/
 Stronghold-Protocol-Forge-协议源石版/源石证券交易所-*.zip
 # 06-视频 的成片（每个 ~60 MB）；分镜 / QC / 参考帧这些小文件照常进仓库
 06-视频/*.mp4
+
+# --- 仓库根的一次性补丁/探针脚本（2026-11-28 整理）------------------------------------------
+# tools-*.cjs / copy-atlas.* / fix-bond-names.cjs 这 70 个文件是当时改数据用的临时脚本：
+# 里面写死了本机绝对路径（C:\Users\hhyyl\Downloads\01_游戏项目\...），换台机器就报错，
+# 也不是任何流程的一部分。它们与 app/tools/ 下真正的工具不是一回事，不进仓库。
+/tools-*.cjs
+/copy-atlas.cjs
+/copy-atlas.ps1
+/fix-bond-names.cjs
+# 出错时的 .mjs.BROKEN-<时间戳> 备份（本仓库一直有，但不该进版本库）
+Stronghold-Protocol-Forge-协议源石版/app/tools/*.BROKEN-*
+# 重新生成数据时的本机备份与写盘中间文件（build-data / 手工比对留下）
+Stronghold-Protocol-Forge-协议源石版/app/data/*.bak*
+Stronghold-Protocol-Forge-协议源石版/app/data/*.tmp-*
+# --- 上游参考树与数据备份（本机工作副本，不进仓库）------------------------------
+# Stronghold-Protocol-v0.4.0/ 是上游 0.4.0 的完整检出（1.6 GB / 4.6 万文件），
+# 只用来逐文件对照，不是本仓库的产物；data-backup-iberia/ 是某次合并前的数据快照。
+/Stronghold-Protocol-v0.4.0/
+Stronghold-Protocol-Forge-协议源石版/data-backup-iberia/
+# 调试用的临时测量脚本与测试清单（与 app/tools/ 下的正式工具不是一回事）
+Stronghold-Protocol-Forge-协议源石版/app/scratch-*.mjs
+Stronghold-Protocol-Forge-协议源石版/app/.scratch-testlist.txt
+# 02-美术素材/ 根目录下哈希命名的 jpg 是画师参考图（非游戏运行时素材，也不该进版本库）
+02-美术素材/*.jpg
