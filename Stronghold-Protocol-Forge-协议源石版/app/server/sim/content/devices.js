@@ -43,9 +43,12 @@ const num = (v, d = 0) => (typeof v === 'number' && Number.isFinite(v) ? v : (ty
 /** ASPD blackboard values: a fraction (|v| < 1, e.g. −0.6 / −0.05) is ×100 ASPD, otherwise flat (+20). */
 const aspdOf = (v) => (Math.abs(v) < 1 ? v * 100 : v);
 
-export const TERRAIN = Object.freeze({ mire: 1, smog: 2, deepsea: 3, infection: 4 });
-const TERRAIN_NAME = ['', 'mire', 'smog', 'deepsea', 'infection'];
+export const TERRAIN = Object.freeze({ mire: 1, smog: 2, deepsea: 3, infection: 4, speedup: 5 });
+const TERRAIN_NAME = ['', 'mire', 'smog', 'deepsea', 'infection', 'speedup'];
 const BUFF = { 1: 'terrain:mire', 2: 'terrain:smog', 3: 'terrain:deepsea', 4: 'terrain:infection' };
+/** 加速地板's two buffs — one per side (they carry different modifiers, and one unit is only ever one side). */
+const SPEED_ALLY = 'terrain:speedup:ally';
+const SPEED_ENEMY = 'terrain:speedup:enemy';
 const AIRFLOW = 'terrain:airflow';
 const CRATE_KEY = 'trap_1105_accrate';
 const TURRET_KEY = 'trap_1104_aclasert';
@@ -283,8 +286,15 @@ function buildTerrain(battle, st) {
   let any = false;
   for (let r = R.r0; r <= R.r1; r++) {
     for (let c = R.c0; c <= R.c1; c++) {
-      const code = TERRAIN[battle.grid.tile(r, c).terrain] ?? 0;
-      if (code) { st.terrain[r * COLS + c] = code; any = true; }
+      const tile = battle.grid.tile(r, c);
+      const code = TERRAIN[tile.terrain] ?? 0;
+      if (!code) continue;
+      const k = r * COLS + c;
+      st.terrain[k] = code;
+      // 加速地板 carries its own numbers on the tile blackboard (attack_speed 25 / move_speed 1.5); every other
+      // terrain reads its numbers from `stage.special` or the controller device below
+      if (code === TERRAIN.speedup) st.speedBb.set(k, tile.bb || {});
+      any = true;
     }
   }
   st.hasTerrain = any;
@@ -353,8 +363,10 @@ const deepWaterDamage = (battle, amount) => (ctx) => {
 function enterTerrain(battle, st, u, code) {
   const m = u.mem;
   if (m.terrain === code) return;
-  // leaving a tile ends its effect — except 活性源石's, which runs out on its own (touchInfection)
-  if (m.terrain && m.terrain !== TERRAIN.infection) battle.removeBuff(u, BUFF[m.terrain]);
+  // leaving a tile ends its effect — except 活性源石's, which runs out on its own (touchInfection), and 加速地板's,
+  // whose official child buffs are independent and infinite (they stay until the unit leaves the battlefield)
+  const leaving = BUFF[m.terrain];
+  if (leaving && m.terrain !== TERRAIN.infection) battle.removeBuff(u, leaving);
   m.terrain = code;
   m.terrainSince = battle.time;
   m.mireStacks = 0;
@@ -365,7 +377,7 @@ function enterTerrain(battle, st, u, code) {
     const D = st.deepsea;
     battle.addBuff(u, { key: BUFF[code], mods: { aspd: D.aspd, moveMul: D.moveMul }, interval: 1, onTick: deepWaterDamage(battle, D.damage) });
   }
-  // mire layers are applied by tickMire, 活性源石 by touchInfection (every tick on the tile)
+  // mire layers are applied by tickMire, 活性源石 by touchInfection, 加速地板 by tickSpeedup (every tick on the tile)
 }
 
 /**
@@ -413,18 +425,50 @@ function tickMire(battle, st, u) {
 }
 
 /**
+ * 加速地板 — the official `tile_speedup` tile template (map-tile-buff-templates): blackboard `attack_speed` 25 /
+ * `move_speed` 1.5. The official child buffs are ON_BUFF_LATE_ENABLE and independent per key, one for
+ * CHARACTER/ALLY (ATTACK_SPEED ADDITION) and one for ENEMY (MOVE_SPEED FINAL_SCALER) — so an operator standing on
+ * the tile gets ASPD +25 (a plain addition), and a ground enemy gets move speed × 1.5. The enemy value is already a
+ * SCALE (1.5 = +50 %), not a +150 % delta, and the tile grants the enemy no attack speed at all.
+ *
+ * Unlike 沼泽 (cleared on leaving) these child buffs are independent and infinite — "they remain after leaving and
+ * end when the unit exits the battlefield". Contact only ever ADDS the buff; the same key replaces itself, so
+ * walking back onto the tile never stacks it.
+ *
+ * [ASSUMED] the buff does not survive a death-and-rebirth mid-tile: death drops every buff, and the next tick on
+ * the tile hands it out again (the official wording speaks only of leaving the battlefield).
+ */
+function tickSpeedup(battle, st, u) {
+  const enemy = u.side === 'enemy';
+  const key = enemy ? SPEED_ENEMY : SPEED_ALLY;
+  if (u.findBuff(key)) return;
+  const bb = st.speedBb.get(tileKeyOf(u));
+  if (!bb) return;
+  if (enemy) {
+    const v = num(bb.move_speed, 0);
+    if (v > 0) battle.addBuff(u, { key, mods: { moveMul: v } });
+  } else {
+    const v = num(bb.attack_speed, 0);
+    if (v) battle.addBuff(u, { key, mods: { aspd: v } });
+  }
+}
+
+/**
  * Terrain code under a unit (0 = none). Air units (Unit.isFlying: flyers, hovering 近地悬浮 and levitated enemies) and
  * hidden units ignore ground terrain; smog only helps allies.
  */
+/** Tile key under a unit (index into st.terrain / st.speedBb), or −1 off the grid. */
+function tileKeyOf(u) {
+  if (u.side === 'ally') return u.tileR * COLS + u.tileC;
+  const r = Math.round(u.y), c = Math.round(u.x);
+  if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return -1;
+  return r * COLS + c;
+}
+
 function terrainFor(battle, st, u) {
   if (u.hidden || u.isFlying) return 0;
-  let k;
-  if (u.side === 'ally') k = u.tileR * COLS + u.tileC;
-  else {
-    const r = Math.round(u.y), c = Math.round(u.x);
-    if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return 0;
-    k = r * COLS + c;
-  }
+  const k = tileKeyOf(u);
+  if (k < 0) return 0;
   let code = st.terrain[k];
   if (code === TERRAIN.smog && u.side !== 'ally') code = 0;
   if (code === TERRAIN.deepsea && u.side === 'ally') code = 0;
@@ -476,6 +520,7 @@ function refreshUnit(battle, st, u) {
     enterTerrain(battle, st, u, terrainFor(battle, st, u));
     if (u.mem.terrain === TERRAIN.mire) tickMire(battle, st, u);
     else if (u.mem.terrain === TERRAIN.infection) touchInfection(battle, st, u);
+    else if (u.mem.terrain === TERRAIN.speedup) tickSpeedup(battle, st, u);
   }
   if (st.flow.size) { if (u.side === 'ally') tickAirflowAlly(battle, st, u); else tickAirflowEnemy(battle, st, u); }
 }
@@ -518,6 +563,8 @@ export function install(battle) {
     byPlayer: new Map((battle.players || []).map((ps) => [ps.playerId, playerDeviceOverrides(ps)])),
     global: addOverrides(new Map(), battle.opts?.deviceOverrides),
     terrain: new Uint8Array(ROWS * COLS),
+    /** tile key → the tile's own blackboard, only for terrains that carry their numbers on the tile (加速地板) */
+    speedBb: new Map(),
     hasTerrain: false,
     flow: new Map(),
     turrets: new Map(),

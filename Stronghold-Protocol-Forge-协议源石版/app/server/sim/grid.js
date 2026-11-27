@@ -88,6 +88,12 @@ export const DEFAULT_LEGEND = Object.freeze({
   g: { height: 'LOW', build: 'ALL', pass: 'ALL', key: 'tile_smog', terrain: 'smog' },
   d: { height: 'LOW', build: 'NONE', pass: 'ALL', key: 'tile_deepsea', terrain: 'deepsea' },
   i: { height: 'LOW', build: 'ALL', pass: 'ALL', key: 'tile_infection', terrain: 'infection' },
+  // act3（规程）tiles: 加速地板 and the 战备包 high-ground plate. Both are the season's own TILE_LEGEND entries —
+  // 'v' tile_speedup (bb attack_speed 25 / move_speed 1.5), 'B' tile_acbag. Without them every act3 map degraded:
+  // 'v' fell through to the '?' branch of build-data's tileGlyph (drawn as an unknown tile) and 'B' to the
+  // generic LOW fallback, so 加速地板 did nothing (player report 2026-11-13).
+  v: { height: 'LOW', build: 'ALL', pass: 'ALL', key: 'tile_speedup', terrain: 'speedup' },
+  B: { height: 'HIGH', build: 'NONE', pass: 'FLY', key: 'tile_acbag' },
 });
 
 /**
@@ -99,7 +105,7 @@ export const DEFAULT_LEGEND = Object.freeze({
  */
 export const DEPLOY_REFUSED_TILES = Object.freeze(new Set(['tile_deepsea']));
 
-const TERRAIN_BY_KEY = { tile_mire: 'mire', tile_smog: 'smog', tile_deepsea: 'deepsea', tile_infection: 'infection', tile_deepwater: 'deepsea' };
+const TERRAIN_BY_KEY = { tile_mire: 'mire', tile_smog: 'smog', tile_deepsea: 'deepsea', tile_deepwater: 'deepsea', tile_infection: 'infection', tile_speedup: 'speedup' };
 const SPECIAL_BY_KEY = { tile_start: 'start', tile_end: 'end', tile_telin: 'telin', tile_telout: 'telout' };
 
 function normPass(v) {
@@ -112,10 +118,14 @@ function normPass(v) {
   return 'ALL';
 }
 
-/** Normalise one legend entry (any known format) into `{ height, build, pass, key, terrain, special }`. */
+/**
+ * Normalise one legend entry (any known format) into `{ height, build, pass, key, terrain, special, bb }`. `bb` is the
+ * tile's own blackboard (data/stages.json legend entry): 加速地板 reads attack_speed / move_speed off it
+ * (content/devices.js), every other terrain ignores it.
+ */
 export function normalizeLegendEntry(glyph, e) {
   const base = DEFAULT_LEGEND[glyph] || { height: 'LOW', build: 'NONE', pass: 'ALL', key: 'tile_floor' };
-  if (!e || typeof e !== 'object') return { ...base, glyph };
+  if (!e || typeof e !== 'object') return { ...base, glyph, bb: null };
   const key = e.tileKey ?? e.key ?? e.tile ?? base.key;
   const heightRaw = e.height ?? e.heightType;
   const height = heightRaw == null ? base.height : (/HIGH/i.test(String(heightRaw)) ? 'HIGH' : 'LOW');
@@ -129,10 +139,11 @@ export function normalizeLegendEntry(glyph, e) {
   else pass = base.pass;
   const terrain = e.terrain ?? TERRAIN_BY_KEY[key] ?? base.terrain ?? null;
   const special = e.special ?? SPECIAL_BY_KEY[key] ?? base.special ?? null;
-  return { glyph, key, height, build, pass, terrain, special };
+  const bb = e.bb && typeof e.bb === 'object' ? e.bb : null;
+  return { glyph, key, height, build, pass, terrain, special, bb };
 }
 
-const EMPTY_TILE = Object.freeze({ glyph: 'X', key: 'tile_forbidden', height: 'HIGH', build: 'NONE', pass: 'NONE', terrain: null, special: null });
+const EMPTY_TILE = Object.freeze({ glyph: 'X', key: 'tile_forbidden', height: 'HIGH', build: 'NONE', pass: 'NONE', terrain: null, special: null, bb: null });
 
 /**
  * A melee operator may stand on this terrain: LOW ground buildable for ALL or MELEE. It blocks ground enemies there only

@@ -17,6 +17,7 @@ param(
   [ValidateSet('client', 'server')][string]$Combat = 'client',
   [ValidateSet('off', 'sample', 'all')][string]$Verify = 'off',
   [string]$TaskName = 'StrongholdProtocol',
+  [string]$AdminSecret = '',
   [switch]$AllowPublicNetwork,
   [switch]$NoFirewall,
   [switch]$Status,
@@ -29,6 +30,8 @@ param(
 $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $Root = Split-Path -Parent $PSScriptRoot
+# 管理接口密钥：参数优先，其次环境变量；都没有就不启用（与 server/admin.js 的默认一致）。
+$Secret = if ($AdminSecret) { $AdminSecret } elseif ($env:ADMIN_SECRET) { $env:ADMIN_SECRET } else { '' }
 $RuleName = 'Stronghold Protocol'
 $EnvFile = Join-Path $PSScriptRoot 'service.env.cmd'
 $Runner = Join-Path $PSScriptRoot 'run-server.cmd'
@@ -135,7 +138,10 @@ try {
     "set `"HOST=$BindHost`"",
     "set `"SP_COMBAT=$Combat`"",
     "set `"SP_VERIFY=$Verify`"",
-    "set `"SP_BOSS_HIT_LIMIT=off`""
+    "set `"SP_BOSS_HIT_LIMIT=off`"",
+    # 管理接口（/api/admin/*）：不给就不写，保持「未设置 ⇒ 全部 404」的默认行为。
+    # 传参：-AdminSecret <hex>，或用环境变量 ADMIN_SECRET。
+    $(if ($Secret) { "set `"ADMIN_SECRET=$Secret`"" } else { '@rem ADMIN_SECRET not set - the admin API answers 404' })
   ) | Set-Content -Path $EnvFile -Encoding Oem -ErrorAction Stop
 
   if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {

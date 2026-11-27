@@ -319,10 +319,24 @@ export function installLateranoSanctuary(hooks) {
   // 2026-10-31 换成护盾时设计稿写「其余部分…保持不变」），所以护盾仍然**每条 `ammoUsed` 事件结算一次**，额外那 1 发
   // 只进「消耗的子弹量」，不另加一份护盾。卡面两句话本来也是分开写的：「每消耗 1 颗弹药 → 护盾」与「累计统计消耗的
   // 子弹量 → 狙击」。
-  // playerId → 本场累计子弹数 / 本场狙击实际打出的伤害（后者只用于效果栏的「本局累计狙击伤害」，见下面的 battleEnd）
-  const store = battleStore(battle, STORE_NS, () => ({ ammo: new Map(), snipe: new Map() }));
+  // playerId → 本局累计子弹数 / 本场狙击实际打出的伤害（后者只用于效果栏的「本局累计狙击伤害」，见下面的 battleEnd）
+  //
+  // 2026-11-06（业主「每回合都要重新叠，修复一下按照文本累计量造成伤害」）：累计改成**对局级** —— 这一场从玩家已经
+  // 花掉的子弹量起算（`battleInput.hexAmmoTotal`，server/match/player/round.js），不是从 0 起算；结束时把新总数写回
+  // `perPlayer[pid].hexAmmoTotal`，由 `_addCumStats`（bankSanctuaryAmmo）SET 回玩家计数器。通道与 不屈余烬 的
+  // `indomEmber` 完全同一条：battleInput → 战斗 → 战报 → 对局。没有带这个字段的输入（老战报 / 测试手搓）⇒ 从 0 起算，
+  // 与改动前逐字节相同。
+  const store = battleStore(battle, STORE_NS, () => {
+    const ammo = new Map();
+    for (const pid of owners) {
+      const ps = typeof battle.getPlayer === 'function' ? battle.getPlayer(pid) : null;
+      const banked = Math.floor(Number(ps && ps.input && ps.input.hexAmmoTotal) || 0);
+      if (banked > 0) ammo.set(pid, banked);
+    }
+    return { ammo, snipe: new Map() };
+  });
   let shields = 0;      // 走完过几次「每消耗 1 颗弹药」的护盾结算（每事件一次，不看当时场上有几名干员）
-  let ammoCounted = 0;  // 本场**实际消耗掉的子弹数**（= 累计进狙击的子弹数，含额外那 1 发与免死清空的）
+  let ammoCounted = 0;  // **本场**实际消耗掉的子弹数（= 本场新进狙击累计的子弹数，含额外那 1 发与免死清空的）
 
   /**
    * 记账：`u` 这一下真的从弹夹里少了 `n` 颗子弹 ⇒ 狙击的「累计子弹量」+n（**不清零**，见 snipeOnce）。
@@ -456,11 +470,16 @@ export function installLateranoSanctuary(hooks) {
     const per = result && result.perPlayer;
     if (!per) return;
     for (const pid of owners) {
-      const v = store.snipe.get(pid) ?? 0;
-      if (!(v > 0)) continue;
       const pp = per[pid];
       if (!pp) continue;
-      pp.hexSnipeDamage = Math.round(v);
+      const v = store.snipe.get(pid) ?? 0;
+      if (v > 0) pp.hexSnipeDamage = Math.round(v);
+      // 「累计子弹量」交回对局（业主 2026-11-06）：这是本局累计、跨战斗不清零，所以战后把新总数写回战报，
+      // 由 `server/match/player/round.js _addCumStats`（bankSanctuaryAmmo）SET 回玩家计数器，下一场再从那儿起算。
+      // 与 hexSnipeDamage 不同，**它参与规则**（狙击伤害 = 累计 × 325），所以必须在战报里；但它不进 resultDigest 的
+      // 现有字段（客户端与服务器重算都从同一个 input 起算、走同一条确定性路径，多出来的这一格只是把 input 带回来了）。
+      const total = store.ammo.get(pid) ?? 0;
+      if (total > 0) pp.hexAmmoTotal = Math.trunc(total);
     }
   });
 
@@ -495,11 +514,11 @@ export function installLateranoSanctuary(hooks) {
     get owners() { return owners.length; },
     /** 走完过几次「弹药护盾」结算（每 `ammoUsed` 事件一次，不看当时场上有几名干员）。 */
     get shields() { return shields; },
-    /** 本场实际消耗掉的子弹数（= 累计进狙击的子弹数，含额外那 1 发与免死清空的）。 */
+    /** **本场**新消耗掉的子弹数（不含战前已经累计进来的那部分；含额外那 1 发与免死清空的）。 */
     get ammoCounted() { return ammoCounted; },
     /**
-     * 本场累计子弹量（狙击的「累计子弹量」，发射不清零；含额外那 1 发与免死清空的）。
-     * 2026-11-04 前叫 `pending`（那时发射后清零，所以是「还没打出去的」）—— 现在累计是本场的，没有「打出去」这一步。
+     * 本局累计子弹量（狙击的「累计子弹量」，发射不清零、跨战斗也不清零；含额外那 1 发与免死清空的）。
+     * 2026-11-04 前叫 `pending`（那时发射后清零）；2026-11-06 起它从 `battleInput.hexAmmoTotal` 起算，是**整局**的。
      */
     get ammoTotal() { return owners.reduce((n, pid) => n + (store.ammo.get(pid) ?? 0), 0); },
     get snipes() { return snipes; },

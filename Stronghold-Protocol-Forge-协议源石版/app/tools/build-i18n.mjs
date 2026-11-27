@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // tools/build-i18n.mjs — LOCALIZED GAME DATA: data/i18n/en.json from the official EN client data (and, with --lang, the
-// game texts of a language pack from another official client: ja, ko, zh-TW — docs/I18N.md "Adding a language").
+// game texts of a language pack from another official client: ja, ko, zh-TW — docs/I18N.md §5 "Language packs").
 //
 // The game texts of data/*.json (operators, skills, talents, modules, traits, enemies, bonds, items, effects, bands,
 // 特质, 机变 cards, modes, stages, tokens …) are the official zh_CN texts (tools/build-data.mjs). This tool writes their

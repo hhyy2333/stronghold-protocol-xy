@@ -125,6 +125,13 @@ export class MatchViews {
     // 最终攻势 / 隐秘核心: when the overtime drain starts (ms epoch; `deadline` is the level's 120 s countdown)
     if ((this.phase === PHASE.FINAL_ASSAULT || this.phase === PHASE.HIDDEN_CORE) && this.overtimeAt) v.overtimeAt = this.overtimeAt;
     if (this.bossPool) v.bossHp = { hp: Math.max(0, Math.round(this.bossPool.hp)), max: Math.round(this.bossPool.maxHp) };
+    // 选择自编（规程）：每阶上限、每个座位的确认结果（null = 还没确认；数组 = 已确认，可能是空 = 禁用自选），
+    // 以及这一步是否不计时。没有这一步的赛季整个字段不发，那些公共视图保持逐字节不变。
+    if (this.phase === PHASE.CUSTOM_CHECK && this.gd.diyBringLimits) {
+      const picks = {};
+      for (const ps of this.order) picks[ps.playerId] = ps.diyBring != null ? [...ps.diyBring] : null;
+      v.diyCheck = { limits: this.gd.diyBringLimits, picks, untimed: !!this.soloUntimed };
+    }
     if (this.phase === PHASE.BAND_DRAFT && this.draft) {
       const d = this.draft;
       // turnSeconds: the length of a turn (the countdown gauge's total; 0 when untimed) — deadline = turnDeadline
@@ -227,7 +234,10 @@ export class MatchViews {
       ...(ps.alive && firstLeakFree(ps) ? { freeLeak: true } : {}),
       shopLevel: ps.shop.level,
       boardCount: ps.deployCount,
-      ready: this.phase === PHASE.INFO_CHECK ? ps.infoReady : ps.ready,
+      // 选择自编的「已就绪」= 这一格已经确认过带入（空数组也算确认）
+      ready: this.phase === PHASE.INFO_CHECK ? ps.infoReady
+        : this.phase === PHASE.CUSTOM_CHECK ? ps.diyBring != null
+        : ps.ready,
       // the strip of a teammate watching this player (DESIGN §20.15): every bond with members, layers or an active tier
       // (= the player's own m.private list without thresholds / countsHand — the client reads those from bonds.json),
       // this round's in-battle gains included once the COMBAT phase ended (PlayerState.bondsView); [] once eliminated —
@@ -465,8 +475,13 @@ export class MatchViews {
     for (let i = 0; i < ps.hand.length; i++) {
       if (ps.hand[i]) benchUnit(ps.hand[i], i, GEO.HAND_ROW, 'hand');
     }
-    for (let i = 0; i < Math.min(ps.temp.length, GEO.TEMP_SIZE); i++) {
-      if (ps.temp[i]) benchUnit(ps.temp[i], GEO.TEMP_C0 + i, GEO.TEMP_ROW, 'temp');
+    // act3（业主 2026-11-12「临时整备区的位置在act3中变成了装备整备区的」→「完全按官图」）：临时整备区**不再占一行**。
+    // 它变成和装备溢出同一种内部队列（privateView.temp 照旧报内容，客户端不画），可见的只有
+    // 【干员整备区】(HAND_ROW) 与【装备整备区】(ITEM_ROW) 两行 —— 官图上就是这两行。
+    // 规则不变：temp 里还有件时 Ready 会被挡（ERR.TEMP_NOT_EMPTY），手牌一有空位就自动移入（_fillHandFromTemp）。
+    // act3 的【装备专用整备区】：可见格子在 ITEM_ROW（业主 2026-11-11），溢出的隐藏队列不上桌（privateView.items 报数量）
+    for (let i = 0; i < Math.min((ps.itemBench || []).length, GEO.ITEM_SIZE); i++) {
+      if (ps.itemBench[i]) benchUnit(ps.itemBench[i], GEO.ITEM_C0 + i, GEO.ITEM_ROW, 'itembench');
     }
     // `nextEnemies`: the scouted player's coming enemies — their preview pen shows on the scouting board too (research 09
     // §2.2 "Teammates"; render/app.js enterBattle({ prep: true, nextEnemies }))

@@ -60,7 +60,7 @@
 import { num, talentBb, skillRec, batMod, up, installAura, toggleBuff } from '../shared/tier1.js';
 import { absoluteRangeKeys, canTargetEnemy, sortEnemyTargets } from '../../../targeting.js';
 import { bodyInRange } from '../../../body.js';
-import { hasHp } from '../../../damage.js';
+import { hasHp, isChained } from '../../../damage.js';
 import { RESIST_STATUSES } from '../../../buffs.js';
 import { TICK } from '../../../constants.js';
 import { hypot } from '../../../detmath.js';
@@ -263,6 +263,12 @@ export default {
           const extra = (target, dmg) => {
             if (!up(unit) || !target || target.side !== 'enemy' || !target.alive || !hasHp(target) || !dmg) return;
             if (dmg.type === 'element' || dmg.type === 'elemental' || (dmg.tags && (dmg.tags.includes(TAG_EXTRA) || dmg.tags.includes('dot')))) return;
+            // 「每一次输出」指的是她**自己打出的那一跳**，不是别人替她补的附加伤害（业主 2026-11-18「去吧」那轮修的线上递归）。
+            // 不挡会怎样：奥术（content/bonds/arcane.js）在 damaged 里附加一跳 arts（tags bond:arcane:extra），
+            // 那一跳带着 source = 她回到本钩子 ⇒ 本天赋再打一跳 ⇒ 又喂给奥术 ⇒ ping-pong，
+            // 两个模块各自的防递归都认得自己、认不得对方，一路撞到 32 层 hook 深度闸门
+            // （实测 coop3-ABYSS-5：8 条 logged / 103 条 sim，链条 alternating 本单位 ⇄ enemy_2025_syufo）。
+            if (isChained(dmg)) return;
             const s = target.weight <= mass ? hi : lo;
             if (s > 0) battle.dealDamage(unit, target, { amount: unit.s.atk * s, type: 'arts', tags: ['talent', TAG_EXTRA] });
           };

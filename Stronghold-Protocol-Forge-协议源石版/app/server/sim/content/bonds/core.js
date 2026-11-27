@@ -22,10 +22,12 @@
 //   叙拉古 siracusaShip  every member deployment: ASPD +(base + per·L) for (base_duration + per·L) s; 6: 隐匿 for the same
 //                        time, and while hidden / end_duration s after, every 普通伤害 hit (siracusaRolls) procs (PRD,
 //                        nominal `prob`) base_damage + damage_per_stack·L true damage + fear `fear` s
-//   卡西米尔 kazimierzShip every deployment of one of the player's operators (initial ones included): members ATK
-//                        +atk_when_born, total ≤ base_max_atk_when_born + max_atk_when_born_per_stack·L; 6: blocking
-//                        members pulse damage_atk_scale×ATK true damage + stun around them every damage_interval s,
-//                        non-blocking members' attacks add pure_atk_scale×ATK true damage
+//   卡西米尔 kazimierzShip (act 3) every deployment of one of the player's operators (initial ones included): members ATK
+//                        +atk_when_born, total ≤ base_max_atk_when_born + max_atk_when_born_per_stack·L; 6: a knocked-out
+//                        地面 member leaves the field and a 卡西米尔 operator from the right end of the 整备区 takes its
+//                        place (a replacement, never a revival — the bond's activation does not change); a member's skill
+//                        start or deployment opens ex_damage_duration s in which its attacks add ex_atk_scale×ATK true
+//                        damage (the act-2 blocking pulse and the non-blocking on-hit rider are gone)
 //
 // Numbers: data/bonds.json buffs (support.buffParams by bbStr.key); 炎佑's 30 % is parsed from the effect text.
 // Tiers: a bond's upper tier is reached when count ≥ the blackboard threshold (power_bond_char_cnt / ex_bond_char_cnt)
@@ -46,6 +48,9 @@ import { FORCED_EXIT } from '../../constants.js';
 import { msg } from '../../../../shared/i18n.js';
 import { bbCap } from '../../../../shared/plugins/officialBounds.js';
 import { textFinite } from '../../../../shared/plugins/textNumber.js';
+// 成员资格的**合并**（自己的 bonds ∪ 变形同构体授予 ∪ 装备 grantsBonds ∪ 特质授予）：一处判据、三处同源（shared/morph.js）。
+// 卡西米尔的「整备区最右侧的【卡西米尔】干员」也按这一份判据认人 —— 只读 rec.bonds 会漏掉同构体 / 特质 / 心之钢授来的成员。
+import { memberBonds, itemRecs } from '../../../../shared/morph.js';
 
 const num = S.num;
 
@@ -60,7 +65,11 @@ const BUFF_KEYS = Object.freeze({
   lateranoShip: 'act1autochess_bond_eff_laterano',
   egirShip: 'act1autochess_bond_eff_egir',
   siracusaShip: 'act2autochess_bond_eff_siracusa',
-  kazimierzShip: 'act2autochess_bond_eff_kazimierz',
+  // 卡西米尔：官方 act3 换了一套黑板（多了 ex_damage_duration / ex_atk_scale_base / ex_atk_scale_max /
+  // ex_atk_scale_per_stack，去掉 damage_interval / damage_atk_scale / stun / range_radius / pure_atk_scale），
+  // 而 buff 记录的 bbStr.key 会随之变成 act3autochess_bond_eff_kazimierz。这里按**两种键**认：
+  // 战斗侧实现是 act3 的（installKazimierz），数据注入由 tools/ 那一侧换键，两边不必同一次落地。
+  kazimierzShip: /^act[23]autochess_bond_eff_kazimierz$/,
 });
 const SARGON_SHARE_KEY = 'act2autochess_bond_eff_sargon[share]';
 const VICTORIA_REWARD_KEY = 'bond_layer_added_reward_equip';
@@ -628,49 +637,188 @@ function installSiracusa(battle, pid, bb, members) {
 }
 
 // =====================================================================================================================
-// 卡西米尔
+// 卡西米尔 (official act 3 — the act-2 text this file carried until now is replaced wholesale)
 
+/** 卡西米尔 members' ATK buff key (the deploy buff; act 2 and act 3 spend the same three keys). */
+const KAZ_ATK = 'bond:kazimierz';
+/** The tag of the damage instances this bond adds itself. act 2 needed it to skip its own pulse; act 3 needs it so the
+ *  ③ rider never re-enters itself (one rider per damage instance, never a cascade). */
+const KAZ_TAG = 'bond:kazimierz';
+/** Per-unit memory: the battle.time at which that unit's ③ window closes (deterministic — battle.time, no clock). */
+const KAZ_EX_UNTIL = 'kazExUntil';
+
+/**
+ * 卡西米尔, official **act 3** (bonds.json desc / effectDesc of the act-3 record):
+ *   「每次有干员部署时，【卡西米尔】干员攻击力提升持续至战斗结束（上限受层数影响）
+ *     <在场6名不同【卡西米尔】干员>【卡西米尔】地面干员被击倒时离场，并召唤整备区最右侧的【卡西米尔】干员上场
+ *     （不改变当前盟约的激活状态）；【卡西米尔】干员开启技能或部署后30秒内攻击时附带攻击力65%的真实伤害」
+ *
+ * Three parts, in the order the text gives them:
+ *
+ *   ① 每次有干员部署 → members ATK +atk_when_born, total ≤ base_max_atk_when_born + max_atk_when_born_per_stack·L.
+ *      Unchanged from act 2: act 3 still spends those three blackboard keys with the same reading (a 直接乘算
+ *      percentage on the members, re-applied after every deployment of one of THIS player's operators and one tick
+ *      after a layer gain).
+ *
+ *   ② <6 different 卡西米尔> a knocked-out **地面** member does not stay down: it leaves the field and a 卡西米尔
+ *      operator from the right end of the 整备区 takes its place.
+ *      A REPLACEMENT, not a revive: the knocked-out operator is withdrawn (its `death` has already fired, so 被击倒时
+ *      effects ran and it is gone for good — `permanent`), and a DIFFERENT unit is deployed on the tile it stood on.
+ *      「整备区最右侧」 = the last entry of the player's hand (ps.hand, left→right in this game), which the prep side
+ *      ships on the battle input as `players[].reserve` (battle/summons.js spawnFromReserve — the SAME array
+ *      【消解空间】 uses for its `mark.replacement`, act3autochess_band22_buff). Only entries that are 卡西米尔 members
+ *      are candidates (the text names a 【卡西米尔】干员, not "any operator"); they are taken from the right end
+ *      leftwards. No candidate ⇒ nothing happens (the knock-out stands).
+ *      「不改变当前盟约的激活状态」: the swap must not read as a membership change — no recount, no re-activation, no
+ *      layer gain. None of those exist in this engine anyway: the bond state belongs to the Match and a battle only
+ *      ever ADDS layers (battle/economy.js), the deploy hook below adds ATK only, and `reached()` is read once at
+ *      install time. [ASSUMED — written down because the official text spells it out: nothing here recomputes
+ *      activation from the field, so the swap cannot change it.]
+ *      「地面干员」 = S.isGroundOp (a MELEE-position operator — the official vocabulary names the deploy class, not the
+ *      tile); a 高台 member knocked out dies as usual.
+ *      Timing: death priority 20 — after 不屈 (10) and 阿戈尔's 5-tier revive (11), so a member one of those put back on
+ *      the field is never replaced (it was not knocked out at all), and `c.revivedBy` is honoured for the same reason.
+ *
+ *   ③ 【卡西米尔】干员开启技能或部署后 ex_damage_duration s 内，攻击时附带 ex_atk_scale×ATK 真实伤害.
+ *      Two triggers (skillStart, deploy) each open a window on THAT unit: `mem.kazExUntil = battle.time + duration`.
+ *      Inside the window, a damage instance that is the unit's own attack (`dmg.isAttack`) on a living enemy carries the
+ *      rider; the rider is tagged bond:kazimierz, so it never re-enters, and one attack prod multiple targets once each
+ *      (that is the attack, not a cascade).
+ *      [ASSUMED ex_atk_scale_max] The act-3 blackboard carries ex_atk_scale_base (0.65), ex_atk_scale_max (20) and
+ *      ex_atk_scale_per_stack (0). act 2's sibling keys of the same shape (`*_per_stack` next to a `max_*`) were read as
+ *      "the value grows with layers, up to this cap", and the same reading is applied here:
+ *          scale = min(ex_atk_scale_base + ex_atk_scale_per_stack · L, ex_atk_scale_max)
+ *      — ex_atk_scale_max is a cap on the STACKED PERCENTAGE (20 = +2000 %), exactly like 炎's `atk` / 萨尔贡's
+ *      `max_buff_stack_cnt` / 拉特兰's `max_atk_for_consume` in this same table, NOT a cap on the damage dealt. With
+ *      today's data (per_stack = 0) the rider is a flat 65 % of ATK at every layer count, which is what 「攻击力65%」
+ *      says; a pack shipping a non-zero ex_atk_scale_per_stack stays bounded by the cap. No official record settles
+ *      which of the two the cap belongs to [ASSUMED]; a percentage cap is the reading every other key of that shape in
+ *      data/bonds.json has.
+ *
+ * Numbers: every value comes from the bond blackboard (`bb` = `{ ...bb, ...bbStr }` of the act-3 buff record); none is
+ * written down here.
+ */
 function installKazimierz(battle, pid, bb, members) {
+  const memberSet = new Set(members);
+
+  // ---- ① the deployment ATK buff (act 2 and act 3 alike) -------------------------------------------------------
   const st = { deploys: 0 };
-  const apply = () => {
+  const applyAtk = () => {
     const cap = num(bb.base_max_atk_when_born, 0) + num(bb.max_atk_when_born_per_stack, 0) * S.bondLayers(battle, pid, 'kazimierzShip');
     const bonus = Math.max(0, Math.min(cap, st.deploys * num(bb.atk_when_born, 0)));
     if (!(bonus > 0)) return;
-    for (const u of members) S.passiveBuff(battle, u, 'bond:kazimierz', S.directMods({ atk: bonus }));
+    for (const u of members) S.passiveBuff(battle, u, KAZ_ATK, S.directMods({ atk: bonus }));
   };
+
+  // ---- ③ the true-damage window (two triggers, one window shape) -----------------------------------------------
+  const dur = num(bb.ex_damage_duration, 0);
+  const capScale = num(bb.ex_atk_scale_max, Infinity);
+  // [ASSUMED ex_atk_scale_max] a cap on the percentage, not on the damage — see the block comment above
+  const scaleNow = () => Math.max(0, Math.min(capScale,
+    num(bb.ex_atk_scale_base, 0) + num(bb.ex_atk_scale_per_stack, 0) * S.bondLayers(battle, pid, 'kazimierzShip')));
+  const openWindow = (u) => {
+    if (!(dur > 0) || !S.isOp(u) || u.ownerId !== pid) return;
+    u.mem[KAZ_EX_UNTIL] = battle.time + dur;
+  };
+
   battle.on('deploy', ({ unit }) => {
     if (!S.isOp(unit) || unit.ownerId !== pid) return;
     st.deploys++;
-    apply();
+    applyAtk();
+    openWindow(unit);
   });
-  onLayers(battle, pid, 'kazimierzShip', apply);
-  if (!reached(battle, pid, 'kazimierzShip', bb.power_bond_char_cnt)) return;
-  const iv = num(bb.damage_interval, 0), radius = num(bb.range_radius, 0), scale = num(bb.damage_atk_scale, 0), stun = num(bb.stun, 0);
-  if (iv > 0 && scale > 0) {
-    battle.every(iv, () => {
-      for (const m of members) {
-        if (!S.onField(m) || !m.blocking || !m.blocking.length) continue;
-        const hits = battle.foesInRadius(m.x, m.y, radius);
-        if (!hits.length) continue;
-        const amount = scale * m.s.atk;
-        for (const e of hits) {
-          if (!e.alive) continue;
-          battle.dealDamage(m, e, { amount, type: 'true', canDodge: false, isSplash: true, tags: ['bond:kazimierz'] });
-          if (e.alive && stun > 0) battle.applyStatus(e, 'stun', { duration: stun, source: m });
-        }
-        S.fxOn(battle, 'aoe', m, 'bond:kazimierzShip', 'pulse', { radius, dmgType: 'true', n: hits.length });
-      }
-    });
-  }
-  const pure = num(bb.pure_atk_scale, 0);
-  if (!(pure > 0)) return;
+  // 「开启技能」opens the window on the member that cast it (a non-member's skill opens nothing for this bond)
+  battle.on('skillStart', ({ unit }) => {
+    if (!memberSet.has(unit)) return;
+    openWindow(unit);
+  });
+  onLayers(battle, pid, 'kazimierzShip', applyAtk);
+
+  // The rider: one true-damage instance per damage instance of the unit's own attack while its window is open.
+  // `members` is the install-time list; a unit this bond brings in by ② is added to it (see below), so it is covered too.
   const onDmg = (ctx) => {
     const u = ctx.source, t = ctx.target, dmg = ctx.dmg;
-    if (!dmg || !dmg.isAttack || !isEnemyTarget(t) || ownTag(dmg, 'bond:kazimierz')) return;
-    if (u.blocking && u.blocking.length) return;
-    battle.dealDamage(u, t, { amount: pure * u.s.atk, type: 'true', canDodge: false, tags: ['bond:kazimierz'] });
+    if (!u || !dmg || !dmg.isAttack || !isEnemyTarget(t) || ownTag(dmg, KAZ_TAG)) return;
+    if (!(battle.time <= num(u.mem[KAZ_EX_UNTIL], -Infinity) + 1e-9)) return;
+    const amount = scaleNow() * u.s.atk;
+    if (!(amount > 0)) return;
+    battle.dealDamage(u, t, { amount, type: 'true', canDodge: false, tags: [KAZ_TAG] });
   };
   for (const u of members) onUnitDamaged(battle, u, onDmg);
+
+  // ---- ② <6 different 卡西米尔>: a knocked-out 地面 member is replaced from the 整备区 ------------------------------
+  if (!reached(battle, pid, 'kazimierzShip', bb.power_bond_char_cnt)) return;
+  battle.on('death', (c) => {
+    const u = c.unit;
+    if (c.reason !== 'killed' || c.revivedBy) return;
+    // A handler that already put it back on the field (阿戈尔 5-tier revive, priority 11, redeploys it in place) leaves
+    // no knock-out to answer: 离场 is read on the state that is true now.
+    if (u.alive || u.removed) return;
+    if (!S.isOp(u) || u.ownerId !== pid || !memberSet.has(u)) return;
+    // 地面干员 only — a 高台 member knocked out dies as usual
+    if (!S.isGroundOp(u)) return;
+    // Where it fell: its `body` is already laid (_remove → _layBody runs before the death hook), so read the tile it stood on.
+    const at = [u.tileR, u.tileC];
+    const rep = kazReserveReplacement(battle, pid);
+    if (!rep) return;
+    // 离场 (not 复活): the knocked-out operator leaves the field for good — no body left lying, no redeploy timer — so the
+    // replacement can take exactly that position (a knocked-out operator's tile refuses every other ally: downOn /
+    // isReservedTile read isDown, which needs !removed). Battle.retreat() refuses a unit that is already dead, and the
+    // removal bookkeeping (Battle._remove) has already run by now, so the three flags it would have set are set here —
+    // the operator is simply gone from this battle, which is what 「离场」 says.
+    u.body = null;
+    u.respawnAt = Infinity;
+    u.removed = true;
+    const ally = battle.spawnFromReserve(pid, rep, at[0], at[1], { dir: u.dir });
+    if (!ally) return;
+    // The newcomer is a 卡西米尔 operator of this player: it joins this bond's own bookkeeping — the ATK buff and the ③
+    // rider — exactly as any deployment of a member would (its own `deploy` already opened the ③ window).
+    members.push(ally);
+    memberSet.add(ally);
+    applyAtk();   // the ATK half of the deployment buff for the newcomer (its own deploy ran before it joined members)
+    onUnitDamaged(battle, ally, onDmg);
+    battle.fx('summon', { x: u.x, y: u.y, id: ally.id, src: 'bond:kazimierzShip', key: 'reserveSwap', from: u.id });
+  }, { priority: 20 });
+}
+
+/**
+ * 「整备区最右侧的【卡西米尔】干员」: the 卡西米尔 members of this player's 整备区, taken from the RIGHT end leftwards.
+ * The 整备区 order arrives on the battle input as `players[].reserve` (左→右, hand order; battle/summons.js
+ * spawnFromReserve documents the shape; `bench` / `handReserve` are accepted under the same shape). Only an operator
+ * whose own bonds carry 卡西米尔 qualifies — 变形同构体 / 特质 / 已装的装备 can all grant it, so the check is the engine's
+ * own membership test (S.unitBonds) rather than the raw record.
+ * The entry itself is handed to spawnFromReserve unchanged (it is already the PlayerBattleInput.units[] shape).
+ * @returns {any|null} the reserve entry, or null when this player has no 卡西米尔 operator in the 整备区
+ */
+function kazReserveReplacement(battle, pid) {
+  const ps = S.player(battle, pid);
+  const input = ps && ps.input && typeof ps.input === 'object' ? ps.input : null;
+  if (!input) return null;
+  const raw = Array.isArray(input.reserve) ? input.reserve : Array.isArray(input.bench) ? input.bench : Array.isArray(input.handReserve) ? input.handReserve : null;
+  if (!raw || !raw.length) return null;
+  // The record comes from THIS battle's data source (battle.data.getChess), never from the process-wide data: a room that
+  // runs its own content set (or a test that hands in a handful of records) must be read with its own tables.
+  const ds = battle.data;
+  if (!ds || typeof ds.getChess !== 'function') return null;
+  for (let i = raw.length - 1; i >= 0; i--) {
+    const e = raw[i];
+    if (!e || typeof e !== 'object') continue;
+    const chessId = typeof e.chessId === 'string' ? e.chessId : typeof e.id === 'string' ? e.id : null;
+    if (!chessId) continue;
+    let rec;
+    try { rec = ds.getChess(chessId, null); } catch { continue; }
+    if (!rec) continue;
+    // membership as the MATCH counts it: own bonds ∪ 变形同构体 ∪ 装备 grantsBonds ∪ 特质 (shared/morph.js memberBonds,
+    // one criterion — the same merge support/index.js unitBonds uses, so the 整备区 and the field agree on who is a member)
+    const own = Array.isArray(rec.bonds) ? rec.bonds : [];
+    let isKaz = own.includes('kazimierzShip');
+    if (!isKaz) {
+      const recs = itemRecs(Array.isArray(e.items) ? e.items : [], (id) => S.itemRecord(id));
+      isKaz = memberBonds(own, { trait: rec.raw?.trait ?? rec.trait, recs, morphed: S.currentMorphPairing(), hasBond: (id) => !!S.bondRecord(id) }).includes('kazimierzShip');
+    }
+    if (isKaz) return e;
+  }
+  return null;
 }
 
 // =====================================================================================================================
@@ -687,6 +835,9 @@ const INSTALLERS = Object.freeze({
   kazimierzShip: installKazimierz,
 });
 
+/** act3 的谢拉格 effect id（bonds/kjerag2.js 接管；本文件只用来跳过旧实现）。 */
+const KJERAG2_EFFECT_ID = 'bondeffect_kjerag_2';
+
 export function install(battle) {
   if (!battle || !Array.isArray(battle.players)) return;
   for (const p of battle.players) {
@@ -696,6 +847,11 @@ export function install(battle) {
       if (!S.bondActive(battle, pid, bondId)) continue;
       const bb = bondBb(bondId);
       if (!bb) continue;
+      // 业主 2026-11-16「谢拉格的盟约也改成 4.0」：kjeragShip 的 effectId 换成 act3 的 bondeffect_kjerag_2 之后，
+      // 这条盟约由 bonds/kjerag2.js 接管（act3 的效果是「每 100 层给不融冰 + 6 名召唤雪山巨人」，
+      // 而本函数是 act2 的「每 25 秒寒风」）。按 **effectId** 分发，两条实现互斥、不会并存。
+      const effectId = (S.bondRecord(bondId) || {}).effectId;
+      if (bondId === 'kjeragShip' && effectId === KJERAG2_EFFECT_ID) continue;
       const members = S.bondMembers(battle, pid, bondId);
       if (!members.length) continue;
       fn(battle, pid, bb, members);

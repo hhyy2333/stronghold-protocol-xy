@@ -107,6 +107,25 @@ export class MatchInfra {
 
   alivePlayers() { return this.order.filter((p) => p.alive); }
 
+  /**
+   * 这名干员是否被本局的禁用盟约挡在**所有**获取路径之外（业主 2026-11-25「官方调度中心2级用简易通讯机
+   * 给暴躁铁皮可以获得暴躁铁皮，我们的为什么不行」那轮补上）。
+   *
+   * 4.0 的口径（server/match/match/infra.js 同名方法）：规程赛季下，连点名的奖励与池外发放也一起走同一条
+   * 禁用判据 —— 于是「简易通讯机点名的暴躁铁皮」这种**池外豁免**（ctx.rollChess 的 tierExemptChess）
+   * 不会被一个已经被灰掉的盟约偷偷放进来。
+   *
+   * 本树此前**根本没有这个方法**：effectsMeta.js 的 rollChess 照着 4.0 写了 `m.chessExcluded(rec)`，
+   * 而它在本树是 undefined ⇒ 每次走到豁免分支都抛 TypeError ⇒ 整条 tierExemptChess 链失效
+   * （表现就是「官方能拿到暴躁铁皮，我们不行」：要么抛错吞掉，要么什么也不给）。
+   * @param {any} rec 棋子记录（gd.chess(id) 或等价对象）
+   * @returns {boolean} true = 这名干员本局不可获取
+   */
+  chessExcluded(rec) {
+    if (!rec || typeof this.gd.bondsExclude !== 'function') return false;
+    return this.gd.bondsExclude(rec, new Set([...(this.disabledBonds || []), ...(this.staticInactiveBonds || [])]));
+  }
+
   /** Whether any chess of a bond is in this match's pool (a 驰援 card of a fully banned bond is never offered). */
   bondInPool(bondId) {
     for (const id of this.pool.entries.keys()) {

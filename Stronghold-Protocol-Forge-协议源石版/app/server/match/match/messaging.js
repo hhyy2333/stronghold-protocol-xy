@@ -18,6 +18,57 @@ export class MatchMessaging {
     try { return !!this.sendFn(playerId, msg); } catch (e) { this.reportError('send', e); return false; }
   }
 
+  /**
+   * 把**同一条**消息发给一组玩家，并且在可能的路径上只编码一次（2026-11-06，`b.snap` 扇出）。
+   *
+   * 为什么需要它：`b.snap` 对同一战场的所有 watcher 内容逐字节相同，但 `sendTo` 这条路每个 watcher 都会走到
+   * `lobby.sendToPlayer → sendSession → send() → JSON.stringify`。10 人观战一帧 15.8 KB 就是 10 次 stringify，
+   * 而线上 node 单核已经 50%（见 docs/NET-TUNING.md 与 task-3）。
+   *
+   * 两条路，行为都是「每个玩家收到完全一样的消息对象」：
+   *   * `opts.sendEncoded` 在（lobby 提供）—— 编码**一次**，把那个字符串发给每一条 socket。这是真正的收益所在。
+   *   * 不在 —— 逐字退化为 `for (pid) sendTo(pid, msg)`，与改动前那次 for 循环一模一样。**没有这道回落，
+   *     match 层就只能 import server/net.js，而那会被 tools/check-imports.mjs 判为边界违规**（match 不许碰
+   *     socket 层）。回落让这个文件在测试夹具、StubMatch、以及任何一个只给了 opts.send 的调用方下行为不变。
+   *
+   * 每个接收者的过滤条件（机器人 / 已离开 / 断线 / 不在房间）与 `sendTo` 同一条：先查 `players`/`spectators`。
+   * 那条检查在编码之前做，所以「没有一个人能收」时连一次 stringify 都不付。
+   *
+   * @param {Iterable<string>} playerIds
+   * @param {object} msg
+   * @returns {number} 真的投出去几条
+   */
+  sendToMany(playerIds, msg) {
+    if (this.disposed) return 0;
+    /** @type {string[]} */
+    const targets = [];
+    for (const playerId of playerIds) {
+      const ps = this.players.get(playerId) || this.spectators.get(playerId);
+      if (!ps || ps.isBot || ps.left) continue;
+      targets.push(playerId);
+    }
+    if (!targets.length) return 0;
+    const sendEncodedFn = this.sendEncodedFn;
+    if (typeof sendEncodedFn !== 'function') {
+      // 没有单次编码通道：与从前那次 `for (const pid of watchers) sendTo(pid, msg)` 逐字等价
+      let sent = 0;
+      for (const pid of targets) {
+        try { if (this.sendFn(pid, msg)) sent++; } catch (e) { this.reportError('send', e); }
+      }
+      return sent;
+    }
+    // 一次编码（与 net.js encode() 同一条：序列化失败就是 null，于是这一帧谁都不发，也不会抛）
+    let data = null;
+    try { data = JSON.stringify(msg); } catch { data = null; }
+    if (typeof data !== 'string') return 0;
+    const opts = { droppable: msg && msg.t === 'b.snap' };
+    let sent = 0;
+    for (const pid of targets) {
+      try { if (sendEncodedFn(pid, data, opts)) sent++; } catch (e) { this.reportError('sendEncoded', e); }
+    }
+    return sent;
+  }
+
   broadcast(msg) {
     if (this.disposed) return;
     try { this.broadcastFn(msg); } catch (e) { this.reportError('broadcast', e); }
@@ -165,9 +216,13 @@ export class MatchMessaging {
       json = JSON.stringify(rest);      // also the dedup key of the full path: a repeat frame is dropped
       if (!force && sendFull && json === this._lastPubJson) return;   // nothing changed: no frame at all
       if (!sendFull) {
-        const res = publicDelta(this._pubPrev, full);
-        // `ok: false` = the view cannot be expressed as a patch of the room's baseline (a pack added a top-level key,
-        // or a value JSON cannot carry). Fall back to the full frame rather than dropping what it carried.
+        // The stream numbers: the room's frames are numbered from 1, every frame (full or delta) gets a fresh `seq`, and
+        // a delta names the `seq` it patches in `base`. A client that holds a different `seq` missed a frame and asks
+        // for a full one on the NEXT frame instead of silently diverging until the 32-frame keepalive (the B-tree's
+        // sequence check, ported from upstream 0.4.0 shared/stateDelta.js StateReceiver).
+        const res = publicDelta(this._pubPrev, full, { seq: this._pubSeq + 1, base: this._pubSeq });
+        // `ok: false` = the view cannot be expressed as a patch of the room's baseline (a value JSON cannot carry).
+        // Fall back to the full frame rather than dropping what it carried.
         if (res.ok === false) {
           this.reportError('public delta', new Error(res.why || 'not diffable'));
           this.markPublicFull();
@@ -183,6 +238,10 @@ export class MatchMessaging {
       this.markPublicFull();
     }
     sendFull = frame === full;            // a refused delta, a throw, or a dirty `_pubFull` all land on the full frame
+    // every frame the room is given takes the next number, full or delta — the counter never rewinds, so a client can
+    // compare any two frames it holds. (`_pubSeq` is also what a delta's `base` names.)
+    const seq = ++this._pubSeq;
+    frame.seq = seq;
     if (sendFull) {
       try { this._pubPrev = publicBaseline(full); } catch (e) { this.reportError('public baseline', e); this._pubPrev = null; }
       this._pubFull = false;
@@ -208,6 +267,11 @@ export class MatchMessaging {
   _sendFullPublic(ps) {
     if (!ps || ps.isBot || ps.left) return false;
     const full = this.publicView();
+    // A unicast full frame takes its own number too, so the receiving client's baseline is a numbered frame like any
+    // other: its next delta names that number in `base`. The ROOM's counter is what the broadcast path owns — this one
+    // does not advance it (the room's next broadcast is still the frame after the last broadcast, and the caller pairs
+    // every resync with markMembershipChanged, which makes that next broadcast full anyway).
+    full.seq = this._pubSeq;
     return this.sendTo(ps.playerId, full);
   }
 }

@@ -217,12 +217,26 @@ export default {
           const scale = num(b2.atk_scale_extra), n = Math.max(0, Math.floor(num(b2.max_target_extra)));
           const r = num(b2.ability_range_radius, S2_RADIUS);
           battle.on('heal', (c) => {
+            // 递归闸门（业主 2026-11-19 golden 回归）：S2 的伤害**本身**会造成治疗 —— 贯注墙 / 坚盾一类把
+            // 伤害折成回血，那条回血又满足「遥的治疗」，于是 heal → damaged → heal 无限互唤，一路撞到引擎的
+            // 32 层 hook 深度闸门（实测 20001 条 handler errors、战斗被强制超时结束）。
+            // 口径：S2 派生出来的那一笔伤害**不再回头生成治疗**，代价是本钳制住的是「由它自己打出的那一跳」，
+            // 与 shieldwall.js rule 15 的 hexShellHeal 是同一条纪律（用 opts 标记自己的通道）。
+            if (unit.mem.harukaS2Busy) return;
             if (c.source !== unit || c.opts?.regen || !skillOn(unit, S2) || !(c.amount > 0) || !(scale > 0) || !n) return;
             const t = c.target;
+            // 「相当于**治疗量**200%」：c.amount 是 heal() 里 clamp **之前**的数，满血单位的治疗量是 0 ——
+            // 不扣掉溢出的话，遥对着满血友方平A就能一直打出 200% 的法术伤害（业主 2026-11-12「瑶被打会产生
+            // 高额伤害」报的就是这条）。治疗量按**实际回血**算：min(请求量, 剩余生命空间)。
+            const healed = Math.min(c.amount, Math.max(0, t.s.maxHp - t.hp));
+            if (!(healed > 0)) return;
             const foes = battle.foesInRadius(t.x, t.y, r);
             foes.sort((x, y) => hypot(x.x - t.x, x.y - t.y) - hypot(y.x - t.x, y.y - t.y) || x.spawnSeq - y.spawnSeq);
-            const amount = c.amount * scale;
-            for (const e of foes.slice(0, n)) battle.dealDamage(unit, e, { amount, type: 'arts', isSkill: true, tags: ['skill', 'haruka:s2'] });
+            const amount = healed * scale;
+            unit.mem.harukaS2Busy = true;
+            try {
+              for (const e of foes.slice(0, n)) battle.dealDamage(unit, e, { amount, type: 'arts', isSkill: true, tags: ['skill', 'haruka:s2'] });
+            } finally { unit.mem.harukaS2Busy = false; }
             if (foes.length) battle.fx('aoe', { x: t.x, y: t.y, radius: r, id: unit.id, skill: 'haruka:s2' });
           }, { owner: unit, priority: -1000 });
         } },

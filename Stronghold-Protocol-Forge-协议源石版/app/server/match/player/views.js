@@ -127,13 +127,21 @@ export class PlayerViews {
       lp: this.lp,
       funds: this.funds,
       bandId: this.bandId,
+      // 策略指令（DESIGN §21.27）：只有带 skillInfo 的策略（act3 起）才有这一格；其余策略这里 undefined，
+      // 帧里不出现 command 字段（与加指令系统之前逐字节一致）。
+      command: this.commandView(),
       ready: this.ready,
       canReady: this.alive && this.tempEmpty && !this.personalChoice && this.m.phase === PHASE.PREP,
       personalChoice: this.personalChoice ? {
         id: this.personalChoice.id,
         round: this.personalChoice.round,
         sourceItemId: this.personalChoice.sourceItemId,
-        cards: this.personalChoice.cards.map((c) => bountyCard(this.gd, c)),
+        kind: this.personalChoice.kind || 'bounty',
+        // 「追随者们」的指令卡（kind 'command'）不是悬赏：字段是 { effectId, name, desc, iconId, bandId }，
+        // 走 bountyCard 会被写成一张没有 enemyKey 的悬赏卡（客户端点它什么都没发生）。
+        cards: this.personalChoice.cards.map((c) => (c && c.kind === 'command'
+          ? { kind: 'command', id: c.effectId, effectId: c.effectId, name: c.name, desc: c.desc, descRaw: c.descRaw || null, iconId: c.iconId || null, bandId: c.bandId || null }
+          : bountyCard(this.gd, c))),
       } : null,
       shop: {
         level: this.shop.level,
@@ -152,10 +160,17 @@ export class PlayerViews {
         slots,
         // `source` 'merge' = the promotion reward (晋升奖励); any other offer (a strategy, an item, a 特质) carries the
         // `label` the bar shows instead; `queued` = offers waiting behind it (player report #6 after 0.1.0)
-        rewardOffer: offer ? { tier: offer.tier, source: offer.source === 'merge' ? 'merge' : 'special', label: offer.label || null, queued: this.offers.length - 1, slots: offer.slots.map((s) => ({ kind: s.kind === 'item' ? 'item' : 'chess', id: s.id, price: s.price, sold: !!s.sold })) } : null,
+        // picks / taken（0.4.0，寻呼模块那种「取 N 格」的 offer）：只在 picks > 1 时出现，
+        // 一选即关的既有 offer 形状一个字节不变。
+        rewardOffer: offer ? { tier: offer.tier, source: offer.source === 'merge' ? 'merge' : 'special', label: offer.label || null, queued: this.offers.length - 1, ...(Number.isInteger(offer.picks) && offer.picks > 1 ? { picks: offer.picks, taken: offer.taken || 0 } : {}), slots: offer.slots.map((s) => ({ kind: s.kind === 'item' ? 'item' : 'chess', id: s.id, price: s.price, sold: !!s.sold })) } : null,
       },
       hand: this.hand.map((p) => (p ? this.pieceView(p) : null)),
       temp: this.temp.map((p) => (p ? this.pieceView(p) : null)),
+      // act3（业主 2026-11-11）：装备有**自己的**整备区，与干员的两行彻底分开。可见格 5 个（GEO.ITEM_SIZE），
+      // 后面是溢出的隐藏队列（不上桌，只报长度让客户端显示「还有 N 件」）。装备溢出**不拦「开始作战」**：
+      // 它没有 temp 的 deadline 语义，可见格一空就自动移进来（_fillItemBenchFromTemp）。
+      itemBench: this.itemBench.map((p) => (p ? this.pieceView(p) : null)),
+      itemTemp: this.itemTemp.map((p) => this.pieceView(p)),
       board,
       // The stage's 外勤医疗 reserve medic is present during prep, but is not a draggable board piece.
       prepMapChars: this.m.prepMapChars(this),
@@ -165,6 +180,26 @@ export class PlayerViews {
       // 0.3.0 private view publishes it so the client can show/allow the third slot; without it the client kept the
       // data's own 2 and refused the third equip before the server ever saw it.
       equipCap: this.equipCap(),
+      // 按干员的装备位：暴躁铁皮（char_618_acrbot）是 4，其余走 equipCap。
+      // 客户端渲染装备格时用 `equipCaps[基棋 id] ?? equipCap` —— 不给这张表，那两格永远画不出来。
+      equipCaps: (() => {
+        const out = {};
+        for (const ps of [this]) {
+          for (const piece of ps.allChess()) {
+            const base = this.gd.baseIdOf(piece.id);
+            const n = this.equipCap(piece);
+            if (n === this.equipCap()) continue;
+            // 业主 2026-11-19「精锐大丑怎么只能装备4个装备」：这张表**按基棋 id** 存键，而同一名干员的
+            // 普通（4 格）与精锐（6 格）共用一个基棋 id ⇒ 后写的那条把先写的盖掉。allChess() 的顺序是
+            // board → hand → temp，于是「精锐在场、普通在手里」时玩家的上限被写回 4，客户端
+            // (placement.js capOf / detailPanel capOwn) 照这张表判「满了」，第 5 件就弹替换框。
+            // 取 **max**：同一名干员的两份记录里，玩家实际会用到的是大的那一档 —— 精锐那 2 格额外装备位
+            // 是「精锐状态攻击距离额外+1，可以额外穿戴2件装备」的结论，不是可选项。
+            out[base] = Math.max(Number.isInteger(out[base]) ? out[base] : 0, n);
+          }
+        }
+        return out;
+      })(),
       // + the mode-off bonds it has members of (`off: true`, the strip's grey 本局禁用 discs — bondsMeta.offBondCounts)
       bonds: bondList(this.gd, this.bondsView(), { full: true, off: offBondCounts(this.gd, this) }),
       effects: this.effectsView(),
@@ -184,6 +219,9 @@ export class PlayerViews {
       // switched off)
       diy: this.diy,
       diyBanned: this.diyBanned,
+      // 选择自编：没有这一步的赛季整个字段不发，那些私有视图保持逐字节不变。
+      // null = 还没确认；数组（可能是空）= 已确认。
+      ...(this.m.gd.diyBringLimits ? { diyBring: this.diyBring != null ? [...this.diyBring] : null } : {}),
       // 本局累计伤害统计（伤害统计面板的修整期视图）：每个上过场的干员一行，数值是**整局**累计
       // —— 伤害 / 承伤 / 治疗，与战斗中那个面板切换的三列同一套（round.js cumStatsView）
       cumStats: this.cumStatsView(),

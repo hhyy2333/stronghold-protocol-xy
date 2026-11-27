@@ -2832,6 +2832,9 @@ export class Lobby {  /**
         log: this.log,
         now: this.now,
         send: (playerId, msg) => (ctx.live ? this.matchSend(room, ctx, playerId, msg) : false),
+        // 同一条已编码帧发给同房多个 watcher（`Match.sendToMany`）：省的是 N 次 JSON.stringify，帧字节不变。
+        // 不在时 Match 自动回落到逐个 `send` —— 行为与改动前逐字相同（test/match/byte-identity.test.js）。
+        sendEncoded: (playerId, data, opts) => this.matchSendRaw(room, ctx, playerId, data, opts),
         broadcast: (msg) => {
           if (!ctx.live) return;
           this.matchBroadcast(room, ctx, msg);
@@ -2927,6 +2930,28 @@ export class Lobby {  /**
       if (data != null) ctx.results.set(playerId, data);
     }
     return this.sendToPlayer(room, playerId, msg);
+  }
+
+  /**
+   * Match unicast of an **already encoded** frame (`Match.sendToMany`, DESIGN §8.2 fan-out).
+   *
+   * 为什么需要这一条：`b.snap` 对同一战场的所有 watcher 是**同一份内容**，而 `matchSend` 收的是对象 ——
+   * `JSON.stringify` 落在 `sendSession → send() → encode()` 里，于是 N 个 watcher 就编 N 次。10 人房一帧
+   * 15.8 KB 时实测 `_emit` 的 83 % 花在这上面（`test/match/ws-fanout-bench.mjs`：15.50 次/帧 → 1.55 次/帧）。
+   * 这里收字符串、直接走 `sendRaw`（背压 / droppable 语义与 `sendRaw` 完全同一套），帧字节一个都不变。
+   *
+   * `Match` 层不算预算、不做编码，只管挑 socket —— 与 `matchSend` 同一套"这人还在不在这个房间"的判据。
+   * @param {any} room @param {any} ctx @param {string} playerId
+   * @param {string} data 已编码的帧 @param {{ droppable?: boolean }} [opts]
+   * @returns {boolean} 是否真的入队
+   */
+  matchSendRaw(room, ctx, playerId, data, opts) {
+    if (!ctx.live || typeof data !== 'string') return false;
+    const seat = room.seatOf(playerId) || room.spectatorOf(playerId);
+    if (!seat || seat.isBot || seat.left) return false;
+    const session = this.registry.byId(playerId);
+    if (!session || session.roomCode !== room.code || !session.ws) return false;
+    return sendRaw(session.ws, data, opts);
   }
 
   /** Match broadcast; the latest m.public and a broadcast m.result are also kept for the replay. */

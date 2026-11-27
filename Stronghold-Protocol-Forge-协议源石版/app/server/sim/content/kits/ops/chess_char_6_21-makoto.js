@@ -67,8 +67,8 @@ const isSeesMember = (u) => {
   return powers.some((p) => p && (p.teamId === 'sees'));
 };
 
-export default {
-  chess_char_6_21_a: (bb, chess, def) => {
+/** 这份 kit 的实现（商店行与自选路径共用）。 */
+const makotoKit = (bb, chess, def) => {
     const t0 = talentBb(chess, 0);
     const t1 = talentBb(chess, 1);
     const tb = traitBb(chess);
@@ -324,5 +324,11 @@ export default {
         }, { owner: unit });
       },
     };
-  },
+  };
+
+export default {
+  // 自选路径按 charId 取 kit（shared/diy.js 的自选槽按 charId 查，内容注册表的键却是 chessId）。
+  // 业主 2026-11-13 去掉商店行后这两位只剩自选一条路 —— 两个键都注册，指向同一份实现。
+  chess_char_6_21_a: makotoKit,
+  char_4217_makoto: makotoKit,
 };

@@ -98,7 +98,9 @@ export function animOf(u, t) {
   if (t - u.deployedAt < DEPLOY_ANIM_TIME && u.side === 'ally') return ANIM.DEPLOY;
   if (t < (u.skillAnimUntil ?? -1)) return ANIM.SKILL;
   if (t - u.lastAttackAt < ATTACK_ANIM_TIME) return u.skill && u.skill.active && u.skill.kind !== 'passive' ? ANIM.SKILL : ANIM.ATTACK;
-  if (u.side === 'enemy' && u.moving && !u.blockedBy) return ANIM.MOVE;
+  // 敌人按移动状态播走位；**不占部署位的身体**（官方 act3 盟约召唤物，battle/bodies.js）也一样 —— 它们在两格之间走，
+  // 画成走位而不是站在格心（其余盟友的 moving 不由引擎驱动，保持原样）。
+  if ((u.side === 'enemy' || u.bodyMobile) && u.moving && !u.blockedBy) return ANIM.MOVE;
   return ANIM.IDLE;
 }
 

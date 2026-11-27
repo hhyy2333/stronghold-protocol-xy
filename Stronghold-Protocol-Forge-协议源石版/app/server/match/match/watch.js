@@ -270,7 +270,9 @@ export class MatchWatch {
     ps._prepScoutSig = sig;
     const dest = changed ? watchers : (to ? [to] : []);
     if (!dest.length) return;
-    for (const pid of dest) this.sendTo(pid, meta);
+    // 同一个 `meta` 发给每一个侦察者：走 sendToMany，能只编码一次就只编码一次（见 MatchMessaging.sendToMany；
+    // 没有单次编码通道时逐字退化为 N 次 sendTo）。
+    this.sendToMany(dest, meta);
   }
 
   /**

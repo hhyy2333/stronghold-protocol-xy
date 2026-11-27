@@ -58,6 +58,15 @@ import { boundedCount } from '../../shared/plugins/limits.js';
 import { fieldCap } from '../../shared/plugins/officialBounds.js';
 
 const TICK_RULES = new Set(['SP_FULL', 'SEARCH', 'CUSTOM_RANGE', 'SKILL_RANGE', 'ACTIVE_RANGE', 'GDGLOW_SKILL_2']);
+/**
+ * The floor of an operator's SP cost (the owner's rule of 2026-11-12: "干员技力消耗减少到0及以下时会不能放技能，现在新增
+ * 干员技力消耗最少为1"). Content lowers the cost through \`spCostMul\` (绝技 ×0.7, 炎, 协议源石) and the unit's \`spCostFlat\`
+ * (hextech, 可靠怀表) — at a cost of 0 or below \`gainSp\` returned before charging anything, so a skill reduced mid-battle
+ * never filled its bar again and could not be cast for the rest of the battle. The floor applies to a skill that costs SP
+ * at all (\`baseSpCost > 0\`); a skill authored free in its own data (\`spCost: 0\` — the deploy-timed duration skills, a
+ * kit's own 0-cost cast) stays free: it is granted its charges at the deployment (\`reset\`).
+ */
+const MIN_SP_COST = 1;
 /** True when a SkillSpec `targeting` changes the unit's range while the skill runs (Battle._refreshRange). */
 const changesRange = (tg) => !!(tg && (tg.rangeGrid || tg.rangeExtend || tg.noRangeExtend));
 /** Enemies that satisfy a content trigger range (any targetable enemy, flyers included). */
@@ -216,7 +225,9 @@ export class SkillRuntime {
   get spCost() {
     const c = Math.floor(this.baseSpCost * this.spCostMul + (this.unit.s ? this.unit.s.spCostFlat : 0));
     // content writes spCostMul / spCostFlat: a NaN/Infinity cost would freeze SP forever — use the base cost instead
-    return Number.isFinite(c) ? Math.max(0, c) : this.baseSpCost;
+    if (!Number.isFinite(c)) return this.baseSpCost;
+    // a skill that costs SP never drops below MIN_SP_COST (a 0 cost never recharges); an authored-free one stays free
+    return this.baseSpCost > 0 ? Math.max(MIN_SP_COST, c) : Math.max(0, c);
   }
 
   /** SP cost multiplier (content-writable). Invalid values count as 1; SP/charges are re-normalised immediately. */

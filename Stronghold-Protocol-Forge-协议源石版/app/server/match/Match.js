@@ -295,6 +295,14 @@ export class Match {
     this.seed = (Number(opts.seed) >>> 0) || 1;
     this.log = opts.log || noopLog;
     this.sendFn = opts.send;
+    /**
+     * 可选的「已编码帧」单播通道（2026-11-06，`b.snap` 扇出）：`(playerId, data, { droppable }) => boolean`。
+     * 有它时 `sendToMany` 只 stringify 一次就把同一个字符串发给所有 watcher —— 10 人观战一帧 15.8 KB 从 10 次
+     * 序列化降到 1 次。**缺席时一切照旧**（`sendToMany` 退化为 N 次 `opts.send`），所以测试夹具、StubMatch 和
+     * 任何只给 `opts.send` 的调用方逐字节不受影响。装配点：server/lobby.js 与 `send:` 并排的那一格。
+     * @type {((playerId: string, data: string, opts?: { droppable?: boolean }) => boolean) | null}
+     */
+    this.sendEncodedFn = typeof opts.sendEncoded === 'function' ? opts.sendEncoded : null;
     this.broadcastFn = opts.broadcast;
     this.onEndFn = opts.onEnd;
     this.data = opts.data && typeof opts.data === 'object' ? opts.data : {};
@@ -600,6 +608,13 @@ export class Match {
     this._pubFull = true;
     /** Consecutive delta frames since the last full one (the keepalive counter, PUBLIC_FULL_EVERY). */
     this._pubFrames = 0;
+    /**
+     * The number of the last m.public frame this room broadcast (DESIGN §8.2.1, the stream numbers): every frame — full
+     * or delta — takes the next one, and a delta names the number it patches in `base`, so a client can tell a lost
+     * frame from a quiet one and ask for a full frame on the NEXT frame instead of waiting for the keepalive. Never
+     * rewinds, not even across a reset point.
+     */
+    this._pubSeq = 0;
     /** @type {Set<PlayerState>} */
     this._privDirty = new Set();
     this.errors = [];

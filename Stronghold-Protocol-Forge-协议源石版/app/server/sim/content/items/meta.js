@@ -186,4 +186,130 @@ export function registerMeta(registry) {
       ctx.addFunds(int(p.count, 2), 'item');
     },
   }));
+  // ---------------------------------------------------------------------------------------------------------------
+  // act3 (the 47 equipment of tools/act3-items.mjs, merged into data/items.json / data/effects.json; 业主 2026-11-11
+  // 「新增act3的装备，和装备合成」). Four prep-side behaviours; 驮兽储蓄罐 (chess_item_3_17_e) is NOT here — its buff key
+  // equip_destory_gain_random_coin is the engine built-in's (server/match/builtinMeta.js, 骑士储蓄罐's line: min..max
+  // from the concrete record), which the test pins instead of re-implementing.
+
+  // 卫戍推荐信 — prep_end_act_bond {count}: 「休整期结束时，使携带者所属的已激活盟约层数+N」. The CARRIER's own bonds only
+  // (ctx.pieceBonds: its record's plus the 变形同构体 grants, like every other 「所属」 rule of this file), and only the ones
+  // this match has ACTIVATED (ctx.bondActive; requireActive makes ps.addLayers refuse an inactive one, so a bond that is
+  // not active gains nothing). The item is a passive (kind null) and stays on the carrier, so it pays at every prep end.
+  wrap(registry, 'chess_item_2_08_e', () => ({
+    onPrepEnd(ctx) {
+      const { piece, holder } = ctx.source;
+      if (!piece || !holder) return;
+      const p = buffP(ctx, piece.id, 'prep_end_act_bond');
+      const n = int(p && p.count, 1);
+      if (n <= 0) return;
+      for (const bondId of new Set(ctx.pieceBonds(holder.uid))) {
+        if (ctx.bondActive(bondId)) ctx.addLayers(bondId, n, { requireActive: true, reason: 'item' });
+      }
+    },
+  }));
+
+  // 一次性促销券 — use_equip_spe_goods_equip {option_count, select_count}: 「装备时销毁，在调度中心出现N件装备，免费获取
+  // 其中M件（不高于当前调度中心等级）」. option_count shop-eligible EQUIP items of tier <= ctx.shopLevel(), all different;
+  // they are shown as the reward bar (shop.rewardOffer, the bar 寻呼模块's operator offer uses too — ctx.offerItems is its
+  // equipment counterpart). [ASSUMED] M: the bar hands out ONE pick per offer (player/prep.js pickReward shifts the offer
+  // after a pick), so select_count > 1 queues select_count bars over the same option_count candidates — the official
+  // 「N 件中取 M 件」 has no multi-pick bar in this engine.
+  wrap(registry, 'chess_item_4_15_e', () => ({
+    onEquip(ctx, ev) {
+      const p = buffP(ctx, ev.item && ev.item.id, 'use_equip_spe_goods_equip') || {};
+      const options = Math.max(1, int(p.option_count, 3));
+      const picks = Math.max(1, int(p.select_count, 1));
+      const maxTier = ctx.shopLevel();
+      const ids = [];
+      // loop-cap: options x 8 draws settle a want of that many distinct items even when the tier is thin
+      for (let tries = 0; tries < options * 8 && ids.length < options; tries++) {
+        const id = ctx.rollItem({ maxTier });
+        if (!id || ids.includes(id)) continue;
+        const rec = ctx.gd.item(id);
+        if (!rec || rec.itemType !== 'EQUIP') continue;
+        ids.push(id);
+      }
+      if (!ids.length) return; // nothing of tier <= the shop level left in stock: the ticket is still spent
+      for (let k = 0; k < picks; k++) ctx.offerItems(ids.slice(), { source: 'item' });
+    },
+  }));
+
+  // 投机骰子 — equip_destory_skill_pool {choice_event: skill_change_1}: 「装备时销毁，从3个指令中选择1个替换当前指令」.
+  //
+  // 业主 2026-11-18「投机骰子有bug不会刷新策略」——旧实现走错了通道：它把这件事当成**悬赏任务**
+  // （ctx.offerBountyChoice 发 3 张战术特训卡），而官方说的「指令」是本树的**策略指令**（band skill）。
+  // 于是骰子用掉了、却没有换掉玩家当前的策略 —— 表现就是「不会刷新策略」。
+  //
+  // 正确通道在本树里早就有，就是「追随者们」band_random 用的那一条（bands/meta.js 的
+  // gain_band_skill_from_pool_in_prep → ctx.offerCommandChoice）：
+  //   候选池  server/match/regimenCommands.js commandChoiceCandidates(ps)
+  //           —— 当前模式里可用的 ACTIVE 策略指令，排除自己当前这条、排除会自引的两条。
+  //   替换    server/match/regimenCommands.js applyCommandChoice(ps, effectId)
+  //   界面    spDraft.offerCommandChoice：走 personalChoice 通道（Ready 阻塞、超时自动选、快照/不变量全复用）。
+  //
+  // 数量照官方 choice_event = skill_change_1：**3 个指令里选 1 个**（「追随者们」那条是 skill_change_2 = 2 个）。
+  // 候选不足 3 个时 offerCommandChoice 自己按实际数量出卡；一个候选都没有（这局没有别的 ACTIVE 指令）时
+  // 它返回 OK 但不开卡 —— 骰子照样消耗，与官方「装备时销毁」一致。
+  wrap(registry, 'chess_item_5_13_e', () => ({
+    onEquip(ctx, ev) {
+      if (typeof ctx.offerCommandChoice !== 'function') return;
+      // 张数按官方文案「从**3**个指令中选择1个」取 3；choice_event 只是事件名，不编码张数
+      // （「追随者们」的 skill_change_2 是 2，同样是文案给的，见 bands/meta.js）。
+      const result = ctx.offerCommandChoice(3);
+      if (result && !result.ok) { ev.error = result.error; ev.detail = result.detail; }
+    },
+  }));
+
+  // 人事部记录 — equip_use_main_bond {}: 「装备时销毁，立刻特殊刷新1次调度中心，优先出现拥有该干员第一盟约的干员（不高于
+  // 当前调度中心等级）」. A special refresh touches only the UNSOLD operator slots (寻呼模块 / 紧急调度券 read them the same
+  // way): each is re-rolled to an operator sharing the carrier's FIRST bond (its record's bonds[0]) of tier <=
+  // ctx.shopLevel(); when that pool is exhausted the slot takes an ordinary roll of the same tier cap, so the refresh
+  // always replaces what it can. 已售出的棋位 (sold) and the equipment slot are left alone.
+  wrap(registry, 'chess_item_5_16_e', () => ({
+    onEquip(ctx, ev) {
+      const target = ev.target;
+      if (!target) return;
+      const rec = ctx.gd.chess(target.id);
+      const first = rec && Array.isArray(rec.bonds) && typeof rec.bonds[0] === 'string' ? rec.bonds[0] : null;
+      const maxTier = ctx.shopLevel();
+      const used = new Set();
+      const slots = ctx.shopSlots();
+      for (let i = 0; i < slots.length; i++) { // loop-cap: the shop has a fixed number of slots (gamedata shopSlots)
+        const s = slots[i];
+        if (!s || s.kind !== 'chess' || s.sold) continue;
+        let id = null;
+        if (first) {
+          id = ctx.rollChess({ maxTier, filter: (x) => !used.has(x) && ((ctx.gd.chess(x) || {}).bonds || []).includes(first) });
+        }
+        if (!id) id = ctx.rollChess({ maxTier, filter: (x) => !used.has(x) });
+        if (!id) continue;
+        used.add(id);
+        ctx.setShopSlot(i, { kind: 'chess', id });
+      }
+    },
+  }));
+  // 定期存折 — equip_destory_gain_coin {value, n, delta}: 「装备时销毁，获得{showtag_value_1}资金（持有时每回合+1）」.
+  // The key is generic (any record may carry it), so both numbers come from THIS record's params via buffP, never from
+  // constants: `value` = what equipping it pays, `delta` = what it grew for every round it waited in the 装备整备区.
+  //
+  // [ASSUMED] there is no per-round channel for a piece waiting on the bench: the dispatcher hands every non-item hook
+  // (onRoundStart included) only to items EQUIPPED on an owned operator (effectsMeta.js dispatch step 5), and ctx exposes
+  // no bench enumeration — so nothing can grow the piece while it sits. The growth is settled LAZILY where it is cashed
+  // out, from the piece's own `boughtRound` (pieces.js newPiece writes it on every piece; bot.js reads the same field for
+  // 「本回合才到的」): paid = value + delta × (this round − boughtRound), never negative. No new state is invented, and the
+  // observable rule matches the official text: 买在 R 回合、R+n 回合装上去，到手就是 value + n × delta. `n` (the countType's
+  // stack count, 1 on this record) takes no part.
+  wrap(registry, 'chess_item_3_15_e', () => ({
+    onEquip(ctx, ev) {
+      const p = buffP(ctx, ev.item && ev.item.id, 'equip_destory_gain_coin');
+      if (!p) return;
+      const base = int(p.value, 0);
+      const delta = int(p.delta, 0);
+      const from = ev.item && Number.isInteger(ev.item.boughtRound) ? ev.item.boughtRound : ctx.round;
+      const held = Math.max(0, (ctx.round || from) - from);
+      const amount = Math.max(0, base + delta * held);
+      if (amount > 0) ctx.addFunds(amount, 'item');
+    },
+  }));
 }

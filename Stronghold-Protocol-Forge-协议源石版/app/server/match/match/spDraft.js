@@ -10,6 +10,7 @@ import { onPickCard } from '../botEmotes.js';
 import { weightedPick } from '../waves.js';
 import { botPickCard } from '../bot.js';
 import { OK, fail, DELAYS } from './common.js';
+import { applyCommandChoice } from '../regimenCommands.js';
 import { msg } from '../../../shared/i18n.js';
 
 /** Cards of the personal choice (PRTS 卫戍协议：盟约 下半 §法术 教鞭: "于3个战术特训的悬赏任务中选择一项"). */
@@ -225,6 +226,33 @@ export class MatchSpDraft {
     return OK;
   }
 
+/**
+ * “追随者们” band_random 的 `gain_band_skill_from_pool_in_prep`（业主 2026-11-13「策略追随者们不生效」）：
+ * 每次进入休整期，从候选里抽 `count` 张**指令卡**让玩家选一张，选中即替换当前指令。
+ *
+ * 复用教鞭那条 personalChoice 通道（同一份 reconnect / 超时 / Ready 阻塞语义），只多一个 kind='command'：
+ *   · 与教鞭的区别在卡片形状与「选完做什么」，不在通道 —— 于是 ready 阻塞、超时自动选、invariants、快照全都不用第二套；
+ *   · 同一回合只开一次（`choiceRound` 记在 personalChoice 上，band 的 onPrepStart 每回合会调进来）。
+ * @param {import('../PlayerState.js').PlayerState} ps @param {any[]} candidates commandChoiceCandidates(ps) @param {number} count
+ */
+  offerCommandChoice(ps, candidates, count = 2) {
+    if (this.phase !== PHASE.PREP) return fail(ERR.WRONG_PHASE);
+    if (!ps.alive) return fail(ERR.ELIMINATED);
+    if (ps.ready) return fail(ERR.WRONG_PHASE, 'ready');
+    if (ps.personalChoice) return OK;                       // 已经有一张（教鞭或本回合的指令）在等，不夺走它
+    // 「每次进入休整期时」**一回合一次**：onPrepStart 在同一回合里还会被别的路径重放
+    // （例如 dispatch 的预览/重放、测试里的显式派发），不记这一笔就会在一回合里连开好几张。
+    if (ps.commandChoiceRound === this.round) return OK;
+    const list = Array.isArray(candidates) ? candidates.filter((c) => c && c.kind === 'command') : [];
+    if (!list.length) return fail(ERR.BAD_TARGET, '当前没有可替换的指令'); // i18n-ignore: developer error detail
+    const k = Math.max(1, Math.min(list.length, Math.trunc(Number(count) || 2)));
+    const cards = this.rngMeta.shuffle(list.slice()).slice(0, k);
+    ps.personalChoice = { id: `${this.battlePrefix}.choice.${this.nextUid()}`, round: this.round, sourceItemId: null, kind: 'command', cards };
+    ps.commandChoiceRound = this.round;
+    ps.dirty();
+    return OK;
+  }
+
   /** g.choice { idx, choiceId }: the owner's pick of its open personal choice — the card becomes a bounty on its next battles. */
   pickPersonalChoice(ps, idx, choiceId) {
     if (this.phase !== PHASE.PREP) return fail(ERR.WRONG_PHASE);
@@ -233,7 +261,16 @@ export class MatchSpDraft {
     const pending = ps.personalChoice;
     if (!pending || pending.id !== choiceId || pending.round !== this.round) return fail(ERR.BAD_TARGET);
     if (!Number.isInteger(idx) || idx < 0 || idx >= pending.cards.length) return fail(ERR.BAD_TARGET);
-    if (!this.addBounty(ps, pending.cards[idx])) return fail(ERR.BAD_TARGET);
+    const card = pending.cards[idx];
+    // 「追随者们」的指令卡：换掉当前指令，不是加悬赏。
+    if (card && card.kind === 'command') {
+      const done = applyCommandChoice(ps, card.effectId);
+      if (!done.ok) return done;
+      ps.personalChoice = null;
+      ps.dirty();
+      return OK;
+    }
+    if (!this.addBounty(ps, card)) return fail(ERR.BAD_TARGET);
     ps.personalChoice = null;
     ps.dirty();
     return OK;
@@ -304,7 +341,7 @@ export class MatchSpDraft {
   }
 
   /**
-   * A GOLDEN (进阶) item id of that tier, or null (协议源石 ctx.rollGoldenItem — 后勤整备, DESIGN §29.23).
+   * A GOLDEN (进阶) item id of that tier, or null (协议源石 ctx.rollGoldenItem — 后勤整备, docs/META.md 协议源石).
    *
    * The shop's golden ladder differs from `rollItemId` in what it draws FROM: it maps every candidate of the tier to its
    * golden id (`gd.goldenIdOf`) and lets the shared stock decide — `SharedItemPool.canGain` needs TWO free copies of the

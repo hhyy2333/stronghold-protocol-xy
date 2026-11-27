@@ -46,6 +46,7 @@ import { charge } from '../sim/content/dsl/budget.js';
 import { registerExtensionMeta, extensionMetaOwner } from '../sim/content/extensions.js';
 import { registerAllMeta } from '../sim/content/index.js';
 import { registerBuiltins } from './builtinMeta.js';
+import { regimenCommandHook, commandChoiceCandidates } from './regimenCommands.js';
 import { msg, dn } from '../../shared/i18n.js';
 import { onGiftTicker } from './botEmotes.js';
 // applyHex joined this import for 潘多拉魔盒 (the owner's list of 2026-10-15): the card replaces the player's whole
@@ -339,6 +340,15 @@ export class EffectDispatcher {
           if (h && stillEquipped(ps, holder, worn.slot)) this._call(ps, key, h, hook, { kind: 'item', key, piece: worn.item, holder, item: this.m.gd.item(worn.item.id) }, ev);
         }
       }
+      // 5.5 策略指令（DESIGN §21.27）：指令自己要读的几个时机（打折 / 买后计数 / 休整期结束的结算 / 战斗结算撤销宝藏），
+      // 走同一个 dispatch 而不是另开事件总线 —— 于是断线重连、预览、审计读到的都是同一份。没有指令的策略这里立刻返回。
+      // 放在 content 的钩子**之后**：官方的「购买价格为N」先定出价格，指令的打折再作用在它上面。
+      try {
+        regimenCommandHook(ps, hook, ev);
+      } catch (e) {
+        this.m.log.error?.('[command] hook ' + hook + ' failed', e && e.stack ? e.stack.split('\n').slice(0, 4).join(' | ') : e);
+      }
+
       // 6. persistent effects
       for (const ref of ps.effects.slice()) {
         if (!ref || typeof ref.key !== 'string' || ref.key === skipKey) continue;
@@ -646,6 +656,8 @@ function applyPreviewGuard(ctx, ps, m, source, hook) {
   ctx.setEffectCounter = noop(false);
   ctx.addBounty = noop(undefined);
   ctx.offerBountyChoice = noop(undefined);
+  ctx.offerCommandChoice = noop(undefined);
+  ctx.pushRewardOffer = noop(null);
   ctx.toast = noop(undefined);
   ctx.ticker = noop(undefined);
   ctx.giftTicker = noop(undefined);
@@ -910,15 +922,29 @@ export function makeCtx(m, ps, source, hook, ev = null, preview = null) {
     },
     /**
      * Random chess id from the shared pool (copy-weighted) — and the player's own 自选 stock (player/diy.js
-     * diyStockEntries, 0.2.0: 「自选干员放入后模拟中的补给池随机范围也将被相应扩大」). opts: { maxTier, tier, bond, filter(id) };
-     * bonds are read through the player's data view (a slotted slot: its operator's).
+     * diyStockEntries, 0.2.0: 「自选干员放入后模拟中的补给池随机范围也将被相应扩大」). opts: { maxTier, tier, bond, filter(id),
+     * tierExemptChess }; bonds are read through the player's data view (a slotted slot: its operator's).
      */
     rollChess: (opts = {}) => {
       const f = (id) => {
         if (opts.bond) { const c = gd.chess(id); if (!c || !Array.isArray(c.bonds) || !c.bonds.includes(opts.bond)) return false; }
         return typeof opts.filter === 'function' ? !!opts.filter(id) : true;
       };
-      const extra = typeof ps.diyStockEntries === 'function' ? ps.diyStockEntries() : null;
+      let extra = typeof ps.diyStockEntries === 'function' ? ps.diyStockEntries() : null;
+      // 0.4.0（业主 2026-11-17「按4.0的来」）：tierExemptChess = 调用方点名「允许越过调度中心等级」的那几张。
+      // 只有**显式标记**（data 里 recruitTierExempt === true）、隐藏、非精锐、非自选、不在商店池里的普通形态才够格；
+      // 它们以 tierExempt 条目并进 extra，于是 pool._eligible 只对 maxTier 放行（精确 tier 抽仍不放行）。
+      // 用得上它的就是 简易通讯机：暴躁铁皮是 5 阶的隐藏干员（策略发放），普通抽取永远够不到它。
+      if (Array.isArray(opts.tierExemptChess) && opts.tierExemptChess.length) {
+        const exempt = [];
+        // [ASSUMED] 混在候选里时按既有的每阶副本权重计；官方没有公布权重（与 0.4.0 同一条注释）。
+        for (const id of new Set(opts.tierExemptChess)) {
+          const rec = gd.chess(id);
+          if (rec?.recruitTierExempt !== true || !rec.isHidden || rec.isGolden || rec.isDiy || m.pool.has(id) || m.chessExcluded(rec)) continue;
+          exempt.push([id, { tier: gd.tierOf(id), left: gd.poolCopies(id), tierExempt: true }]);
+        }
+        if (exempt.length) extra = [...(extra || []), ...exempt];
+      }
       // the DRAW SOURCE: the player's own pool in the 100-seat variant, the shared one today (player/rules.js mainPool;
       // the identical object when the switch is off — docs/PS100-MIGRATION.md §10-A)
       const src = typeof ps.mainPool === 'function' ? ps.mainPool() : m.pool;
@@ -986,9 +1012,17 @@ export function makeCtx(m, ps, source, hook, ev = null, preview = null) {
       return true;
     },
     /** Queue a free pick-one offer of chess (shop.rewardOffer; `label` defaults to offerLabel(source), the bar's header). */
-    offerChess: (ids, opts = {}) => !!ps.pushRewardOffer(opts.source || source.key || 'effect', { ids, tier: opts.tier ?? null, label: opts.label ?? offerLabel(gd, source) }),
+    /**
+     * 再开一次**奖励选卡**（晋升奖励那条通道：三选一免费拿一名干员）。
+     * 「复奏」band_bonus 的 `promote_char_extra_award` 用它给「额外的晋升奖励」—— 与晋升自己那次同一条路，
+     * 于是 UI（shop.rewardOffer）、快照、冷却、AI 取卡全都不需要第二套。
+     * @param {string} [from] 来源标记（写进 offer.source，默认 'effect'）
+     */
+    pushRewardOffer: (from = null) => ps.pushRewardOffer(typeof from === 'string' && from ? from : (source.key || 'effect')),
+    // picks（0.4.0）：一份 offer 取几格；缺省 / 1 = 历来的一选即关（prep.js pickReward 的 multi 分支）。
+    offerChess: (ids, opts = {}) => !!ps.pushRewardOffer(opts.source || source.key || 'effect', { ids, tier: opts.tier ?? null, label: opts.label ?? offerLabel(gd, source), picks: opts.picks ?? null }),
     /** Queue a free pick-one offer of items (shop.rewardOffer with slots of kind 'item'). */
-    offerItems: (ids, opts = {}) => !!ps.pushItemOffer(ids, { source: opts.source || source.key || 'effect', tier: opts.tier ?? null, label: opts.label ?? offerLabel(gd, source) }),
+    offerItems: (ids, opts = {}) => !!ps.pushItemOffer(ids, { source: opts.source || source.key || 'effect', tier: opts.tier ?? null, label: opts.label ?? offerLabel(gd, source), picks: opts.picks ?? null }),
     setShopSlot: (i, slot) => {
       if (!Number.isInteger(i) || i < 0 || i >= ps.shop.slots.length) return false;
       if (slot == null) { ps.shop.slots[i] = null; ps.dirty(); return true; }
@@ -1137,6 +1171,13 @@ export function makeCtx(m, ps, source, hook, ev = null, preview = null) {
     // ---- bounties / choices
     addBounty: (card) => m.addBounty(ps, card),
     offerBountyChoice: (cards, sourceItemId) => m.offerBountyChoice(ps, cards, sourceItemId),
+    /**
+     * 「追随者们」band_random 的 `gain_band_skill_from_pool_in_prep`：开一张**指令替换**的选择卡
+     * （server/match/regimenCommands.js commandChoiceCandidates 出候选，spDraft.offerCommandChoice 开）。
+     * 与 offerBountyChoice 共用 personalChoice 通道，只多一个 kind='command'。
+     * @param {number} [count] 给几张候选（官方 skill_change_2 = 2）
+     */
+    offerCommandChoice: (count = 2) => m.offerCommandChoice(ps, commandChoiceCandidates(ps), count),
 
     /**
      * 复制 (业主 2026-10-25)：「随机复制一个拥有协议源石，自身消失」 — the spec key `copyOwnedHex` reaches this.

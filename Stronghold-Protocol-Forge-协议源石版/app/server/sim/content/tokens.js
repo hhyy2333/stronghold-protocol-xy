@@ -128,6 +128,8 @@ export const TOKEN_IDS = Object.freeze({
   eagle3: 'token_10057_svash2_eagle3',
   iceTarget: 'token_10058_sbell2_icetgt',
   yanyou: 'enemy_9012_acloon',
+  /** 夜莺 幻影（可手动部署的召唤物；行为在 kits/ops/op-cgbird.js 的 deploy 钩子里）。 */
+  cgbirdBird: 'token_10003_cgbird_bird',
   reserveMedic: 'char_605_cmedic',
   touch: 'char_613_acmedc',
 });
@@ -481,6 +483,24 @@ export function summonToken(battle, owner, tokenId, placement = 'melee', opts = 
 
 // ---------------------------------------------------------------------------------------------------------------
 // token kits
+
+/**
+ * 纯声明型召唤物 kit（行为在**拥有者的 kit** 里，tokens.js 只需要「有个归属」）：温蒂的 工程蓄水炮、黑键的 旧日残影、
+ * 结城理的两个 人格面具（见各自的 genericSummon 条目）。genericSummon **原样跑今天那份 generic kit**
+ * （改动前它们没有 tokens.js 条目 ⇒ content/index.js 落到 generic），只额外盖上 fromTokens，
+ * 所以行为逐字节不变，只是 data/tokens.json 的每条 token 单独召唤时也有归属
+ * （test/content/tokens_devices.test.js 的「every token … uses its token kit」不变量）。
+ *
+ * 【莱塔尼亚】的 一个小节 / 一个乐部 **不在这里**：它们是官方特殊敌人（enemy_9025_aclts / enemy_9026_acltm），
+ * 由 bonds/lethania.js 用敌人记录派生的 token body 生成（不在 tokens.json 里）。
+ */
+/**
+ * 纯声明型召唤物 kit（行为由拥有者的 kit 负责）：与没有条目时走的 generic kit 完全相同，只多一个 fromTokens 印章。
+ * 用在 工程蓄水炮 / 旧日残影 / 人格面具 上 —— 它们的真 kit 分别在 kits/ops/op-weedy.js（cannonKit，走 spawnToken 的
+ * `opts.kit`）、kits/ops/op-ebnhlz.js（remnantKit，同样 opts.kit）与 kits/ops/chess_char_6_21-makoto.js（按
+ * `unit.mem.makotoPersona` 给 token 挂 buff）里。
+ */
+const genericSummon = (bb, raw, def) => genericKit(bb, raw, def);
 
 const inert = ({ hideFromEnemies = false, block = null } = {}) => () => ({
   skill: null,
@@ -1650,6 +1670,16 @@ const RAW_KITS = {
   [TOKEN_IDS.eagle2]: inert({ hideFromEnemies: true }),
   [TOKEN_IDS.eagle3]: inert({ hideFromEnemies: true }),
   [TOKEN_IDS.iceTarget]: inert(),
+  // 行为在拥有者的 kit 里的召唤物（见 genericSummon）：只登记归属，行为与改动前逐字节一致
+  'token_10009_weedy_cannon': genericSummon,   // 温蒂 工程蓄水炮 → op-weedy.js cannonKit（opts.kit）
+  'token_10024_ebnhlz_rcube': genericSummon,   // 黑键 旧日残影 → op-ebnhlz.js remnantKit（opts.kit）
+  'token_makoto_orpheus': genericSummon,       // 结城理 俄耳甫斯 → chess_char_6_21-makoto.js（token 上的 buff）
+  'token_makoto_thanatos': genericSummon,      // 塔纳托斯（同上）
+  // 夜莺 幻影（token_10003_cgbird_bird，可手动部署）：行为全在 kits/ops/op-cgbird.js 的 deploy / death 钩子里
+  // （cgbird:phantomDodge 物理闪避、cgbird:phantomDrain 每秒流失、倒下后按 respawnTime 回来），token 自己没有技能
+  // （data：atk 0 / blockCnt 0 / RES 75）。所以这里只登记归属（genericSummon，与登记前那份 generic kit 逐字节一致）。
+  // 注意：**不进 OWNER_RULED_SUMMONS** —— 它是玩家自己摆的召唤物，data 的 deployLimit 3 是有效语义。
+  [TOKEN_IDS.cgbirdBird]: genericSummon,
   [TOKEN_IDS.yanyou]: yanyouKit,
   [TOKEN_IDS.reserveMedic]: reserveMedicKit,
   [TOKEN_IDS.touch]: touchKit,
@@ -1694,6 +1724,16 @@ const SKILL_SUMMON_PER_CAST = Object.freeze({ [TOKEN_IDS.rosmonGear]: 2, [TOKEN_
  * of 黄金盟誓 is a hand count, while 维娜 S3 summons one on every free deployable tile of her talent-1 area at once.
  */
 const SKILL_SUMMON_UNCAPPED = new Set([TOKEN_IDS.goldenOath]);
+/**
+ * 数量由**拥有者的 kit** 决定的召唤物：per-owner deployLimit（「新召唤顶掉最老的」）对它们整条跳过。
+ * 工程蓄水炮 / 旧日残影 / 两个人格面具的出场与数量都是各自 kit / 拥有者规则的（spawnToken 的 opts.kit、按 form 挂 buff），
+ * 而且它们在改动前没有 tokens.js 条目 ⇒ 那条规则本来也管不到它们；盖上 fromTokens 之后必须原样跳过，
+ * 否则等于顺手改了温蒂 / 黑键 / 结城理的召唤物行为。
+ * （【莱塔尼亚】的小节 / 乐部不在这里：它们是官方特殊敌人，见 bonds/lethania.js。）
+ */
+const OWNER_RULED_SUMMONS = new Set([
+  'token_10009_weedy_cannon', 'token_10024_ebnhlz_rcube', 'token_makoto_orpheus', 'token_makoto_thanatos',
+]);
 /** Tactician talent tokens that replace the engine's generic 援军. */
 const TACTICIAN_TOKENS = new Set([TOKEN_IDS.wolfPack, TOKEN_IDS.manifold]);
 
@@ -1764,7 +1804,8 @@ export function install(battle) {
   // deploy limit per owner (data deployLimit): a new summon withdraws the oldest one of the same kind
   battle.on('deploy', (ctx) => {
     const u = ctx.unit;
-    if (!u || u.kind !== 'token' || !u.ownerUnit || u.mem.isClone || !u.kit?.fromTokens || SKILL_SUMMON_UNCAPPED.has(u.defId)) return;
+    if (!u || u.kind !== 'token' || !u.ownerUnit || u.mem.isClone || !u.kit?.fromTokens) return;
+    if (SKILL_SUMMON_UNCAPPED.has(u.defId) || OWNER_RULED_SUMMONS.has(u.defId)) return; // 数量由别处决定（见 OWNER_RULED_SUMMONS）
     const lim = deployLimitOf(u);
     if (!(lim >= 1) || !Number.isFinite(lim)) return;
     const same = battle.allyUnits.filter((t) => t.alive && t.kind === 'token' && t.defId === u.defId && t.ownerUnit === u.ownerUnit && !t.mem.isClone && t.kit?.fromTokens);

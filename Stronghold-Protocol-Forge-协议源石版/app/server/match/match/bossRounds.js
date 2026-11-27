@@ -383,7 +383,8 @@ export class MatchBoss {
         f.resultSource = 'server';
         continue; // _fieldDone below (after every field was told)
       }
-      for (const pid of this._humansShowing(f)) this.sendTo(pid, { t: 'b.end', battleId: f.battleId, fieldId: f.fieldId, reason });
+      // one b.end for everyone shown that field: sendToMany encodes it once (N sendTo without that channel)
+      this.sendToMany(this._humansShowing(f), { t: 'b.end', battleId: f.battleId, fieldId: f.fieldId, reason });
       if (f.heldResult) {
         // its authority already reported 'cleared' (_onResult): that result completes the field
         f.result = f.heldResult;

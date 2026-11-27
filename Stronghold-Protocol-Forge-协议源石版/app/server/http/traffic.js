@@ -4,13 +4,20 @@
 //     and the body bytes actually written (after gzip / brotli; headers not counted), and how many were 304s;
 //   * WebSocket: the connections, the bytes on the wire both ways (the sockets' own counters, after permessage-deflate,
 //     frame headers included, the HTTP upgrade not) and the message payloads before compression — their ratio is what
-//     the compression saves.
+//     the compression saves;
+//   * WebSocket BACKPRESSURE (`backpressure`): how many `b.snap` frames were skipped because a socket was already
+//     congested, how many sockets the hard queue limit terminated, and the last one by name (playerId / address /
+//     bytes queued). This is the block the 2026-11-05 incident needed and did not have: six long connections dropped in
+//     three minutes and NOTHING in the process said which player, which address or how much was queued. The counters
+//     live in server/net.js (backpressureStats) because that is where the decision is made; this file only publishes
+//     them, so there is one number and not two that can disagree.
 //
 // routes.js meters every response (`meter`), websocket.js every socket (`wsOpen` / `wsClose` / `wsSent` / `wsReceived`);
 // `snapshot()` is the `traffic` object of GET /healthz?traffic=1 (docs/DEPLOY.md §5). Nothing is stored or sent
 // anywhere else; the counters start at zero with the process.
 
 import { TRAFFIC_CATEGORIES, trafficCategory } from '../../shared/assetPaths.js';
+import { backpressureStats } from '../net.js';
 
 /** Byte length of a chunk handed to res.write / res.end (a string in `encoding`, utf8 by default). */
 function chunkBytes(chunk, encoding) {
@@ -91,11 +98,19 @@ export function createTrafficCounter({ now = Date.now } = {}) {
       }
       const byCat = Object.fromEntries(Object.entries(http).map(([k, v]) => [k, { ...v }]));
       const total = Object.values(http).reduce((t, v) => ({ requests: t.requests + v.requests, bytes: t.bytes + v.bytes }), { requests: 0, bytes: 0 });
+      // 背压计数（server/net.js backpressureStats）：与本文件的窗口无关，是进程启动以来的累计值。
+      // 三项都单调增；`lastTerminated` 是「最近一次被硬上限掐掉的 socket 是谁」，null = 还没发生过。
+      const bp = backpressureStats();
       return {
         since: new Date(startedAt).toISOString(),
         seconds: Math.max(0, Math.round((now() - startedAt) / 1000)),
         http: { ...byCat, total },
         ws: { ...ws, open: live.size, wireOut, wireIn },
+        backpressure: {
+          snapDropped: bp.snapDropped,
+          hardTerminated: bp.hardTerminated,
+          lastTerminated: bp.lastTerminated,
+        },
       };
     },
   };

@@ -12,19 +12,10 @@
 //                      every operator's skill end rolls p again for +power_sp (members roll both, research [ASSUMED])
 //   灵巧 skillfulShip  aura: members + operators on their 4 (L ≥ 40: 8) adjacent tiles ASPD +(base + per·L), once per unit;
 //                      killed members keep providing it from their body tile until redeploy; retreat / forcedExit do not
-//   奥术 arcaneShip    member arts damage → target arts taken ×(base + per·L) for weak_duration s; tier 2: ×power_weak_scale
-//                      when the target is below hp_ratio at application. ONE instance per target whatever applies it — the
-//                      two players of a pair field compete for it, the strongest wins (battle.applyStrongest, 同名效果取最高:
-//                      PRTS 作战机制 "同名buff的默认叠加策略buff只能表现出一个"; 巴哈姆特 12316 first-hand: "共享型buff會跟對面搶
-//                      如果對面層數比你高就不需要再特別激活直接吃他的奧術buff"). v2.5 kept one per player, so two players'
-//                      instances multiplied (×5.4 × ×5.6 on a leader at ~250 layers, DESIGN §20.10). PRTS 盟约记录's own
-//                      note "※同一单位仅可对同一目标同时施加1个该盟约法术伤害提升效果" (one instance per unit and target)
-//                      fits it under the engine default (a newer same-named buff waits until the earlier ends, PRTS
-//                      常见同名状态); strongest vs earliest is [ASSUMED]. Known deviation [ASSUMED]: an earlier revision
-//                      (oldid 386936) forbade a unit re-applying while its own instance lasts; an equal hit here
-//                      refreshes it to a fresh 3 s (slightly stronger). Re-measured after the 0.1.0 report
-//                      "奥术盟约不生效": it works on the real and the browser path (test/sim/feedback1b-arcane.test.js);
-//                      标准 never activates it (modeDataDict inactiveBondIdList)
+//   奥术 arcaneShip    **不在这里**。官方 act3 把这一条整体重写了（造成伤害即附加一次法术伤害 / 3 人档全体敌人
+//                      累计减抗 / 范围内隐匿失效），act2 的「法术易伤 buff」语义已作废，实现搬去了独立模块
+//                      content/bonds/arcane.js（由 bonds.js 的 PARTS 装载）。本文件不再读任何 act2 的奥术键，
+//                      ID.arcane / KEY.arcane 也不再出现在这里 —— 两套并存会双算。
 //   坚守 steadShip     all operators max HP +(base + per·L); tier 2: 40 % of a non-member operator's damage is borne by
 //                      the members on the field (split evenly, sourceless true damage — already mitigated), members’ thorns
 //                      (base + per·L arts, sourceless but credited to the member hit, ≤ 1 per cd_duration per member;
@@ -86,24 +77,21 @@ import {
 } from '../../support/index.js';
 
 export const ID = Object.freeze({
-  preci: 'preciShip', swift: 'swiftShip', skillful: 'skillfulShip', arcane: 'arcaneShip', stead: 'steadShip',
+  preci: 'preciShip', swift: 'swiftShip', skillful: 'skillfulShip', stead: 'steadShip',
   deput: 'deputShip', raid: 'raidShip', indom: 'indomShip', empty: 'emptyShip', solo: 'soloShip', sunt: 'suntShip',
 });
 export const KEY = Object.freeze({
   preci: 'bond:preciShip', stead: 'bond:steadShip', deput: 'bond:deputShip', skillful: 'bond:skillfulShip',
   raid: 'bond:raidShip', raidAspd: 'bond:raidShip:aspd', empty: 'bond:emptyShip', emptyDmg: 'bond:emptyShip:dmg',
-  solo: 'bond:soloShip', sunt: 'bond:suntShip', arcane: 'bond:arcaneShip',
+  solo: 'bond:soloShip', sunt: 'bond:suntShip',
 });
 /** Bonds whose battle values depend on layers (recomputed on in-battle gains). */
-const LAYERED = new Set([ID.preci, ID.swift, ID.skillful, ID.arcane, ID.stead, ID.deput, ID.raid, ID.indom]);
+const LAYERED = new Set([ID.preci, ID.swift, ID.skillful, ID.stead, ID.deput, ID.raid, ID.indom]);
 const STEAD_CD = 'bond:steadShip:cd';
 const AURA_POLL = 0.25;
 const RAID_POLL = 0.25;
 const RAID_SEARCH = 2; // landing tiles within this Chebyshev distance of the target enemy
 const RAID_TARGETS = 8; // candidate enemies a poll tries per member, the most advanced first (raidTargets)
-
-/** 奥术 vulnerability mods for a multiplier (battle.applyStrongest). */
-const arcaneMods = (v) => ({ artsTakenMul: v });
 
 /** `env_gbuff_new` blackboard of a bond (numbers only). */
 export function bondBb(bondId) {
@@ -205,12 +193,6 @@ function applyPassives(battle, st) {
       const b = u.findBuff(KEY.raid);
       if (b) { b.mods = st.raidMods; u.markDirty(); }
     }
-  }
-  if (t[ID.arcane]) {
-    const bb = st.bb[ID.arcane];
-    const m = num(bb.base_damage_scale, 1) + num(bb.damage_scale_per_stack) * L(battle, st, ID.arcane);
-    st.arcaneMul = Math.max(0, m);
-    st.arcaneLowMul = Math.max(0, m * num(bb.power_weak_scale, 1));
   }
   if (t[ID.skillful]) {
     const bb = st.bb[ID.skillful];
@@ -685,9 +667,8 @@ export function install(battle) {
     battle.on('deploy', ({ unit: u }) => { if (u && u.mem && u.mem.indomFreeDeploy) u.mem.indomFreeDeploy = false; });
   }
 
-  // 坚守 (tier 2) redirect + thorns, 奥术 vulnerability
+  // 坚守 (tier 2) redirect + thorns（奥术已整条搬去 bonds/arcane.js：本文件不再有它的任何通道）
   const stead = has(ID.stead, 2);
-  const arcane = has(ID.arcane);
   if (stead) {
     battle.on('hit', (c) => {
       const t = c.target, dmg = c.dmg;
@@ -709,7 +690,7 @@ export function install(battle) {
       dmg.steadCut = ratio;
     }, { priority: -20 });
   }
-  if (stead || arcane) {
+  if (stead) {
     battle.on('damaged', (c) => {
       const t = c.target, dmg = c.dmg;
       if (!t || !dmg) return;
@@ -753,15 +734,7 @@ export function install(battle) {
         if (src.alive) battle.applyStatus(src, 'fragile', { duration: num(bb['weak[limit]'], 5), value: num(bb.damage_scale, 1) - 1, source: t });
         return;
       }
-      if (!arcane || c.type !== 'arts' || t.side !== 'enemy' || !t.alive) return;
-      const src = c.source;
-      if (!src || src.kind !== 'op') return;
-      const st = byPid[src.ownerId];
-      if (!st || !st.tiers[ID.arcane] || !st.members[ID.arcane].has(src)) return;
-      const bb = st.bb[ID.arcane];
-      const low = st.tiers[ID.arcane] >= 2 && t.hpRatio < num(bb.hp_ratio);
-      // one 奥术 instance per target, the strongest (both players of a pair field included): see the header
-      battle.applyStrongest(t, KEY.arcane, { duration: num(bb.weak_duration, 3), value: low ? st.arcaneLowMul : st.arcaneMul, mods: arcaneMods, source: src });
+      // 敌人那一侧本文件不再有任何效果（奥术搬走之后，这里只剩 坚守 的队友侧分担 / 反伤）
     });
   }
 }

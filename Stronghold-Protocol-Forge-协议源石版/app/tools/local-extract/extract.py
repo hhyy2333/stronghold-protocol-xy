@@ -205,6 +205,36 @@ TOKEN_SPINES = [
     'token_10060_nasti_nstchr', 'token_10061_nasti_nstbld', 'token_10064_wang_stone1', 'token_10066_closur_ourbase',
     'token_10068_kalts2_mtship', 'token_10069_mcnist_mcgraf', 'token_10070_aphris_pc',
 ]
+# ---- act3（规程 V3_1）：本轮合并追加的敌人模型 ---------------------------------------------------------------
+# tools/merge-act3.mjs 从 r3 的 data/regimen/enemies.json 追加了 89 个 act3 敌人；它们的模型在本机客户端的
+# refs/arts/enm_art_*.ab 里（Assets/Torappu/Arts/Enemies/Spines/<id>/<id>_SkeletonData.asset），项目原有的
+# export_enemy_spines 通道直接能取。这里列出磁盘上还没有、且客户端确实带了模型的那 88 个。
+# 另有 10 个客户端没带模型（首领的隐秘形态）与 1 个本仓库自造的木桩 enemy_9901_dummy，它们没有模型可用。
+ENEMY_SPINES += [
+    'enemy_10003_trwlpl_2', 'enemy_10077_mpbarr', 'enemy_10123_uareap', 'enemy_10146_nscola',
+    'enemy_10147_nsbomb', 'enemy_10163_mnctur_2', 'enemy_10196_ubba_2', 'enemy_10229_agactr_2',
+    'enemy_1064_snsbr', 'enemy_1067_snslime_2', 'enemy_1103_wdkght_2', 'enemy_1104_lfkght',
+    'enemy_1104_lfkght_3', 'enemy_1131_sbeast', 'enemy_1131_sbeast_2', 'enemy_1132_sarchn',
+    'enemy_1132_sarchn_2', 'enemy_1133_harchn', 'enemy_1133_harchn_2', 'enemy_1191_krgrg',
+    'enemy_1191_krgrg_2', 'enemy_1213_mtrsnp', 'enemy_1216_cansld', 'enemy_1219_mtrbty',
+    'enemy_1220_dzoms', 'enemy_1220_dzoms_2', 'enemy_1221_dzomg', 'enemy_1221_dzomg_2',
+    'enemy_1222_dpvt', 'enemy_1222_dpvt_2', 'enemy_1223_dmech', 'enemy_1223_dmech_2',
+    'enemy_1224_dsuply', 'enemy_1224_dsuply_2', 'enemy_1225_dkmage', 'enemy_1225_dkmage_2',
+    'enemy_1226_dklord', 'enemy_1226_dklord_2', 'enemy_1309_mhboar_2', 'enemy_1360_dfello',
+    'enemy_1361_dthrow', 'enemy_1361_dthrow_2', 'enemy_1362_dfat', 'enemy_1362_dfat_2',
+    'enemy_1363_spnshd_2', 'enemy_1373_ltnhor', 'enemy_1373_ltnhor_2', 'enemy_1375_ltnclr',
+    'enemy_1375_ltnclr_2', 'enemy_1376_ltndru', 'enemy_1376_ltndru_2', 'enemy_1385_winbom',
+    'enemy_1385_winbom_2', 'enemy_1388_wingnt', 'enemy_1388_wingnt_2', 'enemy_1403_gunsho',
+    'enemy_1403_gunsho_2', 'enemy_1405_boomer_2', 'enemy_1406_chghmr', 'enemy_1409_bdguad_2',
+    'enemy_1413_mmstck', 'enemy_1424_lrboom', 'enemy_1429_lrwzrd', 'enemy_1429_lrwzrd_2',
+    'enemy_1431_lrmzrd', 'enemy_1431_lrmzrd_2', 'enemy_1434_dsshel', 'enemy_1435_dsflys',
+    'enemy_1436_dsdivi', 'enemy_1436_dsdivi_2', 'enemy_1437_dsfull', 'enemy_1437_dsfull_2',
+    'enemy_2124_dyjsfg', 'enemy_9024_acsgnt', 'enemy_9025_aclts', 'enemy_9026_acltm',
+    'enemy_9027_acfnca', 'enemy_9028_acfncb', 'enemy_9029_acfnc', 'enemy_9030_acpara',
+    'enemy_9031_acrefd', 'enemy_9034_acblk', 'enemy_9035_acspider', 'enemy_9035_acspider_2',
+    'enemy_9037_aceel', 'enemy_9038_achest', 'enemy_9039_acrefm', 'enemy_9040_accrit',
+]
+
 TOKEN_PACKS = 'pkgrps/btl_pfb_tokens_*.ab'
 TOKEN_SPINE_SUB = 'spine/token'
 

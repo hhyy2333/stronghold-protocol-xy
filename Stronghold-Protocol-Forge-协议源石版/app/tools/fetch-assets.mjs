@@ -287,25 +287,52 @@ export function resolveProxyPrefix(source, offline = false, value = process.env.
 }
 
 /**
- * What data/backups.json and data/chess.json add to the asset plan: `extraOperators` — every unit of backups.json
- * (`{ name, subProfessionId, nationId, skills: [{ index, skillId, iconId }] }`; buildPlan plans those research 07 lacks,
- * the 自选 owned-6★ picks), `tokenIds` — the summons of the 自选 picks (backups.json `tokens`), `moduleTypes` — the type
- * icon of every module a chess or a unit form offers.
+ * What data/backups.json and data/chess.json add to the asset plan: `extraOperators` — every operator of backups.json
+ * `units` and every `charId` of chess.json (`{ name, subProfessionId, nationId, skills: [{ index, skillId, iconId }] }`;
+ * buildPlan plans those research 07 lacks through its URL patterns, plan.mjs `patternOperator`), `tokenIds` — the summons
+ * of the 自选 picks (backups.json `tokens`), `moduleTypes` — the type icon of every module a chess or a unit form offers.
+ *
+ * chess.json is read for the operators too, not only for its module types: a 新棋子 whose operator is neither a 补位
+ * stand-in nor a 自选 pick has no backups.json `units` row, so deriving the extra operators from `units` alone left the
+ * 7 added operators of the third season (烈夏 / 真理 / 折光 / 复奏 / 乌啾 / 奥尔佳 / 车尔尼 …) out of data/assets.json and the
+ * client drew a placeholder avatar for them. Every visible and hidden chess carries its `charId`,
+ * `subProfessionId`, `nationId` and `skills[]`, which is exactly what patternOperator needs — a new chess record is
+ * therefore enough to get its art, with no second list to keep in step.
  * @param {any} backups data/backups.json (or null)
  * @param {any} chess data/chess.json (or null)
  */
 export function dataExtras(backups, chess) {
-  const extraOperators = {};
+  /** charId → { name, subProfessionId, nationId, skills: Map<index, skill> } (both sources merged, backups first) */
+  const ops = new Map();
+  const take = (id, rec) => {
+    let o = ops.get(id);
+    if (!o) ops.set(id, (o = {
+      name: rec?.name ?? null, subProfessionId: rec?.subProfessionId ?? null, nationId: rec?.nationId ?? null, skills: new Map(),
+    }));
+    return o;
+  };
+  const takeSkills = (o, list) => {
+    for (const sk of list || []) {
+      if (!Number.isInteger(sk?.index) || !sk?.skillId || o.skills.has(sk.index)) continue;
+      o.skills.set(sk.index, { index: sk.index, skillId: sk.skillId, iconId: sk.iconId || sk.skillId });
+    }
+  };
   const moduleTypes = new Set();
   for (const [id, u] of Object.entries(backups?.units || {})) {
-    const skills = new Map();
+    const o = take(id, u);
     for (const f of Object.values(u.forms || {})) {
-      for (const sk of f.skills || []) if (!skills.has(sk.index)) skills.set(sk.index, { index: sk.index, skillId: sk.skillId, iconId: sk.iconId || sk.skillId });
+      takeSkills(o, f.skills);
       for (const m of f.modules || []) if (m.typeIcon) moduleTypes.add(m.typeIcon);
     }
-    extraOperators[id] = { name: u.name, subProfessionId: u.subProfessionId, nationId: u.nationId, skills: [...skills.values()].sort((a, b) => a.index - b.index) };
   }
-  for (const c of Object.values(chess || {})) for (const m of c?.modules || []) if (m.typeIcon) moduleTypes.add(m.typeIcon);
+  for (const c of Object.values(chess || {})) {
+    if (typeof c?.charId === 'string' && c.charId) takeSkills(take(c.charId, c), c.skills);
+    for (const m of c?.modules || []) if (m.typeIcon) moduleTypes.add(m.typeIcon);
+  }
+  const extraOperators = {};
+  for (const [id, o] of ops) {
+    extraOperators[id] = { name: o.name, subProfessionId: o.subProfessionId, nationId: o.nationId, skills: [...o.skills.values()].sort((a, b) => a.index - b.index) };
+  }
   return { extraOperators, tokenIds: Object.keys(backups?.tokens || {}).sort(), moduleTypes: [...moduleTypes].sort() };
 }
 

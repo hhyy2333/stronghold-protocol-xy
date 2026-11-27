@@ -46,10 +46,12 @@ import {
   num, itemRecord, itemKeyOf, buffsOf, isOp, onField, unitBonds, isMember, bondActive, isGroundOp, frontTile,
   alliesAround, passiveBuff, fxOn, battleStore, contentInfo, itemsOf, directMods,
 } from '../support/index.js';
-import { mitigate, hasHp, periodicDamage, isHpLoss } from '../../damage.js';
+import { mitigate, hasHp, periodicDamage, isHpLoss, isRetaliation, isChained } from '../../damage.js';
 import { SPECIAL_STATES } from '../../buffs.js';
 import { hypot } from '../../detmath.js';
 import { PROTOCOL_ITEMS } from './protocol.js';
+import { makeAct3Items } from './act3.js';
+import { makeAct3FusionItems } from './act3fusion.js';
 
 // =====================================================================================================================
 // data helpers
@@ -110,21 +112,28 @@ function hammerTypeOf(p) {
   if (p.damage_scale != null) return 'burn';
   if (p.undeadable_duration != null) return 'undying';
   if (p.disarmed_duration != null) return 'tremble';
+  // 电流维式重锤 (act3): 麻痹 + 对已麻痹的敌人无视防御/法抗 —— 第五种维式重锤
+  if (p.palsy_prob != null) return 'palsy';
   if (p.attack_speed != null) return 'aspd';
   return null;
 }
 /** hammer item key → { type, bbKey } */
 const HAMMERS = new Map();
+/** 会「收集维式重锤」的装备（它们的黑板里列着 hammer_N）：蒸汽之心 = act2 版，终极维式重锤 = act3 版（多一把电流锤）。 */
+const HAMMER_SOURCES = Object.freeze([STEAM_KEY, 'chess_item_6_15_e']);
 function hammerInfo(key) {
   if (!HAMMERS.size) {
-    const steam = itemRecord(`${STEAM_KEY}_a`);
-    const sp = steam ? bp(steam, STEAM_BUFF) : null;
-    const keys = sp ? Object.keys(sp).filter((k) => /^hammer_\d+$/.test(k)).map((k) => itemKeyOf(sp[k])) : [];
-    for (const k of keys) {
-      const rec = itemRecord(`${k}_a`);
-      const b = rec ? buffsOf(rec).find((x) => x.p.big_hammer != null) : null;
-      const type = b ? hammerTypeOf(b.p) : null;
-      if (type) HAMMERS.set(k, { type, bbKey: b.bbKey });
+    for (const src of HAMMER_SOURCES) {
+      const owner = itemRecord(`${src}_a`);
+      const sp = owner ? bp(owner, STEAM_BUFF) : null;
+      const keys = sp ? Object.keys(sp).filter((k) => /^hammer_\d+$/.test(k)).map((k) => itemKeyOf(sp[k])) : [];
+      for (const k of keys) {
+        if (HAMMERS.has(k)) continue;
+        const rec = itemRecord(`${k}_a`);
+        const b = rec ? buffsOf(rec).find((x) => x.p.big_hammer != null) : null;
+        const type = b ? hammerTypeOf(b.p) : null;
+        if (type) HAMMERS.set(k, { type, bbKey: b.bbKey });
+      }
     }
     if (!HAMMERS.size) HAMMERS.set('__none__', null);
   }
@@ -236,7 +245,7 @@ function hammerState(battle, rt, u) {
   if (!hs) {
     // lockAt: the deployment (deploymentOf) whose 坚固 lock is spent — kept here, not in the grant's Scope, so a lend
     // that ends and comes back never resets it, and a redeploy while no hammer is held still re-arms it
-    hs = { own: { burn: 0, undying: 0, aspd: 0, tremble: 0 }, params: {}, steam: 0, steamP: null, refs: 0, scope: null, aspdCur: 0, lockAt: null };
+    hs = { own: { burn: 0, undying: 0, aspd: 0, tremble: 0, palsy: 0 }, params: {}, steam: 0, steamAny: 0, steamP: null, refs: 0, scope: null, aspdCur: 0, lockAt: null };
     rt.hammers.set(u, hs);
   }
   return hs;
@@ -289,7 +298,9 @@ export function holdsUndying(battle, u) {
 /** Effective multiplier of a hammer type on `u` and its params (null when the type does not apply). */
 function hammerMul(battle, rt, u, hs, type) {
   const own = hs.own[type];
-  const steam = hs.steam > 0 && memberOf(battle, u, 'victoriaShip') && fieldHammers(battle, rt, u.ownerId).has(type) ? 1 : 0;
+  // 蒸汽之心（act2）只在【维多利亚】携带者身上生效；终极维式重锤（act3）的文案没有这条限定 ⇒ steamAny 不设门槛
+  const collector = hs.steamAny > 0 || (hs.steam > 0 && memberOf(battle, u, 'victoriaShip'));
+  const steam = collector && fieldHammers(battle, rt, u.ownerId).has(type) ? 1 : 0;
   return own + steam;
 }
 const hammerParams = (hs, type) => hs.params[type] ?? hs.steamP ?? null;
@@ -339,6 +350,23 @@ function hammerAcquire(battle, rt, u) {
       if (t && t.side === 'enemy' && t.alive && chance(battle, pr)) battle.applyStatus(t, 'tremble', { duration: num(p.disarmed_duration, 2), source: u });
     }
   });
+  // 电流 (act3): 造成伤害时 palsy_prob × m ⇒ 1 层麻痹；对**已麻痹**的敌人造成伤害时无视 def/magic_resist
+  S.on('damaged', (c) => {
+    if (c.source !== u || !c.target || c.target.side !== 'enemy' || !hasHp(c.target) || isProc(c.dmg)) return;
+    const p = hammerParams(hs, 'palsy');
+    if (!p) return;
+    const m = hammerMul(battle, rt, u, hs, 'palsy');
+    if (!(m > 0)) return;
+    if (chance(battle, Math.min(1, num(p.palsy_prob) * m))) battle.applyStatus(c.target, 'palsy', { value: Math.max(1, Math.round(m)), source: u });
+  });
+  S.on('hit', (c) => {
+    // 麻痹在引擎里是一条带 stacks 的 buff（battle/status.js palsyBuff），不是 s.flags 上的开关
+    if (c.source !== u || !c.target || c.target.side !== 'enemy' || typeof c.target.findBuff !== 'function' || !c.target.findBuff('palsy')) return;
+    const p = hammerParams(hs, 'palsy');
+    if (!p || !(hammerMul(battle, rt, u, hs, 'palsy') > 0)) return;
+    c.dmg.defIgnorePct = Math.max(c.dmg.defIgnorePct || 0, num(p.def_penetrate));
+    c.dmg.resIgnorePct = Math.max(c.dmg.resIgnorePct || 0, num(p.magic_resist_penetrate));
+  }, 5);
   // 坚固: the first lethal hit of each deployment (deploymentOf) ⇒ HP never below 1 for undeadable_duration × m s — the
   // window, held by the battle-level hook above. A new deployment re-arms the lock and leaves a window still running
   // behind (the retreat ends the unit's states). Any lethal HP loss sets it off, an ally's (the 阿戈尔 battle-start
@@ -405,8 +433,9 @@ const BY_BUFF = {
   // 源石溶剂: the text's "每秒流失 damage 点生命值" is officially 每秒受到 damage 点真实伤害 (PRTS 盟约记录 修正 "并非流失", 备注
   // "造成无来源真实持续环境伤害"; the `periodic_damage` template — also 狂暴宿主 "自身每秒受到N无来源真实伤害"): a damage instance,
   // not a 流失 — shields, damage-taken modifiers and the target-side `hit` effects apply, and it is a "受到伤害" for 受击回复
-  // SP, the 重装 TAKE_DAMAGE trigger and 信仰搅拌机 S3's counters (player report D1). 无来源: hooks see no source; the carrier
-  // keeps the credit (a carrier the drain finishes off is its own kill, as before). May kill.
+  // SP, the 重装 TAKE_DAMAGE trigger and 信仰搅拌机 S3's counters (player report D1). 无来源: hooks see no source and
+  // NOBODY gets the credit — a carrier the drain finishes off is not its own kill (业主 2026-11-19：官方口径，
+  // 「每击倒 N 名单位」那类特质不该因此涨层). May kill.
   // The same 备注: "携带后，全场范围内的所有敌人类我方单位也会获得此装备的“每秒受到60真实伤害”效果（该效果的付与为我方阵营索敌，
   // 可对空，无视目标可选性）" — every enemy-record unit on our side of the whole field (炎佑 enemy_9012_acloon, a partner's
   // too; flying, 孤立) takes the same tick, credited to nobody, while a carrier is on the field [ASSUMED: it ends with its
@@ -416,7 +445,17 @@ const BY_BUFF = {
     if (!(d > 0)) return;
     S.stat('drain', null, { interval: 1, onTick: ({ unit }) => {
       if (!unit.deployed) return;
-      battle.dealDamage(unit, unit, periodicDamage(d));
+      // 业主 2026-11-19「源石溶剂造成的伤害不算自己杀自己，官方算的」：此前这里把 unit 同时当**来源与承受者**
+      // 传进去，于是 battle.kill(target, source) 记出 killer === victim 的「击杀」，凡是「每击倒 N 名单位」的
+      // 特质（斯卡蒂 garrison_38、砾 garrison_50 …）都会把携带者被自己的溶剂耗死算成一次战果。
+      // 口径：**无来源**（与下面那个全场 loop 同一写法，也与 damage.js periodicDamage 的 sourceless / PRTS
+      // 「造成无来源真实持续环境伤害」一致）—— 伤害照常结算（护盾、易伤、受击回能、TAKE_DAMAGE 触发都不变），
+      // 只是不再归属于任何人，kill 事件里的 killer 为 null。
+      // 4.0 的 `legacyDamage`：`credit = opts.credit === undefined ? source : opts.credit`。
+      // 源石溶剂是**无来源**伤害（PRTS 备注「造成无来源真实持续环境伤害」）⇒ source 与 credit 都为空：
+      // 伤害照常结算（护盾 / 易伤 / 受击回能 / TAKE_DAMAGE 触发都不变），但**不算任何人的击杀**，
+      // 携带者把自己耗死不会让「每击倒 N 名单位」那类特质涨层（业主 2026-11-19：官方口径）。
+      battle.dealDamage(null, unit, periodicDamage(d), { credit: null });
       for (const a of battle.allies()) {
         if (a === unit || !ENEMY_RECORD.test(a.defId ?? '') || battle.time - (a.mem.solventAt ?? -Infinity) < 1 - 1e-6) continue;
         a.mem.solventAt = battle.time;
@@ -736,6 +775,27 @@ const BY_ITEM = {
     hammerRefresh(battle, rt, u, hs);
     S.onDispose(() => { hs.steam = Math.max(0, hs.steam - 1); hammerRelease(battle, rt, u, hs); });
   },
+  // 终极维式重锤 (act3): 携带者获得场上所有维式重锤的特殊效果（与蒸汽之心同一套运行时，但**不限定维多利亚**），
+  // 且每有一种场上带特殊效果的维式重锤，自身攻击力额外 +atk_per_hammer（直接乘算）
+  chess_item_6_15_e(battle, u, rec, S) {
+    const rt = runtime(battle);
+    const hs = hammerAcquire(battle, rt, u);
+    hs.steamAny++;
+    const p = bp(rec, STEAM_BUFF);
+    if (!hs.steamP) hs.steamP = p;
+    const per = p ? num(p.atk_per_hammer) : 0;
+    let last = -1;
+    S.every(0.5, () => {
+      if (!onField(u) || !(per > 0)) return;
+      const n = fieldHammers(battle, rt, u.ownerId).size;
+      if (n === last) return;
+      last = n;
+      if (n > 0) S.stat('ultimate', directMods({ atk: per * n }));
+      else battle.removeBuff(u, S.key('ultimate'));
+    }, { immediate: true });
+    hammerRefresh(battle, rt, u, hs);
+    S.onDispose(() => { hs.steamAny = Math.max(0, hs.steamAny - 1); hammerRelease(battle, rt, u, hs); });
+  },
   // 耶拉冈德之泪 (谢拉格): every interval s, cold/frozen enemies in range take atk_scale (+不融冰: atk_scale_ex) × ATK arts
   chess_item_6_06_e(battle, u, rec, S) {
     const p = bp(rec, 'act2autochess_equip_acarm102_ability');
@@ -873,6 +933,29 @@ const BY_ITEM = {
 // the 协议源石 card that hands it out (业主 2026-10-26「所有协议装备都依靠对应的协议源石生效的bug这个还没修」).
 Object.assign(BY_ITEM, PROTOCOL_ITEMS);
 
+// act3 装备（tools/act3-items.mjs，业主 2026-11-11「新增act3的装备，和装备合成」）的行为分两片，各自一个模块：
+//   ./act3.js        — 属性 / 增益类（虹彩活血饮料、雪祀之衣、聚合急救箱、灵巧涡轮手套、乌萨斯呼吸器、多功能补剂、
+//                      伊比利亚骨刺刀、莱塔尼亚小鼓、可靠怀表、佣兵名牌、瓶装烈性反应、电流维式重锤、终极维式重锤）
+//   ./act3fusion.js  — 合成族的战斗面（驱逐者、不退者、动能、汲取者、天马之耀）
+// 两个模块只导出**工厂**，本文件把私有工具（bp / chance / carries / procTags …）当参数递进去 ⇒ 没有循环依赖。
+// 与 PROTOCOL_ITEMS 不同，这两片要**拿本文件的私有助手**当参数；而 support/index.js 又反向 re-export 了本文件
+// （weaknessRetype），⇒ 模块初始化期读 support 的导出会是 TDZ（support/index.js 开头的注释就是这么要求本文件的）。
+// 所以接线做成惰性的：第一次有人问「这件装备有没有战斗行为」时（hasBattleEffect / installItem）才绑一次。
+const itemKit = () => ({
+  bp, chance, isProc, procTags, carries, memberOf, partnerOf, addShieldLayer, fxOn, directMods,
+  // 「每次造成伤害」的装备（骨刺刀 / 天马之荣光）必须能认出**别人打回来的答复**：反击装甲的 riposte（tags hex:armor、
+  // hexRiposte）与反伤 / 反击（isRetaliation）、以及嵌在另一次结算里的 rider（isChained）都不是「干员造成的伤害」。
+  // 少了这条就是 6_11 缪尔赛思 + 骨刺刀 + 反击装甲 之间的死循环（2026-11-12 的 golden sim error）。
+  isRetaliation, isChained,
+  num, itemKeyOf, buffsOf, itemRecord, onField, isOp, alliesAround, itemsOf, passiveBuff, SPECIAL_STATES, hypot,
+});
+let act3Bound = false;
+function bindAct3Items() {
+  if (act3Bound) return;
+  act3Bound = true;
+  Object.assign(BY_ITEM, makeAct3Items(itemKit()), makeAct3FusionItems(itemKit()));
+}
+
 /** 护盾无人机's shield-layer buff key (see chess_item_4_11_e). */
 const SHIELD_KEY = 'item:shield_drone';
 /**
@@ -903,6 +986,7 @@ export function addShieldLayer(battle, target, key, cap = 1) {
 /** Does this record have a battle part? (stat buffs, known buff behaviours, hammer specials, item behaviours) */
 export function hasBattleEffect(rec) {
   if (!rec || rec.itemType !== 'EQUIP') return false;
+  bindAct3Items();
   const key = itemKeyOf(rec.id);
   if (BY_ITEM[key] || hammerInfo(key)) return true;
   return buffsOf(rec).some((b) => STAT_BUFFS.has(b.bbKey) || BY_BUFF[b.bbKey]);
@@ -917,6 +1001,7 @@ export function hasBattleEffect(rec) {
  */
 export function installItem(battle, u, itemId, { lent = false } = {}) {
   const rec = itemRecord(itemId);
+  bindAct3Items();
   if (!isOp(u) || !hasBattleEffect(rec)) return null;
   const rt = runtime(battle);
   const gm = grantsOf(rt, u);

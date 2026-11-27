@@ -163,6 +163,26 @@ K.band_shop_refresh_copy_max_lv_char = () => ({
   },
 });
 
+/**
+ * 「追随者们」band_random · 好多委托！ `gain_band_skill_from_pool_in_prep {choice_event: skill_change_2}`
+ * （业主 2026-11-13「策略追随者们不生效」—— 这条 key 在本树里一直没有 handler）。
+ *
+ * 官方原文：「每次进入休整期时，从 2 个随机指令中选择 1 个并替换当前指令」。
+ * 候选池与替换动作在 match 侧（server/match/regimenCommands.js commandChoiceCandidates / applyCommandChoice），
+ * 通过 ctx.offerCommandChoice 打开（同一条 personalChoice 通道：Ready 阻塞、超时自动选、快照与 invariants 都复用）。
+ * 每回合只开一次：personalChoice 已存在时 offerCommandChoice 直接返回 OK 不夺走它。
+ *
+ * 为什么必须在 onPrepStart 而不是别处：原文是「进入休整期时」，而 ctx 在这个钩子里才拿到 ps 与 round。
+ */
+K.gain_band_skill_from_pool_in_prep = (ps) => ({
+  onPrepStart(ctx) {
+    if (typeof ctx.offerCommandChoice !== 'function') return;
+    // 这张策略自己就一条 buff（skill_change_2 = 2 张候选）；有重复项时按第一个取。
+    const n = int(ps[0]?.count, 2) || 2;
+    ctx.offerCommandChoice(n);
+  },
+});
+
 K.preparation_start_gain_chess_from_round = (ps) => ({
   onPrepStart(ctx) {
     for (const p of ps) {
@@ -224,6 +244,42 @@ K.band_coin_cost_gain_random_char_by_shop_level = (ps) => ({
 // player's next manual refresh, paid as usual — the text gives no 免费 (德克萨斯's trait says 「获得1次免费刷新」 for a free
 // one), and the community report of 2026-10-06 「佩佩策略的特殊刷新也是要花钱的，不是免费」. Until 0.2.0 a free refresh came
 // with it (blackboard `price` 0 read as its price) [ASSUMED: `cnt` / `price` 0 change nothing].
+// ---------------------------------------------------------------------------------------------------------------
+// act3（V3_1）改名的等价 key：官方下一季把同一批机制换了 buff key 名（参数名也跟着改），语义逐条对应，
+// 所以这里**复用同一份实现**，只把参数映射过去 —— 两份实现会在某一天悄悄分叉，是这个仓库最不想要的那种重复。
+//
+//   shop_up_bond_refresh_once                  佩佩   升级到 lvlist 的某一级 → 下一次刷新必出 <bond>（原来是 cnt 次，act3 是 1 次）
+//   round_buy_bond_char_price              {n}  休露丝 每回合前 n 次买 <bond> 干员价 = price
+//   sell_char_swap_shop_char               {count} 巫恋  每回合前 count 次卖普通干员 → 与调度中心随机一格交换
+//   buy_bond_char_gain_coin                {count,max_count} 玛恩纳 每买 1 名 <bond> 干员 → 下回合 +count（每回合至多 max_count）
+//   refresh_shop_count_gain_coin_bond_char_chess {refresh_count,max_count} 贾维 每 refresh_count 次手动刷新 → 1 名 <bond> 干员
+//   gain_bond_cnt_shop_up_discount         {count,value} 娜仁图亚 升级时已激活 <bond> 层数 ≥ count → 下次升级打折 value
+// 参数名映射在每条别名里就地写清楚（左侧 act3 名，右侧 act2 名）。
+
+/** act3 key → { base: act2 key, params(act3 参数) → act2 参数 }。 */
+const ACT3_KEY_ALIASES = Object.freeze({
+  shop_up_bond_refresh_once: {
+    base: 'up_shop_next_refresh_must_present_bond_char',
+    params: (p) => ({ ...p, lvlist: p.lvlist ?? '2,4,6' }),
+  },
+  round_buy_bond_char_price: {
+    base: 'first_buy_in_round_char_price_change',
+    params: (p) => ({ ...p, price: p.price ?? 1 }),
+  },
+  sell_char_swap_shop_char: {
+    base: 'first_sell_char_chess_exchange_char_chess_in_shop',
+    params: (p) => ({ ...p, count: p.count ?? 1 }),
+  },
+  buy_bond_char_gain_coin: {
+    base: 'round_start_gain_coin_by_bond_char_chess_buy',
+    params: (p) => ({ ...p, count: p.count ?? 1, max_count: p.max_count ?? 3 }),
+  },
+  refresh_shop_count_gain_coin_bond_char_chess: {
+    base: 'refresh_shop_count_gain_coin_bond_char_chess',
+    params: (p) => ({ ...p, refresh_count: p.refresh_count ?? 4, max_count: p.max_count ?? 1 }),
+  },
+});
+
 K.up_shop_next_refresh_must_present_bond_char = (ps) => ({
   onLevelUp(ctx, ev) {
     const p = ps[0];
@@ -312,6 +368,92 @@ K.up_shop_add_special_goods = (ps, bandId) => ({
     const exclude = cathy && ctx.counter('band:cathy:cellTaken') ? mutationCellIds(ctx.gd) : null;
     const ids = rollItems(ctx, p.pool, timesOf(p.count, 3), exclude);
     if (ids.length) ctx.offerItems(ids, { source: cathy ? 'band:band_cathy' : 'band' });
+  },
+});
+
+/**
+ * 复奏 band_bonus · 二重奏 `promote_char_extra_award {n, count}`
+ * （业主 2026-11-13「策略复奏也不生效」）：
+ * 「每回合首次晋升精锐干员时，获得 1 次额外的晋升奖励」。
+ *
+ * 触发点：`onMerge`（干员晋升为精锐时 match 侧 dispatch 的那条），每回合只算**首次**（roundCounter）。
+ * 「额外的晋升奖励」= 再开一次奖励选卡（pushRewardOffer），与晋升自己那次同一条通道 —— 于是 UI / 快照 / 冷却全一致。
+ * n / count 官方都写 1：n = 每次给几份奖励卡，count = 每回合触发几次。
+ */
+K.promote_char_extra_award = (ps) => ({
+  onMerge(ctx, ev) {
+    if (!ev || ev.kind !== 'chess') return;
+    const p = ps[0];
+    const times = Math.max(1, int(p.count, 1));
+    if (bumpRound(ctx, 'band:bonus:award') > times) return;
+    for (let i = 0; i < Math.max(1, int(p.n, 1)); i++) ctx.pushRewardOffer('merge');
+  },
+});
+
+/**
+ * 全力熔铸 band_smith · 奥达 `prep_start_random_equip_in_round {round}`
+ * （业主 2026-11-13 顺查发现本树没有实现）：
+ * 「在第 3、6、9、12、14 回合进入休整期时获得 1 件当前调度中心等级的随机装备」。
+ *
+ * bb 只给了一个 round（3），其余回合写在官方描述里 —— 按描述列成 [round, 2×round, …] 直到 14：
+ * 3 / 6 / 9 / 12 是 round 的倍数，14 是末回合（官方原文明确列出）。「当前调度中心等级」= ctx.shopLevel()。
+ */
+K.prep_start_random_equip_in_round = (ps) => ({
+  onPrepStart(ctx) {
+    // 数据里这条 key 是**五条** buff（round 3 / 6 / 9 / 12 / 14），每条带自己的 round ——
+    // 所以按每条各自的 round 判，命中哪条就发几次（不是「由 3 推倍数」）。
+    let n = 0;
+    for (const p of ps) if (int(p.round, -1) === ctx.round) n++;
+    if (!n) return;
+    const lv = Math.max(1, int(ctx.shopLevel(), 1));
+    for (let i = 0; i < n; i++) {
+      const id = ctx.rollItem({ maxTier: lv, shopLevel: lv });
+      if (id) ctx.grantItem(id, { source: 'band' });
+    }
+  },
+});
+
+/**
+ * 量体裁衣 band_siracusa · 裁度 `n_round_refresh_cnt_gain_coin {round, refresh_count, coin}`
+ * 「每回合首次主动刷新后获得 1 资金」。
+ * round 在这里是「每 n 回合一次」的 n（官方 bb: round 1 = 每回合），refresh_count = 第几次刷新算数。
+ */
+K.n_round_refresh_cnt_gain_coin = (ps) => ({
+  onRefresh(ctx) {
+    const p = ps[0];
+    const every = Math.max(1, int(p.round, 1));
+    if (ctx.round % every !== 0) return;
+    const need = Math.max(1, int(p.refresh_count, 1));
+    if (bumpRound(ctx, 'band:siracusa:refresh') > need) return;
+    const coin = int(p.coin, 0);
+    if (coin > 0) ctx.addFunds(coin);
+  },
+});
+
+/**
+ * 自发制造 band_victoria · 洛洛 `buy_bond_char_cnt_gain_equip {count, count2} + bbStr.bond`
+ * 「每购买 3 名【维多利亚】干员，获得 1 件随机装备（等阶不高于当前调度中心）」。
+ * count = 每买几名给一次，count2 = 给几件。
+ */
+K.buy_bond_char_cnt_gain_equip = (ps) => ({
+  onBuy(ctx, ev) {
+    const p = ps[0];
+    const bond = p.bond || 'victoriaShip';
+    const id = ev && ev.piece ? ev.piece.id : null;
+    if (!id || !hasBond(ctx, id, bond)) return;
+    const need = Math.max(1, int(p.count, 1));
+    if (bumpRound(ctx, 'band:victoria:bought') % need !== 0) return;
+    const n = Math.max(1, int(p.count2, 1));
+    const lv = Math.max(1, int(ctx.shopLevel(), 1));
+    // 同一次购买只会走到这里一次，但**同一 tick 里的合并**（第 3 张凑齐 → 晋升）会让 onBuy 再看一遍，
+    // 于是同一笔「每 3 名」的奖励会发两轮。用这个 key 记住「这一次计数已经发过」，保证每 3 名只给一次。
+    const mark = `band:victoria:paid:${Math.floor(ctx.counter('band:victoria:bought') / need)}`;
+    if (ctx.counter(mark) >= 1) return;
+    ctx.setCounter(mark, 1);
+    for (let i = 0; i < n; i++) {
+      const got = ctx.rollItem({ maxTier: lv, shopLevel: lv });
+      if (got) ctx.grantItem(got, { source: 'band' });
+    }
   },
 });
 
@@ -586,9 +728,13 @@ function merge(parts) {
 export function bandMetaHandler(bandId) {
   const groups = new Map();
   for (const b of buffsOf(bandRecord(bandId))) {
-    if (!b.key || !K[b.key]) continue;
-    if (!groups.has(b.key)) groups.set(b.key, []);
-    groups.get(b.key).push(b.p);
+    if (!b.key) continue;
+    // act3 改名的等价 key：解析成 act2 的那一份实现，参数就地映射（见 ACT3_KEY_ALIASES）
+    const alias = ACT3_KEY_ALIASES[b.key] || null;
+    const impl = alias ? alias.base : b.key;
+    if (!K[impl]) continue;
+    if (!groups.has(impl)) groups.set(impl, []);
+    groups.get(impl).push(alias ? alias.params(b.p) : b.p);
   }
   if (!groups.size) return null;
   return merge([...groups].map(([k, ps]) => K[k](ps, bandId)));

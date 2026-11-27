@@ -46407,6 +46407,188 @@
           }
         }
       }
+    },
+    {
+      "id": "bluep_marthe_3",
+      "charId": "char_129_bluep",
+      "name": "浅滩律动",
+      "series": "玛尔特/III",
+      "art": {
+        "avatar": "/assets/skins/art/char_129_bluep_marthe_3.webp",
+        "avatarE2": "/assets/skins/art/char_129_bluep_marthe_3.webp",
+        "spine": {
+          "front": {
+            "skel": "/assets/skins/spine/char_129_bluep_marthe_3/Front/char_129_bluep_marthe_3.skel",
+            "atlas": "/assets/skins/spine/char_129_bluep_marthe_3/Front/char_129_bluep_marthe_3.atlas",
+            "textures": [
+              "/assets/skins/spine/char_129_bluep_marthe_3/Front/char_129_bluep_marthe_3.png"
+            ],
+            "anims": {
+              "idle": "Idle",
+              "deploy": "Start",
+              "attack": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null
+              },
+              "attackDown": null,
+              "skill": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null,
+                "index": 0,
+                "idle": null
+              },
+              "die": "Die",
+              "move": null,
+              "stun": null
+            },
+            "animations": {
+              "Attack": 1,
+              "Default": 0,
+              "Die": 1,
+              "Idle": 4,
+              "Start": 1
+            },
+            "hits": {
+              "Attack": [
+                0.5
+              ]
+            }
+          },
+          "back": {
+            "skel": "/assets/skins/spine/char_129_bluep_marthe_3/Back/char_129_bluep_marthe_3.skel",
+            "atlas": "/assets/skins/spine/char_129_bluep_marthe_3/Back/char_129_bluep_marthe_3.atlas",
+            "textures": [
+              "/assets/skins/spine/char_129_bluep_marthe_3/Back/char_129_bluep_marthe_3.png"
+            ],
+            "anims": {
+              "idle": "Idle",
+              "deploy": "Start",
+              "attack": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null
+              },
+              "attackDown": null,
+              "skill": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null,
+                "index": 0,
+                "idle": null
+              },
+              "die": null,
+              "move": null,
+              "stun": null
+            },
+            "animations": {
+              "Attack": 1,
+              "Default": 0,
+              "Idle": 4,
+              "Start": 1
+            },
+            "hits": {
+              "Attack": [
+                0.5
+              ]
+            }
+          }
+        },
+        "portrait": "/assets/skins/art/p_char_129_bluep_marthe_3.webp",
+        "portraitE2": "/assets/skins/art/p_char_129_bluep_marthe_3.webp"
+      }
+    },
+    {
+      "id": "bluep_iteration_2",
+      "charId": "char_129_bluep",
+      "name": "哀律西昂夜曲",
+      "series": "命途迭代/II",
+      "art": {
+        "avatar": "/assets/skins/art/char_129_bluep_iteration_2.webp",
+        "avatarE2": "/assets/skins/art/char_129_bluep_iteration_2.webp",
+        "spine": {
+          "front": {
+            "skel": "/assets/skins/spine/char_129_bluep_iteration_2/Front/char_129_bluep_iteration_2.skel",
+            "atlas": "/assets/skins/spine/char_129_bluep_iteration_2/Front/char_129_bluep_iteration_2.atlas",
+            "textures": [
+              "/assets/skins/spine/char_129_bluep_iteration_2/Front/char_129_bluep_iteration_2.png"
+            ],
+            "anims": {
+              "idle": "Idle",
+              "deploy": "Start",
+              "attack": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null
+              },
+              "attackDown": null,
+              "skill": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null,
+                "index": 0,
+                "idle": null
+              },
+              "die": "Die",
+              "move": null,
+              "stun": null
+            },
+            "animations": {
+              "Attack": 1,
+              "Default": 0,
+              "Die": 1,
+              "Idle": 2,
+              "Start": 1
+            },
+            "hits": {
+              "Attack": [
+                0.5
+              ]
+            }
+          },
+          "back": {
+            "skel": "/assets/skins/spine/char_129_bluep_iteration_2/Back/char_129_bluep_iteration_2.skel",
+            "atlas": "/assets/skins/spine/char_129_bluep_iteration_2/Back/char_129_bluep_iteration_2.atlas",
+            "textures": [
+              "/assets/skins/spine/char_129_bluep_iteration_2/Back/char_129_bluep_iteration_2.png"
+            ],
+            "anims": {
+              "idle": "Idle",
+              "deploy": "Start",
+              "attack": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null
+              },
+              "attackDown": null,
+              "skill": {
+                "begin": null,
+                "loop": "Attack",
+                "end": null,
+                "index": 0,
+                "idle": null
+              },
+              "die": null,
+              "move": null,
+              "stun": null
+            },
+            "animations": {
+              "Attack": 1,
+              "Default": 0,
+              "Idle": 2,
+              "Start": 1
+            },
+            "hits": {
+              "Attack": [
+                0.5
+              ]
+            }
+          }
+        },
+        "portrait": "/assets/skins/art/p_char_129_bluep_iteration_2.webp",
+        "portraitE2": "/assets/skins/art/p_char_129_bluep_iteration_2.webp"
+      }
     }
   ]
 }

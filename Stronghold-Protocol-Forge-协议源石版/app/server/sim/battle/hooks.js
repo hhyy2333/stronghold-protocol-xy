@@ -24,6 +24,18 @@ let hookSeq = 0;
 
 let schedSeq = 0;
 
+/**
+ * 同一个 label 下最多为多少个**不同的环**各留一条记录（`_depthError`）。指纹参与去重之后，环的入口稍有不同就是一条新的
+ * 记录，而每条新记录都要付一次 `new Error`（抓调用栈）＋ `_chain()`。上限把「一场风暴」的格式化成本钉死在常数上 ——
+ * 诊断要的是「还有别的环」，不是逐条列举每一次进入。
+ */
+const MAX_DEPTH_SIGNATURES = 8;
+
+// 环指纹的滚动哈希（FNV-1a 的乘数与种子）：`Math.imul` 是 ECMA-262 精确规定的，两端遂位相同 ——
+// 与 test/helpers/battleHarness.js 的 `hashOf` 同一套算法，只是这里的输入是整数而不是字符串。
+const SIG_MUL = 16777619;
+const SIG_SEED = 0x811c9dc5;
+
 export class BattleHooks {
   // =============================================================================================================
   // hook bus
@@ -75,12 +87,13 @@ export class BattleHooks {
     // Recursion guard: handlers that re-trigger their own event (damaged → dealDamage → damaged …) would otherwise
     // recurse until a stack overflow, whose depth (and thus the outcome) depends on the machine — not deterministic.
     if (this._emitDepth >= MAX_HOOK_DEPTH) {
-      this._handlerError(`hookDepth:${name}`, null, new Error(`hook nesting deeper than ${MAX_HOOK_DEPTH}; handlers skipped — ${this._chain(name)}`));
+      this._depthError(`hookDepth:${name}`, null, name, 'hook nesting deeper than', 'handlers skipped');
       return ctx;
     }
     const arr = list.length === 1 ? [list[0]] : list.slice();
     const d = this._emitDepth++;
     this._frameCtx[d] = ctx;
+    this._frameSig[d] = this._frameKey(d, name);
     try {
       for (const h of arr) {
         if (h.removed) continue;
@@ -100,6 +113,30 @@ export class BattleHooks {
       this._emitDepth--;
     }
     return ctx;
+  }
+
+  /**
+   * 开一层帧时算这层的**环指纹**：把「这一层的帧名」按到达顺序揉进一个整数（父帧的指纹 × 乘数 ＋ 帧名序号）。
+   *
+   * 为什么要指纹：`_depthError` 的缓存键原来只有 `hookDepth:<事件名>`，于是同一场战斗里「先在一条环上记过 damaged、
+   * 之后另一条完全不同的环也炸在 damaged」时，第二条只计数、不再留任何痕迹（0.19.49 的取舍，见 `_depthError`）。
+   * 2026-11-06 的线上日志正是这样丢掉了一条环：22:19 那条（damaged ⇄ hit）记过之后，23:56 那条
+   * （damaged → beforeStatus / statusApplied / fatal / kill / death）**一条新记录都没有** —— 第二条环不可见。
+   *
+   * 为什么是「算出来的整数」而不是拼出来的字符串：这是每个 hook 每一次 emit 都要走的路（0.19.49 就是把这个文件的
+   * 热路径成本压下去才救回来的）。所以 ——
+   *   * 帧名的序号住在 per-battle 的 `_frameKeys`（Map<string, int>）里，**每个名字只在第一次出现时**查一次表；
+   *   * 之后每开一层帧只有一次 Map.get（O(1)、不 new 任何对象、不拼字符串）＋ 两次整数运算；
+   *   * 指纹是账本状态而不是格式化产物，所以同一份摘要（同一个种子、同一串事件）必然算出同一个指纹 —— 确定性不受影响。
+   * `Math.imul` 是 ECMA-262 精确规定结果的运算（不在 impl-approximated 的那批 Math 函数里），两端逐位相同。
+   *
+   * @param {number} d 这一层的深度（0 = 最外层）
+   * @param {string} name 帧名（hook 事件名 / `_safe` 的 label）
+   */
+  _frameKey(d, name) {
+    let k = this._frameKeys.get(name);
+    if (k === undefined) { k = this._frameKeys.size; this._frameKeys.set(name, k); }
+    return d > 0 ? (Math.imul(this._frameSig[d - 1], SIG_MUL) ^ k) : (SIG_SEED ^ k);
   }
 
   /**
@@ -250,16 +287,79 @@ export class BattleHooks {
     const p = pack ?? this._packScope ?? null;
     if (p && !this._chargePackCall(p)) return undefined;
     if (this._emitDepth >= MAX_HOOK_DEPTH) {
-      this._handlerError(`hookDepth:${label}`, owner, new Error(`callback nesting deeper than ${MAX_HOOK_DEPTH}; skipped — ${this._chain(label)}`));
+      this._depthError(`hookDepth:${label}`, owner, label, 'callback nesting deeper than', 'skipped');
       return undefined;
     }
     const d = this._emitDepth++;
     this._frameName[d] = label;
     this._frameOwner[d] = owner;
     this._frameCtx[d] = null;
+    this._frameSig[d] = this._frameKey(d, label);
     const prevPack = this._packScope;
     if (p) this._packScope = p;
     try { return fn(); } catch (e) { this._handlerError(label, owner, e); return undefined; } finally { this._emitDepth--; this._packScope = prevPack; }
+  }
+
+  /**
+   * 递归闸门触发时记一笔错（`emit` / `_safe` 两处共用）。**只在真正会被记录的那一次**才付构造 `Error`（抓完整栈）与
+   * `_chain()` 的代价 —— 重复的违规仍然计数（`errorCount`），但不再格式化。
+   *
+   * 为什么：2026-11-05 的事故是一条 `damaged` 环。每一圈都会撞到闸门，而每一圈都无条件 `new Error(...)` + `_chain()`
+   * （后者要拼最多 12 个帧名），拼完之后绝大多数**立刻被 `_errKeys` 去重丢掉**。实测那次 `errorCount` 冲到 20001，
+   * 也就意味着 20001 次 Error 构造与 _chain 全都白做 —— 2 核机器上这就是「CPU 被打满」的直接来源
+   * (`sar` 里 5 % → 15–18 %)。格式化不该付在会被丢弃的路径上。
+   *
+   * 语义与原来逐字节等价：`errorCount` 每次 +1（`MAX_BATTLE_ERRORS` 强停判据依赖它），`errors[]` 仍有 100 条上限、
+ * 仍走 `_handlerError` 的去重。区别只在**去重键**：从 `label` 变成 `label|sig`，sig 就是这一圈的环指纹（`_frameKey`）。于是：
+ *   * **同一条环**每转一圈算出的 sig 相同 ⇒ 命中 ⇒ 只计数，不再 `new Error` / `_chain()` / 格式化（0.19.49 的收益不回退）；
+ *   * **另一条结构不同的环** ⇒ sig 不同 ⇒ 一条新记录，errors[] 与日志里带上它自己的 `chain`（第二条环可见了）。
+ *
+ * 为什么指纹取「帧名的到达顺序」而不是 `_chain()` 的字符串：字符串是**每一次格式化**都要付的代价，而且环里帧名会
+ * 随战况微变（同一圈换个人受伤，文本就变了）—— 拿它做键会让去重几乎失效，回到「每圈付一次格式化」的原点。
+ * 到达顺序只会在**真的换了一条环**时改变，这正是要区分的那个量。
+ *
+ * **上限**：每个 label 最多留 `MAX_DEPTH_SIGNATURES` 条记录。指纹把「一场风暴」的条数从 1 条抬到了「不同入口的个数」，
+ * 而不同入口在病态场景里也可以很多；没有上限，格式化成本就从常数变回随圈数增长。到顶之后新指纹只计数不再记 ——
+ * 诊断要的是「还有别的环」，不是逐条列举每一次进入。
+ *
+ * 一句话：这仍然是**日志费的优化**，只是现在不再把「另一条环」一起丢掉。
+   *
+   * @param {string} label 错误标签（`hookDepth:<事件名>`）；与环指纹一起构成去重键
+   * @param {any} owner 出错回调的 owner（`_chain` 的 who 由它决定；决定去重 key 的 `who` 也由它决定）
+   * @param {string} frame 帧名（`_chain` 要的标签）
+   * @param {string} head 消息前缀（`hook nesting deeper than` / `callback nesting deeper than`）
+   * @param {string} tail 消息后缀（`handlers skipped` / `skipped`）
+   */
+  _depthError(label, owner, frame, head, tail) {
+    // 缓存键 = `label|sig`：sig 是这一圈的**环指纹**（`_frameKey` 在开帧时算好的那个整数）。
+    //   * 同一条环每转一圈算出的 sig 相同 ⇒ 命中缓存 ⇒ 计数照旧、不再格式化（0.19.49 那个 CPU 收益一个字不回退）；
+    //   * 另一条**结构不同**的环 ⇒ sig 不同 ⇒ 一条新记录，带它自己的 `_chain`（2026-11-06 丢掉的那条环回来了）。
+    // 指纹只由「帧名的到达顺序」决定：环里某帧换了 owner（战况变化）仍然是同一圈，仍然不再重复格式化 —— 这正好
+    // 保住了 0.19.49 那个「按环去重、不按 chain 文本去重」的关键性质。
+    const sig = this._frameSig[this._emitDepth > 0 ? this._emitDepth - 1 : 0];
+    const seen = this._depthKeys.get(label);
+    // 这条环记过了（或者这个 label 的记录额度已满）：只计数，不构造 Error / 不拼 _chain / 不格式化。
+    // 「额度已满」也走快路是必须的 —— 否则一场风暴里每出现一个新指纹就重新付一次全价，正是 0.19.49 修掉的毛病。
+    if (seen !== undefined && (seen.has(sig) || seen.size >= MAX_DEPTH_SIGNATURES)) {
+      this.errorCount++;
+      if (this.errorCount > this.maxBattleErrors && !this.finished && !this._forcing) this._forceEndTooManyErrors(label, owner);
+      return;
+    }
+    // 一条**新的**环：付一次全价，让 errors[] / 日志带上它自己的 chain
+    if (seen === undefined) this._depthKeys.set(label, new Set([sig]));
+    else seen.add(sig);
+    const message = `${head} ${MAX_HOOK_DEPTH}; ${tail} — ${this._chain(frame)}`;
+    this._handlerError(label, owner, new Error(message));
+  }
+
+  /** `_handlerError` 里那段「错误太多 ⇒ 按超时强停」的收尾，供 `_depthError` 的快速路径复用（同一条判据、同一句日志）。 */
+  _forceEndTooManyErrors(label, owner) {
+    const who = owner && owner.defId ? owner.defId : (owner && owner.name) || '';
+    this._forcing = true;
+    try {
+      this.logger.error?.(`[sim] battle force-ended as a timeout: ${this.errorCount} handler errors (cap ${this.maxBattleErrors}); last: ${label}${who ? ' (' + who + ')' : ''}`);
+      this.forceEnd('timeout');
+    } catch { this._hardFinish('timeout'); }
   }
 
   _handlerError(label, owner, e, internal = false) {
@@ -284,11 +384,7 @@ export class BattleHooks {
     // one of these per violation and then carries on, which is an endless storm rather than an isolated mistake. The cap
     // counts OCCURRENCES (not distinct messages) and is deterministic, so a replay stops on the same tick.
     if (this.errorCount > this.maxBattleErrors && !this.finished && !this._forcing) {
-      this._forcing = true;
-      try {
-        this.logger.error?.(`[sim] battle force-ended as a timeout: ${this.errorCount} handler errors (cap ${this.maxBattleErrors}); last: ${label}${who ? ' (' + who + ')' : ''}`);
-        this.forceEnd('timeout');
-      } catch { this._hardFinish('timeout'); }
+      this._forceEndTooManyErrors(label, owner);
     }
   }
 

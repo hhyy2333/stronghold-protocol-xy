@@ -758,7 +758,7 @@ const MATCH_DIY = Object.freeze({
   chess_char_6_diy1_a: { charId: 'char_609_acguad' },
   chess_char_6_diy2_a: { charId: 'char_617_sharp2' },
 });
-const MATCH_DIY_SEED = 70;
+const MATCH_DIY_SEED = 71;
 
 /**
  * The NORMAL chess the 补位 match's human seat does not own: operators its AI fields with seed 14 (the digest's `standIns`
@@ -797,7 +797,7 @@ export function runMatch(cfg) {
   for (let i = 0; i < cfg.bots; i++) seats.push({ seat: seats.length, playerId: `ai_${i}`, name: `AI-${i + 1}`, isBot: true, connected: true });
   let summary = null;
   const logged = [];
-  const log = { info() {}, debug() {}, warn() {}, error: (...a) => logged.push(a.map(String).join(' ').slice(0, 120)) };
+  const log = { info() {}, debug() {}, warn() {}, error: (...a) => { const s = a.map(String).join(' '); if (process.env.SP_GOLDEN_TRACE) console.log('[LOGGED]', s.slice(0, 400)); logged.push(s.slice(0, 120)); } };
   const m = new Match({
     roomCode: 'GOLD', mode: cfg.mode, difficulty: cfg.difficulty, seats, seed: cfg.seed, data, log, scheduler: sched,
     send: () => true, broadcast: () => {}, onEnd: (s) => { summary = s; },
@@ -895,7 +895,7 @@ export function runMatch(cfg) {
       reason: s.reason ?? null, teamLp: s.teamLp ?? null, bossPoolLeft: m.bossPool ? int(m.bossPool.hp) : null, virtualMs: s.durationMs ?? null,
     },
     rng,
-    errors: { engine: m.errorCount, logged: logged.length, sim: m.simErrors ?? null, dispatcher: m.dispatcher ? m.dispatcher.errors : null },
+    errors: { engine: m.errorCount, logged: logged.length, sim: m.simErrors ?? null, dispatcher: m.dispatcher ? m.dispatcher.errors : null, },
     rounds,
     players,
   };

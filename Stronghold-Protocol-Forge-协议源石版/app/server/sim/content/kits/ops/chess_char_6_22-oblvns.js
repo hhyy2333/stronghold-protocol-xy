@@ -68,8 +68,8 @@ const NOTE = Object.freeze({
   maxLive: 64,          // 同时存在的上限（防御性，官方只有 max_cnt 的穿透层数上限）
 });
 
-export default {
-  chess_char_6_22_a: (bb, chess, def) => {
+/** 这份 kit 的实现（商店行与自选路径共用）。 */
+const oblvnsKit = (bb, chess, def) => {
     const t0 = talentBb(chess, 0);
     const t1 = talentBb(chess, 1);
     const s1 = skillBbOf(chess, S1);
@@ -393,5 +393,11 @@ export default {
         }, { owner: unit });
       },
     };
-  },
+  };
+
+export default {
+  // 自选路径按 charId 取 kit（shared/diy.js 的自选槽按 charId 查，内容注册表的键却是 chessId）。
+  // 业主 2026-11-13 去掉商店行后这两位只剩自选一条路 —— 两个键都注册，指向同一份实现。
+  chess_char_6_22_a: oblvnsKit,
+  char_4182_oblvns: oblvnsKit,
 };

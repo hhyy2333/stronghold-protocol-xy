@@ -26,14 +26,14 @@
 // what `super.publicView()` returned (the shipped example: mod-xie adds `econ` / `revival` and the row fields
 // `pendingDeath` / `revivalReason`). The three rules that keep a pack on the wire are:
 //
-//   1. NO TOP-LEVEL KEY IS INVISIBLE. The engine names the keys it intends to diff (`SCALAR_KEYS`), but that list is a
-//      whitelist of the ENGINE's view: a key a pack added is not in it. So the diff also walks every other own key of
-//      the view and treats it the same way — carried when it changed, `gone` when it left. The one exception is
-//      `IGNORED_KEYS` (the engine's own per-frame additions, `serverNow`): it is intentionally not diffed, because it
-//      changes on every single frame and the sender puts it on the wire itself. A key the engine has never sent and the
-//      baseline does not hold is a SHAPE CHANGE the client's materialized state cannot be safely patched into: the diff
-//      refuses the frame (`ok: false`) and the caller falls back to a FULL frame (see messaging.js). Nothing a pack adds
-//      is ever silently dropped, and the contract does not depend on the pack cooperating.
+//   1. NO TOP-LEVEL KEY IS INVISIBLE, AND THERE IS NO WHITELIST. Every own key of the view is walked: carried when it
+//      changed, carried WHOLE when the baseline does not have it yet, `gone` when it left. A new top-level key — a pack's
+//      `econ`, a future engine field — therefore costs one key in one delta and joins the baseline from then on; it is
+//      NOT a reset point and adding one needs no registration anywhere. (Until 0.19.54 this was a `SCALAR_KEYS`
+//      whitelist and an unlisted new key refused the frame, i.e. bought a full frame for the whole room; that is the trap
+//      docs/NET-TUNING.md used to document, removed here.) The one exception is `IGNORED_KEYS` (the engine's own
+//      per-frame additions, `serverNow`): it is intentionally not diffed, because it changes on every single frame and
+//      the sender puts it on the wire itself.
 //   2. THE BASELINE NEVER ALIASES THE VIEW. `publicBaseline` deep-copies it (`plainCopy`, the JS-side twin of
 //      `structuredClone` for JSON-shaped data). A pack that caches its row objects and mutates them in place — or one
 //      that keeps a top-level object and rewrites a field of it — otherwise leaves the baseline and the current view
@@ -51,29 +51,18 @@
 // The module is pure (no Match, no I/O), so it is unit-testable on its own. The merge side is `public/js/matchDelta.js`,
 // written against the SAME rules.
 
-/** Top-level keys of a public view that a delta sends when they changed (never `players` / `fields`, diffed below). */
-const SCALAR_KEYS = [
-  'phase', 'round', 'lastRound', 'deadline', 'modeId', 'difficulty', 'stageId', 'setupRevision',
-  'factions', 'disabledBonds', 'drawnDisabledBonds', 'bannedChess',
-  'bossId', 'hiddenBossId', 'bossRound', 'hiddenRound', 'spRound', 'combatMode', 'paused',
-  'teamLp', 'overtimeAt', 'bossHp', 'draft', 'sp', 'unite', 'uniteResult',
-  // 协议源石 (Hextech, DESIGN §29). These two MUST be listed: a top-level key that is neither here nor in the
-  // client's baseline makes the diff REFUSE the frame ("unknown top-level key") and fall back to a FULL frame —
-  // docs/NET-TUNING.md calls this list an implicit contract, and this is exactly that trap.
-  //   hex         the draft's own offers — present only while HEX_DRAFT runs
-  //   enemyHexes  the enemy side's accumulated hexes — every phase, from the first draw to the end of the match
-  'hex', 'enemyHexes',
-];
-
 /**
- * Top-level keys a delta NEVER diffs or patches, even though the view carries them: the engine adds them to every frame
+ * Top-level keys a delta NEVER diffs or patches, even though the frame carries them: the sender adds them to every frame
  * itself and they are not part of the materialized state.
  *   * `serverNow` — the client's clock sync reads it from any `m.public` frame; it changes every single frame, so diffing
  *     it would put it in every patch for nothing (messaging.js writes it onto the frame it broadcasts).
+ *   * `seq` / `base` — the frame's own stream numbers (messaging.js `_pubSeq`): every frame a client is given carries a
+ *     fresh `seq`, and a delta names the `seq` it patches in `base`, so a client can tell "I missed one" from "nothing
+ *     changed" and ask for a full frame on the next frame instead of waiting for the keepalive.
  *   * `t` — the frame's own message type / delta marker, not state.
  *   * `rid` — a request id some senders add; also not state.
  */
-const IGNORED_KEYS = new Set(['serverNow', 't', 'rid']);
+const IGNORED_KEYS = new Set(['serverNow', 'seq', 'base', 't', 'rid']);
 
 /** The `players` / `fields` keys: diffed per row / per entry, never as a whole top-level value. */
 const LIST_KEYS = new Set(['players', 'fields']);
@@ -150,9 +139,9 @@ function plainCopy(v, seen = new Map()) {
   return out;
 }
 
-/** True when a delta frame carries no change at all (nothing to send) — `t` and the `delta` marker are not payload. */
+/** True when a delta frame carries no change at all (nothing to send) — `t`, `delta` and the stream numbers are not payload. */
 export function isEmptyDelta(frame) {
-  return Object.keys(frame).every((k) => k === 't' || k === 'delta');
+  return Object.keys(frame).every((k) => k === 't' || k === 'delta' || k === 'seq' || k === 'base');
 }
 
 /**
@@ -182,23 +171,34 @@ export function publicBaseline(full) {
  * full view.
  *
  * `ok: false` (never a throw) means "this full view cannot be expressed as a patch of that baseline" — the caller sends
- * the FULL frame instead, which re-establishes the baseline for the whole room:
- *   * a top-level key the baseline does not have and the engine's whitelist does not name (a pack added a key after the
- *     last full frame, or the view grew a field the engine never sent before);
- *   * a value JSON cannot carry reliably (a cycle, a `BigInt`, a `Map` / `Set` / function) anywhere the diff has to
- *     decide whether it changed. See `isPlainJson`.
+ * the FULL frame instead, which re-establishes the baseline for the whole room. Only ONE thing refuses now: a value JSON
+ * cannot carry reliably (a cycle, a `BigInt`, a `Map` / `Set` / function) anywhere the diff has to decide whether it
+ * changed (see `isJsonValue`). A top-level key the baseline does not have is NOT a refusal: it is carried whole, exactly
+ * like a row field the row did not have.
  * A `false` still never mutates `prev`, and it names the reason in `why` for the log.
+ *
+ * `seq` / `base` (the stream numbers, optional): `seq` is this frame's own number and `base` the number of the frame
+ * the baseline came from, so the client can tell a lost frame from a quiet one. Omitted when either is not an integer,
+ * which keeps every pure-diff caller (tests, tools) byte-identical to before.
  *
  * @param {Record<string, any>} prev the baseline; NEVER mutated (a match hands the same baseline to the whole room)
  * @param {Record<string, any>} cur the full view of this frame
+ * @param {{ seq?: number, base?: number } | null} [stream] the stream numbers (see above)
  * @returns {{ frame: Record<string, any>, next: Record<string, any>, ok: boolean, why?: string }} `frame` is the wire
  *   patch (`{ t, delta: true, … }` — empty when nothing changed, ignored unless `ok`), `next` the baseline for the
  *   following frame (only meaningful when `ok`)
  */
-export function publicDelta(prev, cur) {
+export function publicDelta(prev, cur, stream = null) {
   const base = prev && typeof prev === 'object' ? prev : {};
   const view = cur && typeof cur === 'object' ? cur : {};
   const frame = { t: 'm.public', delta: true };
+  // the stream numbers ride the frame's own markers, never the payload (IGNORED_KEYS): a client compares `base` with the
+  // `seq` of the frame it holds and a mismatch means "a frame was lost" — the client then asks for a full frame instead
+  // of patching a state it no longer shares with the room
+  if (stream && Number.isSafeInteger(stream.seq) && Number.isSafeInteger(stream.base)) {
+    frame.seq = stream.seq;
+    frame.base = stream.base;
+  }
   const next = { ...base };
   const refuse = (why) => ({ ok: false, why, frame, next: base });
   for (const k of Object.keys(view)) {
@@ -212,9 +212,8 @@ export function publicDelta(prev, cur) {
       if (hasOld) { delete next[k]; (frame.gone ??= []).push(k); }
       continue;
     }
-    // a top-level key that neither the engine's whitelist nor the baseline knows: this full view has a shape no client
-    // received yet, so a patch cannot be trusted to be the whole story — the caller sends the FULL frame
-    if (!hasOld && !SCALAR_KEYS.includes(k)) return refuse(`unknown top-level key "${k}"`);
+    // a top-level key the baseline does not have yet (a pack added `econ`, the engine grew a field): carried WHOLE on this
+    // frame — the client stores it as it is and it joins the baseline like any other key. No whitelist, no reset point.
     if (!isJsonValue(b)) return refuse(`top-level key "${k}" is not a JSON value (${jsonKind(b)})`);
     if (hasOld) {
       if (a === b) continue;

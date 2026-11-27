@@ -234,10 +234,13 @@ export class FieldRunner {
     const time = Number(f.battle.time);
     const gt = snapMsg ? snapMsg.gt : Number.isFinite(time) ? time : 0;
     const evMsg = ev.length ? { t: 'b.ev', fieldId: f.fieldId, gt, ev } : null;
-    for (const pid of watchers) {
-      if (evMsg) this.m.sendTo(pid, evMsg);
-      if (snapMsg) this.m.sendTo(pid, snapMsg);
-    }
+    // 一帧的内容对该战场的**每一个 watcher 完全相同**，所以这里只构造一次，交给 `sendToMany` 让它在发之前只
+    // 编码一次（Match.sendToMany；有 sendEncoded 通道时用同一个字符串发给每一条 socket，没有时逐字退化为 N 次
+    // sendTo）。2026-11-06：这一行之前是 `for (const pid of watchers) { sendTo(pid, evMsg); sendTo(pid, snapMsg); }`
+    // ——10 人房就是同一份 15.8 KB 被 JSON.stringify 10 次，而线上 node 单核已经 50%。
+    // 每个 watcher 自己的过滤（机器人 / 已离开 / 断线）仍在 sendToMany 里做，投递顺序不变（先 b.ev 后 b.snap）。
+    if (evMsg) this.m.sendToMany(watchers, evMsg);
+    if (snapMsg) this.m.sendToMany(watchers, snapMsg);
   }
 
   _checkDone() {
@@ -943,6 +946,11 @@ export function specBounds(spec, gd = null) {
     // 缺省 / 非法值 = BOND_LAYER_CAP，所以老 spec（没有这个字段）的校验与以前完全一样。
     const capRaw = Number(p.bondLayerCap);
     const bondLayerCap = Number.isFinite(capRaw) && capRaw > 0 ? capRaw : BOND_LAYER_CAP;
+    // 【圣佑】的「累计子弹量」(业主 2026-11-06): the match-long total this battle STARTED from (PlayerBattleInput
+    // `hexAmmoTotal`, player/round.js battleInput). The client's report may only raise it — a battle cannot give bullets
+    // back — so validateClientResult refuses a result that lowers it. Absent / 0 for every player without the card.
+    const ammoRaw = Number(p.hexAmmoTotal);
+    const hexAmmoTotal = Number.isFinite(ammoRaw) && ammoRaw > 0 ? Math.trunc(ammoRaw) : 0;
     // 这一场里**这个玩家**能不能加层（【突破极限】, 业主 2026-11-01）：联防战场整场 `layerGainsEnabled: false`，另有
     // `layerGainsByPlayer` 点名拥有者（unitePhase.js `_uniteOpts`）。没有这张表 ⇒ 与从前完全一样（整场 flag 说了算）。
     const gainsByPlayer = spec && spec.flags && spec.flags.layerGainsByPlayer && typeof spec.flags.layerGainsByPlayer === 'object'
@@ -950,7 +958,7 @@ export function specBounds(spec, gd = null) {
     const layerGainsOn = gainsByPlayer && typeof gainsByPlayer[p.playerId] === 'boolean'
       ? gainsByPlayer[p.playerId]
       : !(spec && spec.flags && spec.flags.layerGainsEnabled === false);
-    players.set(p.playerId, { chess, all, names, defIds, bonds: gd ? layerBondsOf(p, gd) : null, startLayers, bondLayerCap, layerGainsOn, layerAllow: gd ? layerAllowanceOf(p, gd, { seconds: battleSeconds, maxTotal }) : new Map() });
+    players.set(p.playerId, { chess, all, names, defIds, bonds: gd ? layerBondsOf(p, gd) : null, startLayers, bondLayerCap, hexAmmoTotal, layerGainsOn, layerAllow: gd ? layerAllowanceOf(p, gd, { seconds: battleSeconds, maxTotal }) : new Map() });
   }
   const round = Number(spec && spec.round) || 0;
   return {
@@ -1202,6 +1210,15 @@ export function validateClientResult(spec, raw, { gd = null } = {}) {
       // or layer — it only lies about the sender's own card readout.
       const snipeDmg = stat(p.hexSnipeDamage);
       if (snipeDmg > 0) perPlayer[pid].hexSnipeDamage = Math.round(snipeDmg);
+      // 【圣佑】的「累计子弹量」(业主 2026-11-06): the MATCH-LONG ammo total the snipe's damage is computed from. Kept only
+      // when the client reported one (an absent field stays absent, so every other player's fold is unchanged), clamped
+      // to the same 1e13 bound as the other per-player stats. It can only inflate the sender's own snipe readout — the
+      // damage it would imply is settled inside the battle, not from this number.
+      // The client may only RAISE the total it was handed (a battle cannot give bullets back): anything below the
+      // battle-start value is refused outright, so a doctored report cannot shrink the next battle's snipe either.
+      const ammoTotal = stat(p.hexAmmoTotal);
+      if (ammoTotal > 0 && Math.trunc(ammoTotal) < own.hexAmmoTotal) return bad('ammo total');
+      if (ammoTotal > 0) perPlayer[pid].hexAmmoTotal = Math.trunc(ammoTotal);
       // the HUD capsule's numerator: kept only when the client reported one (an absent value must stay absent — the
       // teammate UI then falls back to `killed`, never to a fabricated 0); clamped to the denominator
       if (Number.isInteger(p.resolved) && p.resolved >= 0) perPlayer[pid].resolved = Math.min(p.total, p.resolved);

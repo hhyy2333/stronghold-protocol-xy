@@ -7,8 +7,12 @@
 // the player state).
 
 import { boardOrder, pieceDir, tileKey } from '../board.js';
+import { regimenCommandInput } from '../regimenCommands.js';
 import { computeBonds, bondSnapshot, activatedLayers, bondsWithGains, pieceBonds } from '../bondsMeta.js';
-import { ownsHex, applyThiefIncomeCut, applyForgeFusion, indomEmberBonuses, bankIndomEmber, bondLayerCapOf } from '../hextech.js';
+import {
+  ownsHex, applyThiefIncomeCut, applyForgeFusion, indomEmberBonuses, bankIndomEmber, bondLayerCapOf,
+  sanctuaryAmmoTotalOf, bankSanctuaryAmmo,
+} from '../hextech.js';
 import { selectedModuleOf } from '../../../shared/loadoutRecord.js';
 
 export class PlayerRound {
@@ -71,6 +75,9 @@ export class PlayerRound {
     for (const p of this.board.values()) all.push(p);
     for (const p of this.hand) if (p) all.push(p);
     for (const p of this.temp) if (p) all.push(p);
+    // act3：装备整备区的两行也要归还（否则它们的池子份额永远挂在台上）
+    for (const p of this.itemBench) if (p) all.push(p);
+    for (const p of this.itemTemp) if (p) all.push(p);
     for (const p of all) {
       this.returnCopies(p);
       if (p.kind === 'item') this.releaseItemStock(p);
@@ -79,6 +86,8 @@ export class PlayerRound {
     this.board.clear();
     this.hand.fill(null);
     this.temp.fill(null);
+    this.itemBench.fill(null);
+    this.itemTemp.length = 0;
     this._tempDue.clear();
     this.offers = [];
     this.bounties = [];
@@ -95,6 +104,10 @@ export class PlayerRound {
     this._liftOutOfRange();
     // a free regular hand slot pulls a temp piece in (PRTS 卫戍协议/帮助 §手牌区 "常规手牌区出现空位时自动移入")
     this._fillHandFromTemp();
+    // act3 的装备整备区同一条规则（docs/META.md §「装备整备区」、PlayerState.js 的那段注释、public/js/ui/itemBench.js
+    // 都把这条写成「每次 recompute 把队列移进空格」）—— 但这里一直漏了调用，于是销毁 / 装上一件之后溢出队列的
+    // 那件不会补进可见格（test/match/item-bench.test.js 的第 3 条一直红）。
+    this._fillItemBenchFromTemp();
     // the states the last recompute stored: the change since then is reported once (_reportActiveBonds)
     const before = this.bonds;
     this.bonds = computeBonds(this.gd, this);
@@ -209,7 +222,7 @@ export class PlayerRound {
           // backup skill / module — no loadout fields, docs/SIM.md §12)
           u.standIn = true;
         } else {
-          // DESIGN §16: the equipped skill / module (elite only) from the loadout (defaults when absent)
+          // DESIGN §16: the equipped skill / module (elite only) from the loadout (defaults when absent).
           const rec = this.gd.chess(piece.id);
           const lo = this.loadoutFor(rec);
           u.skillIndex = lo.skillIndex;
@@ -264,6 +277,17 @@ export class PlayerRound {
     // and hands the updated totals back on the battle result; `_addCumStats` banks them.
     const indomEmber = indomEmberBonuses(this);
     if (indomEmber) out.indomEmber = indomEmber;
+    // 【圣佑】(业主 2026-11-06「每回合都要重新叠」): the snipe's 累计子弹量 is MATCH-LONG — it rides the same channel as
+    // 不屈余烬 above (battleInput → sim → result → _addCumStats), so a new battle starts from what the player already
+    // spent instead of from zero. Written only for the card's owner and only when it has spent anything, so every other
+    // player's battle input is byte-identical to before.
+    const ammoTotal = sanctuaryAmmoTotalOf(this);
+    if (ammoTotal > 0) out.hexAmmoTotal = ammoTotal;
+    // 策略指令（DESIGN §21.27）：这一场要装到战斗里的指令标记。取的是**组装输入这一刻**的状态 ——
+    // 消解空间要「整备区最右侧干员」，而玩家在休整期里还会继续调位。没有指令的策略不写这个字段，
+    // 所以其余所有玩家的 battleInput 与加指令系统之前逐字节一致。
+    const commands = regimenCommandInput(this);
+    if (commands) out.regimenCommands = commands;
     return out;
   }
 /**
@@ -297,6 +321,11 @@ export class PlayerRound {
         this.dirty();
       }
     }
+    // 【圣佑】的「累计子弹量」(业主 2026-11-06「每回合都要重新叠」): MATCH-LONG like 不屈余烬's totals — the battle starts
+    // from the banked value it was handed (battleInput `hexAmmoTotal`) and hands the new total back, so SET it (a
+    // repeated fold is harmless). This one DOES settle a rule: the snipe's damage is 累计 × 325, so the number must be
+    // the same one the sim fought with — never a second account of it.
+    bankSanctuaryAmmo(this, pp);
     const list = pp && Array.isArray(pp.unitStats) ? pp.unitStats : null;
     if (!list || !list.length) return 0;
     // what the board fields right now: uid → base chess id, and token id → the base chess id of the piece creating it

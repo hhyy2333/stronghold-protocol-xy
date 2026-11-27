@@ -673,6 +673,9 @@ export function resolveProfile(def, kitTrait = null) {
   const p = {
     sub: def.subProf || null,
     attack: 'melee', dmgType: 'phys', projectile: 'none', canHitFly: false, maxTargets: 1,
+    // 严格半径射程（不按格子列表）：null = 按 rangeGrid / rangeKeys 走，与从前一致。
+    // 目前只有从敌人记录派生的莱塔尼亚召唤物会填它（bonds/lethania.js summonKit）。
+    attackRangeRadius: null, strictAttackRange: false,
     hitAllBlocked: false, allInRange: false, splashRadius: 0, splashScale: 1, splashOthersOnly: false,
     groundOnly: false, hits: 1, chain: null, heal: null, priority: null, noAttack: false,
     noAttackUnlessSkill: false, noHeal: false, blockFly: false,

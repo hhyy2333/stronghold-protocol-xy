@@ -152,6 +152,10 @@ for (const [charId, spec] of Object.entries(OPS)) {
   };
   delete entry.spine;
   const rec = manifest.chars[charId] || {};
+  // Snapshot before writing: `rec` IS `manifest.chars[charId]` when the entry exists, so comparing the two afterwards can
+  // only ever say "unchanged" — a fetch-assets rebuild that dropped the *Local / spineLocal metadata was then never
+  // repaired unless the local groups happened to change too (业主 2026-11-11).
+  const before = JSON.stringify(rec);
   rec.avatarLocal = { group: groupKey, name: 'avatar.png' };
   rec.avatarE2Local = { group: groupKey, name: 'avatar_2.png' };
   rec.portraitLocal = { group: groupKey, name: 'portrait_1.png' };
@@ -164,7 +168,7 @@ for (const [charId, spec] of Object.entries(OPS)) {
     const a = manifest.chars[alias];
     if (a && a.spine) rec.spine = JSON.parse(JSON.stringify(a.spine));
   }
-  if (JSON.stringify(manifest.chars[charId]) !== JSON.stringify(rec)) { manifest.chars[charId] = rec; added.chars.push(charId); }
+  if (JSON.stringify(rec) !== before) { manifest.chars[charId] = rec; added.chars.push(charId); }
   // 技能图标：工作坊包 assets/skill/<id>.png → public/assets/skill/<id>.png
   for (const iconId of spec.skills) {
     const file = (spec.iconOf && spec.iconOf[iconId]) || iconId;
