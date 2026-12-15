@@ -21,7 +21,7 @@
 | 了解游戏本体：玩法、编辑器、工坊、装包 | [Stronghold-Protocol-Forge-协议源石版/app/README.md](Stronghold-Protocol-Forge-协议源石版/app/README.md) |
 | 改代码前先读的硬规则 | [Stronghold-Protocol-Forge-协议源石版/app/AGENTS.md](Stronghold-Protocol-Forge-协议源石版/app/AGENTS.md) · [CONTRIBUTING.md](Stronghold-Protocol-Forge-协议源石版/app/CONTRIBUTING.md) |
 | 全部设计文档的索引 | [Stronghold-Protocol-Forge-协议源石版/app/docs/README.md](Stronghold-Protocol-Forge-协议源石版/app/docs/README.md) |
-| 部署与上线 | [05-部署/部署说明.md](05-部署/部署说明.md) · [05-部署/README-上线记录索引.md](05-部署/README-上线记录索引.md) |
+| 部署与上线 | [05-部署/records/部署说明.md](05-部署/records/部署说明.md) · [05-部署/README-上线记录索引.md](05-部署/README-上线记录索引.md) |
 
 当前版本：**0.19.52**，跟随官方 **0.3.3**（[app/shared/constants.js](Stronghold-Protocol-Forge-协议源石版/app/shared/constants.js) 的 `APP_VERSION` / `UPSTREAM_VERSION`；以常量而不是散落在文档里的数字为准）。
 

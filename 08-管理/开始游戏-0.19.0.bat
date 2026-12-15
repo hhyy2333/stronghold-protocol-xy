@@ -25,8 +25,8 @@ set "HERE=%~dp0"
 
 rem ---- locate the game folder (its name has Chinese characters -> glob it) ----
 set "FORGE="
-for /d %%D in ("%HERE%Stronghold-Protocol-Forge-*") do if exist "%%~fD\app\scripts\launch.mjs" set "FORGE=%%~fD"
-if not defined FORGE for /d %%D in ("%HERE%*") do if exist "%%~fD\node\node.exe" set "FORGE=%%~fD"
+for /d %%D in ("%HERE%..\Stronghold-Protocol-Forge-*") do if exist "%%~fD\app\scripts\launch.mjs" set "FORGE=%%~fD"
+if not defined FORGE for /d %%D in ("%HERE%..\*") do if exist "%%~fD\node\node.exe" set "FORGE=%%~fD"
 if not defined FORGE goto :noforge
 if not exist "%FORGE%\app\scripts\launch.mjs" goto :nolauncher
 
@@ -55,8 +55,8 @@ exit /b %CODE%
 :noforge
 echo.
 echo Game folder not found: expected a "Stronghold-Protocol-Forge-*" folder
-echo next to this .bat, containing app\scripts\launch.mjs.
-echo Move this .bat back into the extracted game folder and run it again.
+echo in the folder above this .bat, containing app\scripts\launch.mjs.
+echo Put this .bat back beside the game folder (one level up) and run it again.
 pause
 exit /b 1
 
