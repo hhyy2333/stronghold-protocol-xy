@@ -6,6 +6,9 @@
 > 52 文件 / 104 hunk / +3980 −183 里，一部分与上游 0.2.3 的差异撞车，一部分是设计级改动。
 > 本文记录**逐 hunk 的判定**、**已落地的移植**、**待裁决的设计级改动**，以及**把补丁打到本仓库所需的部署参数**。
 >
+> **路径注记（本检出的现状，不改下文）**：本文写作时点引用的两个 ps100 用例、quickmatch 用例、FINDINGS-100 结论文档、
+> squads 小队编制模块、lobbyFeed 页面，以及 golden 语料目录，**都不在本 checkout**。要复核这里的结论，请在带这些文件的
+> 完整仓上跑；本检出能直接跑的入口在 `test/match/` 与 `test/sim/` 下。
 > **现状补记（业主裁令 2026-10-12，本文正文是当时的历史记录，不追改）**：座位**缺省上限**已由 4 改成 **20**
 > （`DEFAULT_MAX_SEATS`，`SP_MAX_SEATS=N` 可加；`SP_MAX_SEATS=4` 回到官方那一档），而 `MAX_SEATS = 4` 不变。
 > 超容变体的闸门也由「房间容量 > 4」改成「**在场参与者数 > 4**」（`Match.variant`），所以**容量 20、只坐 4 人**
@@ -69,23 +72,23 @@
 
 ### 2.3 新增文件
 
-14 个：`docs/FINDINGS-100.md`（作者实测记录）、`smoke100.mjs` + 8 个 `probe-*.mjs`（压测/探针脚本）、
-`shared/squads.js`（25 小队编制，纯 ESM、与现有代码零冲突，**建议随 §6-A/B 一起落**）、
-`public/js/screens/lobbyFeed.js`、`server/match/player/rules.js`、`server/match/unite100.mjs`。
+14 个：FINDINGS-100 结论文档（作者实测记录）、`smoke100.mjs` + 8 个 `probe-*.mjs`（压测/探针脚本）、
+squads 小队编制模块（25 小队编制，纯 ESM、与现有代码零冲突，**建议随 §6-A/B 一起落**）、
+lobbyFeed 页面、`server/match/player/rules.js`、`server/match/unite100.mjs`。
 
 **未落**：探针与 `smoke100.mjs` 是一次性诊断工具，放仓库外 `_up/sp100/` 更合适；
-`shared/squads.js` / `rules.js` / `unite100.mjs` 只有与 §6-A/B 同时落才有意义。
-（`docs/FINDINGS-100.md` 520 行是作者的结论文档，可作参考材料放 `_up/sp100/`。）
+squads 小队编制模块 / `rules.js` / `unite100.mjs` 只有与 §6-A/B 同时落才有意义。
+（FINDINGS-100 结论文档 520 行是作者的结论文档，可作参考材料放 `_up/sp100/`。）
 
 ## 3. 已移植清单（5 项）
 
 | # | 文件 | 改了什么 | 为什么 | 测试 |
 |---|---|---|---|---|
-| 1 | `shared/constants.js`、`shared/protocol.js`、`server/lobby.js`、`server/matchmaking.js` | 新增纯函数 `maxSeatsFrom(env)`；`MAX_SEATS` **保持 4**；`LOBBY_DEFAULTS.maxSeats = maxSeatsFrom(process.env)`；`Room(code,mode,diff,now,seatCap)` 按 `seatCap` 建座位；`room.removeBot`/`room.kick` 的座位上界由 `MAX_SEATS` 改为同一来源 `SEAT_CAP`；matchmaking 队列上限跟随 `lobby.opts.maxSeats` | 补丁把 `MAX_SEATS` 写死 100；本仓库 `test/quickmatch.test.js` 硬断言 `MAX_SEATS === 4`，且「≤4 座行为不变」要求默认不动。做成**可配置**（`SP_MAX_SEATS`）既满足 100 人部署，又不动默认 | `test/ps100-migration.test.js` §1（4 项） |
-| 2 | `server/sim/constants.js`、`server/sim/battle/spawns.js` | 新增 `MAX_ALIVE_ENEMIES_PER_PLAYER`（**等于** `MAX_ALIVE_ENEMIES`）与 `aliveEnemyCap(players) = 每玩家额度 × players`；`spawnEnemy` 的两处守卫与 `_queueSpawn` 改用 `aliveEnemyCap(this.players.length)` | 补丁写 `max(600, 1500×n)`，那会让**单玩家**的上限变成 1500，而 `test/sim/robustness.test.js:189` 硬断言单玩家时 `aliveEnemies().length === MAX_ALIVE_ENEMIES`（600）。改成「每玩家 600」：`n=1` 时**逐字节等于 600**，只有多玩家共享战场（联防）才放宽 | `test/ps100-migration.test.js` §2（2 项）+ `test/sim/robustness.test.js` 35/35 |
-| 3 | `server/match/gamedata.js`、`server/match/finalAssault.js`、`server/match/Match.js` | `bossPoolShareOf(..., seatCap = MAX_SEATS)`，`aliveFull` 上限由 `max(aliveFull, seatCap)` 决定；`GameData` 增加 `this.seatCap`；`Match` 由 `opts.seatCap`/`opts.seats.length` 推座位数并传下去 | 补丁的根因修复：`Math.min(32, 4)` 把 32 人的血池夹成 4 人份（`aliveFull = 4` 是 4 人房标定值）。`seatCap = 4` 时 `alive ≤ 4`，**逐字节等价**；100 人房不再被夹 | `test/ps100-migration.test.js` §3（3 项）+ `test/match/boss-hp-scaling.test.js`、`finalAssault.test.js`、`playtest6-bosspool.test.js` 25/25 |
-| 4 | `server/match/match/infra.js`、`server/match/match/prep.js`、`server/match/audit.js` | 新增 `hasReadyableHuman`（有能按 Ready 的真人吗）/ `prepFallbackGuard` / `prepUntimed`；`prepDeadlineSeconds()` 成为**唯一定义**：`isSolo → 不限时`；回合声明了 `prepTime → 它`；**否则仅独狼同盟房退到官方 `timers.infoCheck`（25 s）**；`prep.js` 与 `audit.js` 都读它 | 纯收益修复：`maybeEndPrep` 要求「所有存活座位都 ready」，而独狼（1 真人 + N AI）在同盟房里 `soloUntimed = true` ⇒ **准备阶段没有任何闹钟** ⇒ 那个人不按 Ready 就**永远卡死**。**首版曾把兜底时限套在所有 `prepUntimed` 情形，导致零延迟时序移动、`verification-slices` 回归；已收窄为只作用于独狼房**（详见 §5） | `test/ps100-migration.test.js` §5（4 项）+ `test/match/draft.test.js` 8/8 + `test/match/verification-slices.test.js` 11/11 |
-| 5 (D) | `server/lobby.js`（`toState`）、`public/js/screens/room.js`（`normalizeSeats` + 网格类名）、`public/css/screens/room.css`（`.seats--dense`） | `room.state` 在**容量 ≠ `MAX_SEATS` 时**才多带一个 `seatCap`；客户端按**这个**值把座位卡补到容量（缺省/垃圾值仍是 4，且**上限 256** 防呆）；`room.js` 只在 `> MAX_SEATS` 时加 `seats--dense`，CSS 把网格改成 `auto-fill` 换行 + 纵向滚动、并把 100 张卡的入场错峰由 60 ms 降到 6 ms | 补丁原版**无条件**改 `.seats` 的列宽/行高与 `animation-delay`，那会连 1–4 座房的版式一起改掉。这里全部**限定在超容量房间**：4 座房既没有 `seatCap` 键、也没有 `seats--dense` 类，版式与今天逐字节相同 | `test/ps100-migration.test.js` §1（D 2 项）+ `test/client-static.test.js` 390/390 |
+| 1 | `shared/constants.js`、`shared/protocol.js`、`server/lobby.js`、`server/matchmaking.js` | 新增纯函数 `maxSeatsFrom(env)`；`MAX_SEATS` **保持 4**；`LOBBY_DEFAULTS.maxSeats = maxSeatsFrom(process.env)`；`Room(code,mode,diff,now,seatCap)` 按 `seatCap` 建座位；`room.removeBot`/`room.kick` 的座位上界由 `MAX_SEATS` 改为同一来源 `SEAT_CAP`；matchmaking 队列上限跟随 `lobby.opts.maxSeats` | 补丁把 `MAX_SEATS` 写死 100；本仓库 quickmatch 用例 硬断言 `MAX_SEATS === 4`，且「≤4 座行为不变」要求默认不动。做成**可配置**（`SP_MAX_SEATS`）既满足 100 人部署，又不动默认 | ps100-migration 用例 §1（4 项） |
+| 2 | `server/sim/constants.js`、`server/sim/battle/spawns.js` | 新增 `MAX_ALIVE_ENEMIES_PER_PLAYER`（**等于** `MAX_ALIVE_ENEMIES`）与 `aliveEnemyCap(players) = 每玩家额度 × players`；`spawnEnemy` 的两处守卫与 `_queueSpawn` 改用 `aliveEnemyCap(this.players.length)` | 补丁写 `max(600, 1500×n)`，那会让**单玩家**的上限变成 1500，而 `test/sim/robustness.test.js:189` 硬断言单玩家时 `aliveEnemies().length === MAX_ALIVE_ENEMIES`（600）。改成「每玩家 600」：`n=1` 时**逐字节等于 600**，只有多玩家共享战场（联防）才放宽 | ps100-migration 用例 §2（2 项）+ `test/sim/robustness.test.js` 35/35 |
+| 3 | `server/match/gamedata.js`、`server/match/finalAssault.js`、`server/match/Match.js` | `bossPoolShareOf(..., seatCap = MAX_SEATS)`，`aliveFull` 上限由 `max(aliveFull, seatCap)` 决定；`GameData` 增加 `this.seatCap`；`Match` 由 `opts.seatCap`/`opts.seats.length` 推座位数并传下去 | 补丁的根因修复：`Math.min(32, 4)` 把 32 人的血池夹成 4 人份（`aliveFull = 4` 是 4 人房标定值）。`seatCap = 4` 时 `alive ≤ 4`，**逐字节等价**；100 人房不再被夹 | ps100-migration 用例 §3（3 项）+ `test/match/boss-hp-scaling.test.js`、`finalAssault.test.js`、`playtest6-bosspool.test.js` 25/25 |
+| 4 | `server/match/match/infra.js`、`server/match/match/prep.js`、`server/match/audit.js` | 新增 `hasReadyableHuman`（有能按 Ready 的真人吗）/ `prepFallbackGuard` / `prepUntimed`；`prepDeadlineSeconds()` 成为**唯一定义**：`isSolo → 不限时`；回合声明了 `prepTime → 它`；**否则仅独狼同盟房退到官方 `timers.infoCheck`（25 s）**；`prep.js` 与 `audit.js` 都读它 | 纯收益修复：`maybeEndPrep` 要求「所有存活座位都 ready」，而独狼（1 真人 + N AI）在同盟房里 `soloUntimed = true` ⇒ **准备阶段没有任何闹钟** ⇒ 那个人不按 Ready 就**永远卡死**。**首版曾把兜底时限套在所有 `prepUntimed` 情形，导致零延迟时序移动、`verification-slices` 回归；已收窄为只作用于独狼房**（详见 §5） | ps100-migration 用例 §5（4 项）+ `test/match/draft.test.js` 8/8 + `test/match/verification-slices.test.js` 11/11 |
+| 5 (D) | `server/lobby.js`（`toState`）、`public/js/screens/room.js`（`normalizeSeats` + 网格类名）、`public/css/screens/room.css`（`.seats--dense`） | `room.state` 在**容量 ≠ `MAX_SEATS` 时**才多带一个 `seatCap`；客户端按**这个**值把座位卡补到容量（缺省/垃圾值仍是 4，且**上限 256** 防呆）；`room.js` 只在 `> MAX_SEATS` 时加 `seats--dense`，CSS 把网格改成 `auto-fill` 换行 + 纵向滚动、并把 100 张卡的入场错峰由 60 ms 降到 6 ms | 补丁原版**无条件**改 `.seats` 的列宽/行高与 `animation-delay`，那会连 1–4 座房的版式一起改掉。这里全部**限定在超容量房间**：4 座房既没有 `seatCap` 键、也没有 `seats--dense` 类，版式与今天逐字节相同 | ps100-migration 用例 §1（D 2 项）+ `test/client-static.test.js` 390/390 |
 
 **未采用**（记录判定）：
 - 探针脚本与 `smoke100.mjs`（一次性诊断工具，放仓库外 `_up/sp100/`）。
@@ -97,17 +100,17 @@
 
 ## 4. 「≤ 4 座行为不变」的证据
 
-1. **黄金结果逐字节不变**：`GOLDEN_FULL=1 node --test test/golden.test.js` → **9/9 通过**（改前改后各跑一次，
+1. **黄金结果逐字节不变**：`GOLDEN_FULL=1 node --test test/golden.test.js` → **9/9 通过**（改前改后各跑一次；`test/golden.test.js` 在本 checkout 里，它读的那份语料不在，要跑得在带它的完整仓上，见 `docs/history/0.3.3.md` §40.5）
    同一 9 项）。黄金摘要包含 `bossHpLeft`、`unspawned`、`enemies` 计数——正是 §3.2/§3.3 会碰到的字段，
    而摘要**不含任何 timer/deadline**，所以 §3.4 的闹钟改动在结构上不可能移动摘要。
 2. **`aliveEnemyCap(1) = 600`**：`server/match/match/combat.js` 给**每个玩家各建一张单人战场**
    （`players: [ps.playerId]`），所以 ≤4 座的每张普通战场都取 `n=1`；`test/sim/robustness.test.js` 35/35
    （其中 189 行就是「单玩家上限 = `MAX_ALIVE_ENEMIES`」）。唯一的多玩家战场是联防（≤2 helper），
    `600×2 = 1200` 仍高于实测峰值。
-3. **`bossPoolShareOf` 对 ≤4 座逐点等价**：`test/ps100-migration.test.js` 用**迁移前的公式原样**做期望值，
+3. **`bossPoolShareOf` 对 ≤4 座逐点等价**：ps100-migration 用例 用**迁移前的公式原样**做期望值，
    对 `seatCap ∈ {未传,1,2,3,4}` × `alive ∈ 1..8` 全等；`seatCap` 未传时等于旧的 4 人上限。
-4. **`MAX_SEATS` 仍是 4**：`test/quickmatch.test.js:443` 原样通过；座位校验在默认环境下仍是「0–3 合法，
-   4 起拒绝」（`test/ps100-migration.test.js` §1 断言了这两侧）。
+4. **`MAX_SEATS` 仍是 4**：quickmatch 用例第 443 行 原样通过；座位校验在默认环境下仍是「0–3 合法，
+   4 起拒绝」（ps100-migration 用例 §1 断言了这两侧）。
 5. **独狼闹钟只加在准备阶段**：solo 的准备阶段仍 `deadline = 0`、无 timer（§5 测试第 2 项）；
    `INFO_CHECK` / `BAND_DRAFT` / `SP_DRAFT` 仍走 `soloUntimed`，逐条断言未动。
 6. **隔离验证**（因为工作树里有 4 个并行子 agent 在改）：在 `git worktree` 的**干净 HEAD** 上只叠加本文
@@ -129,7 +132,7 @@
 3. **`SP_COMBAT=server` 硬拒绝启动（补丁 `server/index.js` h2）— 未落**：部署策略，非玩法，需业主定。
 4. **第二条被修订的既有决定**：`test/match/verification-slices.test.js` 里「抽样校验保留被接受结果」那条断言，
    原文读 `m.lastResults`（**每回合重建的 Map**），它**只有靠上面的死锁把比赛卡在回合 1 才可能成立**。
-   已改到**该场已接受的结果对象**（`f.result`，跨回合不被清空）上，并在 `test/ps100-migration.test.js` §5 新增
+   已改到**该场已接受的结果对象**（`f.result`，跨回合不被清空）上，并在 ps100-migration 用例 §5 新增
    **正向断言**「独狼同盟房必须有准备时限」把死锁的消失钉死。mutation 复核：把准备修复换回迁移前表达式，
    **只有这条正向断言变红**（`_up/sp100/mutation-check.mjs`），还原后逐字节通过。
 2. **`test/match/draft.test.js` 的既有断言被我改了（加强，未放松）**。
@@ -175,7 +178,7 @@
 - 改动前的文件备份：`_up/sp100/preimage/`（38 个文件）
 - 本次探针：`_up/sp100/probe-prep-deadlock.mjs`（死锁，改前/改后）、`probe-enemycap.mjs`、
   `probe-bosspool.mjs`、`probe-spdraft-solo*.mjs`
-- 本仓库回归测试：`test/ps100-migration.test.js`
+- 本仓库回归测试：ps100-migration 用例
 
 ## 9. 验证结果（实测原始输出）
 
@@ -186,9 +189,9 @@
 
 | 命令 | 结果 |
 |---|---|
-| `GOLDEN_FULL=1 node --test test/golden.test.js` | **9/9 pass, 0 fail**（41.6 s） |
+| `GOLDEN_FULL=1 node --test test/golden.test.js` | **9/9 pass, 0 fail**（41.6 s；这一行是当年的结果，那份语料不在本 checkout） |
 | `node --test test/docs-consistency.test.js test/docs-paths.test.js` | **31/31 pass, 0 fail** |
-| `node --test test/ps100-migration.test.js` | **12/12 pass, 0 fail** |
+| ps100-migration 用例（见页首注记：本 checkout 不带） | **12/12 pass, 0 fail** |
 | `node --test test/match/draft.test.js` | **8/8 pass, 0 fail** |
 | `node --test test/sim/robustness.test.js` | **35/35 pass, 0 fail** |
 | `node --test test/match/boss-hp-scaling.test.js test/match/finalAssault.test.js test/match/playtest6-bosspool.test.js` | **25/25 pass, 0 fail** |
@@ -230,7 +233,7 @@
   同一条语句、同一个对象，不是「新代码但结果相同」。`invariants.js` 的守恒式必须**同时**支持两种口径
   （全局 / 每玩家），所以它需要门控而不是替换。
 - **客户端**：**不需要**。牌库口径是服务端的权威数据，客户端只读商店帧与手牌。
-- **golden**：**开启时才可能移动**。`test/golden/matches.json` 里带商店抽取的场景（`coop2-*`、`diy` 场景）
+- **golden**：**开启时才可能移动**。当年语料里 matches 那份带商店抽取的场景（`coop2-*`、`diy` 场景；该语料不在本 checkout）
   在开启后必然变；**≤4 座关掉 ⇒ 0 移动（必须由 `GOLDEN_FULL=1` 验证）**。
 
 ### B 机变按小队
@@ -300,8 +303,8 @@
 
 | 命令 | 结果 |
 |---|---|
-| `node --test test/ps100-variant-ac.test.js` | **19/19 pass, 0 fail**（门控开/关两个方向、每玩家守恒活着、单小队战场逐项相等、阶段 2 真跑、harness 双口径都不丢牙齿） |
-| `node --test test/ps100-variant-ac.test.js test/ps100-migration.test.js` | **39/39 pass, 0 fail** |
+| ps100-variant-ac 用例（同上） | **19/19 pass, 0 fail**（门控开/关两个方向、每玩家守恒活着、单小队战场逐项相等、阶段 2 真跑、harness 双口径都不丢牙齿） |
+| ps100-variant-ac + ps100-migration 两个用例（同上） | **39/39 pass, 0 fail** |
 | `node --test test/match/*.test.js`（103 文件） | **777 tests / 773 pass / 4 fail** —— 4 条红的归属见 §11.4 第 3 项（`fuzz` 已由 §11.4 第 1 项的修复转绿） |
 | `node --test test/match/unitedown.test.js` | **3/3 pass, 0 fail**（关掉时走旧分支的既有回归） |
 | `node --test test/docs-consistency.test.js test/docs-paths.test.js` | **31/31 pass, 0 fail** |
@@ -311,7 +314,7 @@
 2. **同一条守恒式**：关掉时房间级 `left + Σheld != cap` 仍会报；打开时该式不再对 `m.pool` 生效，改为每玩家。
 3. **同一张战场**：4 座（关）与 8 座（开、单小队）在同一脚本下产出**同一个 field id `u`、同一个 seed、同一份
    players/spawns/waveId/rect**；且 1 helper 时 `waveId = act1autochess_escaped_single`、2 helper 时
-   `act1autochess_escaped_multi` —— 正是 `test/golden/fields.json` 的 `unite-1`/`unite-2`。
+   `act1autochess_escaped_multi` —— 正是当年语料里 fields 那份的 `unite-1`/`unite-2`（该语料不在本 checkout）。
 
 ### 11.4 收尾（授权后补齐，业主第二次裁决）
 
@@ -320,12 +323,12 @@
    fuzz 造房最多 `3 humans + 2 bots = 5 座`（`fuzz.test.js:49-50`）⇒ A 打开 ⇒ 旧房间级式误报。
    已改成**双口径**：`m.seatCap ≤ MAX_SEATS` 逐字保留房间级三行；`> MAX_SEATS` 改为逐玩家对 `ps._ownPool` 查同一条
    守恒式（`left` 上界、`own.left(base)` 非负投影、`left + Σheld == cap`、非池棋子份数 0），并保留目录的 `left ≤ cap`。
-   **只加强不放松**：`test/ps100-variant-ac.test.js` 新增一条「两种模式都不丢牙齿」的断言 —— 关掉时把共享池扣 1 仍被抓、
+   **只加强不放松**：ps100-variant-ac 用例 新增一条「两种模式都不丢牙齿」的断言 —— 关掉时把共享池扣 1 仍被抓、
    打开时把某玩家自己的池扣 1 仍被抓、干净状态两边都过。证据：`_up/sp100/ac/probe-fuzz-attribution.mjs`。
 2. **每一处「取份数」都走 `PlayerState.poolOf`（补齐）**：`test/match/harness.js` 的 `give()`、`match/phases.js` 的
    `grantDirectToHand`（编辑器 `SP_PLAYTEST`/`SP_DIRECT_TO_HAND` 试玩发牌）都改成 `ps.poolOf(base).take(...)`。
    关掉时 `poolOf` **就是 `m.pool` 本身**（同一对象、同一语句 ⇒ 逐字节相同）；打开时才落到该玩家自己的池。
-   两条断言在 `test/ps100-variant-ac.test.js`（「EVERY copy source follows poolOf」）：关时 `give()` 仍扣共享池、
+   两条断言在 ps100-variant-ac 用例（「EVERY copy source follows poolOf」）：关时 `give()` 仍扣共享池、
    开时扣本人池且目录**一份不少**、`grantDirectToHand` 同样。
 3. **`test/match/` 剩下的 4 条红，全部不是本刀**（隔离树对照 + 断言内容 + 逐文件 `git diff --no-index` 定位）：
    - `bot.test.js:276`「single-human co-op is untimed」：**隔离树里也红** ⇒ **上一刀 SP100 的遗漏**（他们改了
@@ -343,13 +346,13 @@
      「Final Assault: boss b.progress …」1 条。三次改后**逐字节还原**（文件哈希相同）。
 4. **B（机变按小队）一行未动**：`m.sp` 仍是一个对象（`spDraft.js:29 this.sp = { ...draft, order, idx, picks, taken, untimed, turnDeadline }`）、
    `views.js:111 v.sp` 照旧、`public/**` 未碰。按 §10-B 单列一期。
-5. **`shared/squads.js` 未建**：小队编制内联在 `server/match/unite100.mjs`（本刀文件面只到 `server/match/**`）。
+5. **squads 小队编制模块 未建**：小队编制内联在 `server/match/unite100.mjs`（本刀文件面只到 `server/match/**`）。
 6. **阶段 2 ticker 复用既有 i18n 键**（补丁原文是一句新 key）：`public/i18n/*` 不在本刀文件面内。
-   ⇒ **待办（未做）：阶段 2 ticker 需要专属四语文案**（排进 i18n 那一波）。
+   ⇒ **待办（未做）：阶段 2 ticker 需要专属文案** —— 写中文一次即可；语言包已冻结（docs/I18N.md §5），不再排「四语」那一波。
 7. **`config.unite.relayBattlefield` 走默认 true（`!== false`）**：`data/*.json` 是**生成物**，由 `tools/build-data.mjs`
    产出 ⇒ **这个键应由生成器写进 `data/config.json`**（另排一刀给生成器，本刀不手改 data）。
 8. **`_uniteOpts` 的 seed 只在多战场时加 `:<fieldId>`**：补丁对所有情况都加，那会移动 `unite-1`/`unite-2` 的种子。
-9. `test/golden/**` 未跑也未改（golden 由另一波独占）。A/C 在 ≥5 座时**会**移动 `matches.json` 里带商店抽取 /
+9. golden 语料未跑也未改（golden 由另一波独占；那份语料不在本 checkout）。A/C 在 ≥5 座时**会**移动 `matches.json` 里带商店抽取 /
    `UNITE@Rn` 的场景 —— 那是开启后的预期，需要 golden 那一波在切换默认值前决定。
 
 ### 11.5 本刀造成的可观察变化（一次看全）

@@ -30,7 +30,7 @@ node scripts/make-windows-bundle.mjs --node-version v22.23.3 --sha256 <64 位十
 ```
 
 `--out` 请给一个**专用目录**（像上面那样指到某个父目录下的子目录）。加 `--force` 时只会删掉两种情况：
-目录是空的，或者里面就是上一次打的便携包（包根有 `README-开箱即用.md` 和 `app\`）。
+目录是空的，或者里面就是上一次打的便携包（包根有 `README-开箱即用.md` 和 `app\` —— 那个 README 由 `scripts/make-windows-bundle.mjs` 现生成，本 checkout 里没有这个文件）。
 其余情况一律拒绝并提示 —— 免得手滑把 `--out` 指到仓库、桌面或者其它有东西的目录上，`--force` 就把它们删了。
 指向仓库本身或仓库的上级目录时更是在第一步就被挡下来。
 
@@ -52,7 +52,7 @@ app\                     游戏本体：代码 + 生产依赖 + public（全部�
 启动游戏.bat             app\scripts\launch.mjs --no-setup
 启动编辑器.bat           app\tools\workshop-editor.mjs --open（工坊编辑器 = 本仓库存在的理由）
 安装工坊包.bat           把一个包 .zip 拖到这个文件上即装好（app\tools\workshop-pack.mjs import）
-README-开箱即用.md       给玩家看的说明（含非官方 / 严禁盈利 / 素材版权声明）
+README-开箱即用.md       给玩家看的说明（含非官方 / 严禁盈利 / 素材版权声明）—— 由 scripts/make-windows-bundle.mjs 生成，不在本 checkout
 LICENSE / NOTICE.md / THIRD-PARTY-NOTICES.md
 ```
 
@@ -97,7 +97,7 @@ node scripts/make-update-package.mjs --bundle <上面那个目录> --from <上�
 ## 3. 包里放了什么、没放什么
 
 `app\` 的文件清单来自 **`git ls-files`**，不是手写的跳过表。因此被 `.gitignore` 挡在版本库外的本机文件
-（`.env`、`.venv*`、`.claude/`、`scripts/service.env.cmd` …）**天然进不了包** ——
+（`.env`、`.venv*`、`.claude/`、操作系统本机那份 service.env.cmd 分段配置…；这一串都在 `.gitignore` 里，本 checkout 也就没有后面那个文件）**天然进不了包** ——
 它们里面可能有密钥或本机路径，旧实现用一张窄表整树复制，漏一项就是把它打进别人下载的压缩包。
 
 ⚠️ **同一句话的另一面**：清单来自**已提交的树**，而内容是从**工作区磁盘**逐个 `copyFile` 的。两者只有在
@@ -137,13 +137,13 @@ zip 没有任何对应关系，复用就等于把坏文件发出去；系统临�
 Linux 上是这一档）→ Windows 自带的 `Expand-Archive`。
 
 关于 `--out` 与 `--force`：`--out` 指向**仓库本身或它的上级目录**时直接拒绝；即使指到别处，`--force` 也只会在
-「目录是空的」或「里面就是上一次打的便携包（包根有 `README-开箱即用.md` 和 `app\`）」时才删除，
+「目录是空的」或「里面就是上一次打的便携包（包根有 `README-开箱即用.md` 和 `app\`）」时才删除（这两个标记由 `scripts/make-windows-bundle.mjs` 的 `BUNDLE_MARKERS` 判定），
 其它情况一律拒绝并不动那个目录 —— 路径比较挡不住大小写、符号链接、8.3 短名这些花样，所以规则是反着写的：
 只有能确认「这就是上次的产物」才动手。
 
 ## 4. 授权（发出去之前请确认你同意）
 
-便携包把整个游戏原样带给别人，所以包根会带上本项目的声明文件，包内 `README-开箱即用.md` 也完整重复了一遍：
+便携包把整个游戏原样带给别人，所以包根会带上本项目的声明文件，包内 `README-开箱即用.md`（`scripts/make-windows-bundle.mjs` 的 `bundleReadme()` 生成，本 checkout 不带这个文件）也完整重复了一遍：
 
 > [!IMPORTANT]
 > - 本项目是玩家自制的**非官方同人作品**，与上海鹰角网络科技有限公司（Hypergryph）、Yostar 及其关联方**没有任何关系**，未获其授权或认可。
@@ -174,7 +174,7 @@ Linux 上是这一档）→ Windows 自带的 `Expand-Archive`。
 * 便携包里的 `node.exe` 来自 nodejs.org 官方发行版，**按仓库里钉死的 sha256 校验**后才复制，未做任何修改；
   同时取出同一个归档里的 `LICENSE` 作为 `node\LICENSE-node.txt` 一起发出去。
 * `app\` 里只有版本库跟踪的文件 + 生产依赖 + 素材 + 3D 棋盘清单，被 `.gitignore` 排除的本机文件
-  （`.env`、`.claude/`、`scripts/service.env.cmd` 等）不会进包。
+  （`.env`、`.claude/`、本机那份 `service.env.cmd` 等，`.gitignore` 里逐条列着）不会进包。
 * 游戏不写注册表、不装服务；`启动游戏.bat` 内容只有几行（切到 UTF-8 代码页 → 找 `node\node.exe` →
   跑 `app\scripts\launch.mjs --no-setup`）。
 * 想做成随开机启动的 Windows 服务，用仓库自带的 `scripts/install-service-windows.ps1`（面向整合包/源码部署，见 [DEPLOY.md](DEPLOY.md)）。

@@ -239,7 +239,7 @@ export function hexIds() {
 
 /**
  * Spec keys of a player hex whose mechanic acts INSIDE a battle without carrying a `effect.battle` passive (the third
- * batch's conditional passives, DESIGN §29.7). The engine's EffectRef `battle` field only ever mirrored
+ * batch's conditional passives, docs/META.md 协议源石). The engine's EffectRef `battle` field only ever mirrored
  * `params.battle`, so a ref whose only battle part is one of these was built with `battle: false` and then dropped by
  * `player/round.js battleInput` — the whole mechanic silently never ran. `install()` reads these:
  *
@@ -790,11 +790,11 @@ function applySpec(ctx, spec, hex = null, hook = '') {
       const tier = ctx.counter('bondaddon:visi:disc');
       const p = bondBuff(ctx, 'visiShip', 'bond_multi_layer_char_goods_price_bond_discount');
       const disc = Number(p.discount) || 0;
-      let reached = tier >= 2;
-      if (!reached && tier === 1) {
-        const rec = ctx.chessRecord(ev.slot && ev.slot.id);
-        reached = !!(rec && Array.isArray(rec.bonds) && rec.bonds.includes(p.bond || 'visiShip'));
-      }
+      // act3（2026-11-15）：150 层是「【远见】干员**额外**再 -1」，作用域始终是【远见】干员自己 —— 所以**每一档**
+      // 都要先确认买的是远见干员；act2 那条「tier ≥ 2 时所有干员都 -1」已作废（bonds/addon/meta.js onPrice 同步改了）。
+      // 不改这里的话，tier 2 下一笔**没拿到任何折扣**的非远见购买会被白白扣 1 点生命。
+      const rec = ctx.chessRecord(ev.slot && ev.slot.id);
+      const reached = tier > 0 && !!(rec && Array.isArray(rec.bonds) && rec.bonds.includes(p.bond || 'visiShip'));
       if (disc > 0 && reached) { ctx.spendLp(spec.foresightDebt.lp); did = true; }
     }
   }
@@ -1320,7 +1320,7 @@ export const DEBT_HANDLER = Object.freeze({
  */
 export function install(battle) {
   // The ENEMY side first: a field with no player hexes still has to run the enemy's verb cards, and install() returns
-  // early below when neither side owns anything (DESIGN §29.10).
+  // early below when neither side owns anything (docs/META.md 协议源石).
   installEnemyVerbs(battle);
   // The fifth batch's four scripts (server/sim/content/hexcards/**): they read the same effect refs the block below
   // scans, but through the shared hook bundle, and they register their own handlers. Dispatched here, before the early
@@ -1434,23 +1434,34 @@ export function install(battle) {
   // `layerGain` hook) or the bond's own 999 cap apply on top, exactly as they do for every other layer source. Counting
   // the landed amount instead would make those multipliers eat this card's own budget and stop it short of 40.
   // Without the key (an old save / a hand-built ref) the card stays uncapped, exactly as before.
+  //
+  // ONE HANDLER PER COPY (业主 2026-11-20「第一种」): 策略「管理员」/ 复制 own a SECOND ref of the same card
+  // (`hex:<id>#<copySeq>`, server/match/hextech.js addHexRef) and the owner's ruling is that a copied card is worth
+  // two — the same reading as the 2026-10-24「全改掉」 that made every `passiveBuff` card stack per copy
+  // (`passivePerCopyHex`, test/sim/passive-copy-stacking.test.js). This card is a HANDLER, not a passive, so it needs
+  // its own loop: one `skillStart` listener and one `spent` tally per ref ⇒ two copies pay 2 layers per opening and
+  // each copy keeps its own 40-layer budget (80 for the bond together), which is the literal reading of the card text
+  // 「每个盟约最多通过此效果叠加 40 层」 — per CARD, not per bond.
   for (const pid of ownersOf('hex_skillflow')) {
     const spec = specOf(pid, 'hex_skillflow', 'skillFlow');
     const layers = countOf(spec.layers, 1);
     const perBond = Number.isFinite(Number(spec.maxLayersPerBond)) && Number(spec.maxLayersPerBond) > 0
       ? Math.trunc(Number(spec.maxLayersPerBond)) : Infinity;
-    const spent = new Map();
-    battle.on('skillStart', ({ unit }) => {
-      if (!unit || unit.kind !== 'op' || unit.side !== 'ally' || unit.ownerId !== pid) return;
-      for (const bondId of unitBonds(unit)) {
-        if (!bondActive(battle, pid, bondId)) continue;
-        const room = perBond - (spent.get(bondId) || 0);
-        if (!(room > 0)) continue;
-        const want = Math.min(layers, room);
-        spent.set(bondId, (spent.get(bondId) || 0) + want);
-        battle.addLayers(pid, bondId, want, 'hex');
-      }
-    });
+    const copies = Math.max(1, hexCopiesOf(battle, pid, 'hex_skillflow'));
+    for (let c = 0; c < copies; c++) {
+      const spent = new Map();
+      battle.on('skillStart', ({ unit }) => {
+        if (!unit || unit.kind !== 'op' || unit.side !== 'ally' || unit.ownerId !== pid) return;
+        for (const bondId of unitBonds(unit)) {
+          if (!bondActive(battle, pid, bondId)) continue;
+          const room = perBond - (spent.get(bondId) || 0);
+          if (!(room > 0)) continue;
+          const want = Math.min(layers, room);
+          spent.set(bondId, (spent.get(bondId) || 0) + want);
+          battle.addLayers(pid, bondId, want, 'hex');
+        }
+      });
+    }
   }
 
   // ---- 装甲破坏: any allied physical hit shreds 20 DEF off that enemy, stacking for the battle ----
@@ -1976,7 +1987,7 @@ export function hexCapOf(playerInput) {
   return 0;
 }
 
-// ---- enemy verbs (DESIGN §29.10) -----------------------------------------------------------------------------------
+// ---- enemy verbs (docs/META.md 协议源石) -----------------------------------------------------------------------------------
 //
 // Until the fourth batch an enemy hex could only carry `mods` (the seven wave numbers), so every enemy card read as
 // "a bit more HP / ATK / speed". A **verb** card names a script here instead. The ids arrive on `flags.enemyHexIds`

@@ -24,8 +24,8 @@ rooms) and a deterministic battle sim shared by the server and the browser. It a
    - [server/sim/content/kits/README.md](server/sim/content/kits/README.md) — operator kits.
 4. [docs/README.md](docs/README.md) — the index of everything under `docs/` (which file answers which question).
    [docs/SYNC-POINTS.md](docs/SYNC-POINTS.md) — **read this before adding anything**: a `C2S` intent, a `behaviour`
-   switch, a `pack.json` field, a `client.panels` slot, an i18n entry. It lists every place that has to change together,
-   what fails **silently** if you miss one, and the test that catches it.
+   switch, a `pack.json` field, a `client.panels` slot, a player-facing string. It lists every place that has to change
+   together, what fails **silently** if you miss one, and the test that catches it.
 5. [docs/DEPLOY-SERVER.md](docs/DEPLOY-SERVER.md) — running the server-only distribution.
    [docs/UPSTREAM-PR-LEDGER.md](docs/UPSTREAM-PR-LEDGER.md) — what we sent upstream, and what came back.
    [docs/ENGINE-COMPAT-STARDUST-AUDIT.md](docs/ENGINE-COMPAT-STARDUST-AUDIT.md) — the Forge / Stardust compatibility
@@ -44,8 +44,8 @@ rooms) and a deterministic battle sim shared by the server and the browser. It a
   ([test/golden/README.md](test/golden/README.md)).
 - **Generated data.** Never hand-edit `data/*.json`: change `tools/build-data.mjs` and regenerate.
 - **No game art in git.** `public/assets/` is ignored; never commit extracted or downloaded game files.
-- **Interface strings** go through `t('…')`, with entries in every pack under `public/i18n/`
-  (`node tools/i18n.mjs check --all --strict`).
+- **Interface strings** go through `t('…')` and are written **once, in Simplified Chinese** — no translation is
+  owed to any pack under `public/i18n/` (the four shipped packs are frozen; docs/I18N.md §5).
 - **Docs follow the code.** A rule change updates `docs/design/`, the current `docs/history/` file and the reference
   docs; run `node --test test/docs-consistency.test.js test/docs-paths.test.js`.
 - **Section numbers.** `docs/DESIGN.md` is the index, and it is the only map from a section to its file. Our numbering

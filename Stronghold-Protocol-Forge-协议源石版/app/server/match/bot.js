@@ -1416,7 +1416,8 @@ function takeOffers(m, ps) {
       if (sc > bestS) { bestS = sc; best = i; }
     });
     if (best < 0) break;
-    if (freeSlot(ps.hand) < 0) sellWeakestHand(m, ps, { keepPairs: false });
+    // act3：装备奖励进装备整备区（itemBench / itemTemp），不占干员手牌 ⇒ 只有干员奖励才需要腾手牌
+    if (offer.slots[best].kind !== 'item' && freeSlot(ps.hand) < 0) sellWeakestHand(m, ps, { keepPairs: false });
     if (!tryDo(() => ps.pickReward(best))) {
       // could not take it (sold out / no room): drop the offer
       ps.offers.shift();
@@ -1491,8 +1492,10 @@ export function* botPrepEndSteps(m, ps, job = null) {
  */
 function freeHandSlot(m, ps) {
   if (ps.isBot && !ps.autoplay) {
+    // 装备住【装备整备区】、不占干员的格子（业主 2026-11-11）⇒ 毁掉整备区里的教鞭换不来手牌空位：
+    // 只在它确实占着 hand 时才牺牲它（旧存档 / 测试直塞的腿态），否则直接卖干员。
     const art = ps.hand.find((p) => p && p.kind === 'item' && isBountyArt(m.gd, p.id));
-    if (art && tryDo(() => ps.destroy(art.uid))) return true;
+    if (art && tryDo(() => ps.destroy(art.uid)) && freeSlot(ps.hand) >= 0) return true;
   }
   return sellWeakestHand(m, ps);
 }
@@ -1522,7 +1525,7 @@ export function diyOpensAt(ps, lv) {
 }
 
 /**
- * 恶魔形态's takeover (DESIGN §29.23/§29.32): the AI plays the round's SPENDING only — 调度中心 upgrades first, then
+ * 恶魔形态's takeover (docs/META.md 协议源石): the AI plays the round's SPENDING only — 调度中心 upgrades first, then
  * operators (with refreshes) until the funds run out, then whatever is left into the level again. Placement, equipment
  * and Ready stay the player's own actions, so nothing else about the round changes. Reached through
  * `Match.botSpendOnly` / the hex ctx's `demonTakeover` (server/match/effectsMeta.js). Returns an action count for tests
@@ -1623,7 +1626,7 @@ function* buyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 0, allowSell = 
     const used = ps.hand.filter(Boolean).length;
     // [ASSUMED] Do not underfill the deploy cap merely to reserve a hand slot.
     // Product-policy tracking: https://github.com/sganggs/Stronghold-Protocol/issues/315
-    // `allowSell: false` (协议源石 恶魔形态's takeover, DESIGN §29.32) drops the housekeeping: the AI may not sell what
+    // `allowSell: false` (协议源石 恶魔形态's takeover, docs/META.md 协议源石) drops the housekeeping: the AI may not sell what
     // the PLAYER owns — a takeover seat spends the player's funds, it never liquidates their board.
     if (allowSell && used >= gd.benchSize - 1 && ownedN > ps.deployCap) sellWeakestHand(m, ps, { keepFresh: true });
     // a full hand refuses every purchase, the third copy of a held pair too (PlayerState.buy, PRTS 卫戍协议/帮助 §手牌区):
@@ -1666,12 +1669,12 @@ function* buyLoopSteps(m, ps, { fillOnly = false, maxRefreshes = 0, allowSell = 
       } else {
         if (fillOnly) return;
         if (!canUseItem(m, ps, { id: s.id })) return;
-        if (freeSlot(ps.hand) < 0) return;
+        // act3：装备住 itemBench / itemTemp，不占干员手牌 ⇒ 手牌满不拦买装备
         if (ps.funds - price < reserve && !ps.completesItemMerge(s.id)) return;
         // 「有没有人放得下这一件」走这一局的装备位策略（第 7 段）：缺省档逐字就是 `items.length < equipPerChess`，
         // `plus` 档下变形同构体不占位、而它自己每名干员最多一件。
         const carriers = [...ps.board.values()].filter((p) => p.kind === 'chess'
-          && matchSlotPolicy(m).canHold(p.items || [], gd.item(s.id), ps.equipCap(), (id) => gd.item(id))).length;
+          && matchSlotPolicy(m).canHold(p.items || [], gd.item(s.id), ps.equipCap(p), (id) => gd.item(id))).length;
         if (!carriers) return;
         sc = 6 + (gd.tierOf(s.id) || 1) * 3 - price + (ps.completesItemMerge(s.id) ? 10 : 0);
       }
@@ -1887,7 +1890,7 @@ export function cellTarget(m, ps, ctx = context(m, ps)) {
     // 「还有没有空装备位」走这一局的装备位策略（第 7 段，`shared/morph.js`）：缺省档逐字就是
     // `(p.items || []).length >= gd.equipPerChess`，`plus` 档下变形同构体不占位。
     if (gd.isGolden(p.id) || gd.tierOf(p.id) >= 6
-      || matchSlotPolicy(m).slotsUsed(p.items || [], (id) => gd.item(id)) >= ps.equipCap()) continue;
+      || matchSlotPolicy(m).slotsUsed(p.items || [], (id) => gd.item(id)) >= ps.equipCap(p)) continue;
     if ((p.items || []).some((it) => isMutationCell(gd, it.id)) || (ctx.copies.get(gd.baseIdOf(p.id)) || 0) >= 2) continue;
     const v = pieceValue(m, ps, p, ctx);
     if (v < bestV || (v === bestV && p.uid < best.uid)) { bestV = v; best = p; }
@@ -1963,7 +1966,7 @@ export function itemTarget(m, ps, item, ctx = context(m, ps)) {
   // 「空位」与「这一件放得下吗」走这一局的装备位策略（第 7 段）：缺省档逐字就是 `(p.items || []).length < equipPerChess`，
   // `plus` 档下变形同构体不占位、而它自己每名干员最多一件（`shared/morph.js` 的 `canHold` 两半都管）。
   const policy = matchSlotPolicy(m);
-  const free = (p) => policy.canHold(p.items || [], rec, ps.equipCap(), (id) => gd.item(id));
+  const free = (p) => policy.canHold(p.items || [], rec, ps.equipCap(p), (id) => gd.item(id));
   // a consumable on a full carrier destroys one of its items (the replace rule, GitHub #263): a carrier with a free slot
   // first — the effect is the same on anyone
   if (consume) return list.find(free) || owned.find(free) || list[0] || owned[0] || null;
@@ -2017,7 +2020,7 @@ function equipItems(m, ps) {
   const gd = ps?.gd || m.gd;
   const tried = new Set();
   for (let guard = 0; guard < 12; guard++) {
-    const item = [...ps.hand, ...ps.temp].find((p) => p && p.kind === 'item' && canUseItem(m, ps, p) && !tried.has(p.uid));
+    const item = ps.itemPieces().find((p) => canUseItem(m, ps, p) && !tried.has(p.uid));
     if (!item) break;
     tried.add(item.uid);
     const ctx = context(m, ps);
@@ -2041,7 +2044,7 @@ function makeHandRoom(m, ps, piece = null) {
   if (room()) return true;
   if (sellWeakestHand(m, ps, { handOnly: true }) && room()) return true;
   const gd = ps?.gd || m.gd;
-  const junk = ps.isBot && !ps.autoplay ? ps.hand.filter((p) => p && p.kind === 'item' && !isMutationCell(gd, p.id))
+  const junk = ps.isBot && !ps.autoplay ? ps.itemPieces().filter((p) => !isMutationCell(gd, p.id))
     .sort((a, b) => ((gd.item(a.id) || {}).price || 0) - ((gd.item(b.id) || {}).price || 0) || a.uid - b.uid)[0] : null;
   if (junk && tryDo(() => ps.destroy(junk.uid)) && room()) return true;
   return sellWeakestHand(m, ps, { handOnly: true, keepPairs: false }) && room();
@@ -2062,13 +2065,12 @@ function resolveTemp(m, ps) {
     if (p.kind === 'chess') {
       if (!sellWeakestHand(m, ps)) tryDo(() => ps.sell(p.uid));
     } else if (p.kind === 'item') {
-      // 突变细胞 comes back after every transformation (昆图斯's strategy item), and a human's item under AI 托管 is theirs:
-      // make room in the hand (sell a bench operator) rather than lose it — only a hand of nothing but items still drops it
-      if ((isMutationCell(m.gd, p.id) || ps.autoplay) && makeHandRoom(m, ps, p)) {
-        if (!ps.temp.includes(p)) continue;
-        const j = freeSlot(ps.hand);
-        if (j >= 0 && tryDo(() => ps.move(p.uid, { area: 'hand', idx: j }))) continue;
-      }
+      // act3（业主 2026-11-11）：装备住装备整备区（itemBench 5 格 + 无界 itemTemp），不占干员手牌 ⇒ 直接搬过去，
+      // 既不用卖干员腾位、也不会因为手牌满是装备而销毁它。搬不动（找不到件）才退回销毁。
+      // moveToItemArea 返回布尔，而 tryDo 只认 `{ ok: true }` —— 直接套会把「搬成功」当失败，件刚进整备区就被
+      // destroy（2026-11-12 抓到的真 bug：#10 AI 托管 / #4 bot 两条测试）。按「它还在不在 temp」判断。
+      tryDo(() => ps.moveToItemArea(p));
+      if (!ps.temp.includes(p)) continue;
       tryDo(() => ps.destroy(p.uid));
     }
   }
@@ -2077,7 +2079,7 @@ function resolveTemp(m, ps) {
   for (const p of [...ps.temp]) {
     if (!p || !ps.temp.includes(p)) continue;
     if (p.kind === 'chess') tryDo(() => ps.sell(p.uid));
-    else if (p.kind === 'item') tryDo(() => ps.destroy(p.uid));
+    else if (p.kind === 'item') { tryDo(() => ps.moveToItemArea(p)); if (ps.temp.includes(p)) tryDo(() => ps.destroy(p.uid)); }
   }
   if (!ps.tempEmpty) ps.resolveTemp();
 }

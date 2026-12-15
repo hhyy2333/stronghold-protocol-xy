@@ -14,12 +14,8 @@ function prep(seed = 9001) {
   h.toPrep(1);
   return { h, m: h.m, ps: h.ps('p_0') };
 }
-const itemsInHand = (ps) => {
-  const out = [];
-  for (const p of ps.hand || []) if (p && p.kind === 'item') out.push(p.id);
-  for (const p of ps.temp || []) if (p && p.kind === 'item') out.push(p.id);
-  return out;
-};
+// 装备住【装备整备区】(itemBench / itemTemp)：数装备走 ps.itemPieces()（业主 2026-11-11）
+const itemsInHand = (ps) => ps.itemPieces().map((p) => p.id);
 const hexesOwned = (ps) => (ps.effects || [])
   .filter((e) => e && typeof e.key === 'string' && e.key.startsWith('hex:'))
   .map((e) => (e.data && e.data.hexId) || e.key.slice(4));

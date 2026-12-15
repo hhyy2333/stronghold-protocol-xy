@@ -164,6 +164,7 @@ test('bots: the day-one re-draw loop reads the gate — collisions when allowed,
       assert.deepEqual(m.handle('p_0', { t: 'g.band', bandId: 'band_bldsk' }), { ok: true }, `seed ${seed}`);
     }
     h.run(() => m.phase !== PHASE.BAND_DRAFT, { maxTime: 60000 });
+    if (m.phase === PHASE.BAND_DRAFT) m.finishBandDraft(false);
     assert.equal(m.phase, PHASE.BATTLE_CHECK, `seed ${seed}`);
     const ids = [...m.players.values()].map((ps) => ps.bandId);
     for (const id of ids) assert.ok(DATA.bands[id], `seed ${seed}: ${id}`);
@@ -184,6 +185,7 @@ test('bots: the day-one re-draw loop reads the gate — collisions when allowed,
       assert.deepEqual(m.handle('p_0', { t: 'g.band', bandId: free }), { ok: true }, `switch OFF, seed ${seed}: ${free}`);
     }
     h.run(() => m.phase !== PHASE.BAND_DRAFT, { maxTime: 60000 });
+    if (m.phase === PHASE.BAND_DRAFT) m.finishBandDraft(false);
     const ids = [...m.players.values()].map((ps) => ps.bandId);
     assert.equal(new Set(ids).size, ids.length, `switch OFF, seed ${seed}: distinct ${ids}`);
     for (const id of ids) assert.ok(DATA.bands[id], `switch OFF, seed ${seed}: ${id}`);

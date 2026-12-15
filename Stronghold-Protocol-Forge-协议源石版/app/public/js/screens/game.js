@@ -74,7 +74,7 @@
 // phase). Its pill reads 观战中, never "你已被淘汰"; its exit only leaves the seat (ui/matchChrome.js ExitModal).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from '../../vendor/hooks.module.js';
-import { PHASE } from '../../../shared/constants.js';
+import { PHASE, GEO } from '../../../shared/constants.js';
 import { html, Spinner, PhaseBanner, ResultDialog, Icon, Button, confirmDialog, closeAllDialogs, useTicker } from '../ui/components.js';
 import { useGameData, GIcon } from '../ui/gameComponents.js';
 import { useFieldView } from '../ui/fieldHost.js';
@@ -93,6 +93,7 @@ import { EnemyDrawer } from '../ui/enemyDrawer.js';
 import { Ticker } from '../ui/ticker.js';
 import { EmoteWheel } from '../ui/emotes.js';
 import { EffectsList } from '../ui/effectsList.js';
+import { CommandButton } from '../ui/commandButton.js';
 import { CombatHud } from '../ui/combatHud.js';
 import { CombatMetricsPanel } from '../ui/combatMetrics.js';
 import { SettingsModal, settingsStore, useSettings } from '../ui/settings.js';
@@ -101,6 +102,8 @@ import { openGuide } from '../ui/guide.js';
 import { actions, onRefreshBusy } from '../ui/gameActions.js';
 import { FacingWheel, holdPiece, setPieceDir, syncPieceDirs, showRange, useTileScreen } from '../ui/facingWheel.js';
 import { Underframe, underframeRect, TempRowNotice, warmPlateMasks } from '../ui/underframe.js';
+// act3 的【装备专用整备区】（业主 2026-11-11）：装备自己的整备区，itemTemp 的溢出用「+N」角标报件数
+import { ItemBenchBadge, itemBenchView } from '../ui/itemBench.js';
 import { StandInTags } from './game/standInTags.js';
 import { needsFacing, facingIntent, previewGrid, pieceDir, underframeActions, retreatSlot, itemDestroyable } from '../ui/facing.js';
 import { EquipReplaceDialog, replaceRequest, replaceIntent } from '../ui/equipReplace.js';
@@ -122,6 +125,7 @@ import { modeModuleLevel } from '../ui/gameLogic/modeModules.js';
 import { toast } from '../ui/toasts.js';
 import { BriefingScreen } from './briefing.js';
 import { BandDraftScreen } from './bandDraft.js';
+import { DiyCheckScreen } from './diyCheck.js';
 import { ResultScreen } from './result.js';
 import { net } from '../net.js';
 import { store, useStore, shallowEqual, serverNow, isSpectating, loadPref, savePref } from '../store.js';
@@ -168,6 +172,7 @@ export function GameScreen() {
   if (hasResult || mode === 'result') body = html`<${ResultScreen} />`;
   else if (mode === 'briefing') body = html`<${BriefingScreen} />`;
   else if (mode === 'draft') body = html`<${BandDraftScreen} />`;
+  else if (mode === 'diy') body = html`<${DiyCheckScreen} />`;
   else body = html`<${MatchScreen} />`;
   return html`${body}
     ${(away || autoplay) && !hasResult && mode !== 'result' && !ended ? html`<${AwayOverlay} />` : null}
@@ -550,6 +555,7 @@ function MatchScreen() {
   }, [view]);
   // 休整期 only; never while a piece is being placed (the wheel sits on a tile of the board camera)
   const penAvail = phase === PHASE.PREP && !!view && viewKind !== 'loading';
+
   /** Pan to the enemy preview pen (on) or back to the camera in use before (off). */
   const togglePen = useCallback((on) => {
     const P = penRef.current;
@@ -691,7 +697,8 @@ function MatchScreen() {
         setHud(null);
       }
       if (priv) {
-        view.setPrep(priv, { editable, canPlace: (uid, target) => canPlace(live.current.placeCtx, uid, target).ok });
+        const canDrag = editable;
+        view.setPrep(priv, { editable: canDrag, canPlace: (uid, target) => canPlace(live.current.placeCtx, uid, target).ok });
         // stored facings (m.private board `dir`); the piece in the direction step shows the wheel's preview instead
         syncPieceDirs(view, priv, live.current.facing?.uid ?? null);
         // 取景与棋盘的**一致性**兜底（业主 2026-10-17「boss 战前休整期点干员有概率把地图变成道中，直到战斗开始才恢复」）：
@@ -1292,6 +1299,14 @@ function MatchScreen() {
   }, [field, pub, watching, alive, spectator, phaseKey, myId]);
 
   // ---- view events (drag & drop, clicks) ----------------------------------------------------------------------
+  // ---- 策略指令（official act3「策略技能的主动使用」）--------------------------------------------------------
+  // 正在等目标的那条指令的目标形态（null = 没在选目标）。只有 targetType 不是 NO_TARGET 的指令会进入这个状态；
+  // 被下面的拦截器优先吃掉，发给 g.command 而不是它原本的含义（选人 / 查看）。
+  // **必须声明在引用它的 useEffect 之前**：依赖数组 `[view, commandPick]` 会在渲染时就求值，
+  // 声明写在后面就是 TDZ（ReferenceError: Cannot access 'commandPick' before initialization）。
+  const [commandPick, setCommandPick] = useState(null);
+
+  // ---- view events (drag & drop, clicks) --------------------------------------------------------
   useEffect(() => {
     if (!view) return undefined;
     let moveOff = null;
@@ -1394,6 +1409,12 @@ function MatchScreen() {
       }),
       view.on('pieceClick', (e) => {
         if (!e) return;
+        // 策略指令选目标（策略指令）：等目标时，点我方干员就是「选中他」——先吃掉这一下，不打开详情卡
+        if (commandPick === 'COMMON_CHESS' && Number.isInteger(e.uid)) {
+          setCommandPick(null);
+          actions.command({ uid: e.uid });
+          return;
+        }
         audio.sfx('click', { volume: 0.4 });
         // an enemy of the preview pen (research 09 §2.2 "Intel": tap it for its detail card)
         const penKey = previewEnemyKey(e);
@@ -1417,6 +1438,12 @@ function MatchScreen() {
       // press keeps its other meanings (deselect, close).
       view.on('tileClick', (t) => {
         if (!t || !Number.isInteger(t.row) || !Number.isInteger(t.col)) return;
+        // 策略指令选地块（妮芙 溃心领域 / 寻宝人 宝藏探机）：等目标时这一下就是确认地块
+        if (commandPick === 'MAP_TILE') {
+          setCommandPick(null);
+          actions.command({ row: t.row, col: t.col });
+          return;
+        }
         const L = live.current;
         const [row, col] = L.terrainTile(t.row, t.col);
         const device = L.deviceBattle
@@ -1436,7 +1463,9 @@ function MatchScreen() {
       }),
     ];
     return () => { moveOff?.(); for (const off of offs) { try { off?.(); } catch { /* ignore */ } } };
-  }, [view]);
+  }, [view, commandPick]);
+
+
 
   // ---- equip-replace dialog (ui/equipReplace.js): one at a time; resolves the picked replaceUid or null (cancel) ----------
   const replaceRef = useRef(null);
@@ -1780,10 +1809,13 @@ function MatchScreen() {
     field, layers, layer, who: watchWho, bondLayers: battleState?.bondLayers || null,
     // 【突破极限】(设计稿 §3): 每玩家的叠层上限 (runner state().bondCaps; 缺省 BOND_LAYER_CAP)
     bondCaps: battleState?.bondCaps || null,
+    // 临时层数（官方「击倒叠层」）：盟约格子上并入总层数、弹窗里拆成「层数 N」+「+M」
+    bondTemp: battleState?.bondTemp || null,
   });
   const stripFid = strip.fieldId;
   const liveLayers = (combat || settleMode) && battleState?.bondLayers ? battleState.bondLayers : null;
   const liveCaps = (combat || settleMode) && battleState?.bondCaps ? battleState.bondCaps : null;
+  const liveTemp = (combat || settleMode) && battleState?.bondTemp ? battleState.bondTemp : null;
   // the observing pill names the player whose bonds the strip shows (the same teammate as the strip's "👁 name" tag)
   const observingName = cc && combat && watchedFid ? (!strip.self && stripFid === watchedFid ? strip.name : (players.find((p) => p.fieldId === watchedFid || ownFieldId(p.playerId) === watchedFid)?.name || t('队友'))) : null;
   const watchedP = watchingOther ? (players.find((p) => p.playerId !== myId && (watching === ownFieldId(p.playerId) || (watching === p.fieldId && String(watching).startsWith('n:')))) || null) : null;
@@ -1801,13 +1833,15 @@ function MatchScreen() {
   // and as members your pieces or their operators on the field on screen — under client-side combat the battle's own
   // (the runner's field meta is taken before they deploy); a battle sends no bench (a prep scout does: ownerBoard)
   const popOps = cc && battleRunner && field?.local && bondOpen && bondOpen.ownerId !== myId ? battleRunner.ownerOps(bondOpen.ownerId, field.fieldId) : null;
-  const bondPop = popupView({ open: bondOpen, pub, priv, myId, field, units: popOps, live: liveLayers, bondCaps: liveCaps });
+  const bondPop = popupView({ open: bondOpen, pub, priv, myId, field, units: popOps, live: liveLayers, bondCaps: liveCaps, temp: liveTemp });
   const openBond = (id, ownerId, from) => { setBondOpen((b) => toggleBond(b, id, ownerId, from)); audio.sfx('click', { volume: 0.4 }); };
   const watchingNow = combat ? (watching || field?.fieldId || home) : watching;
   const shopOpen = showShop && !barCollapsed;
   const ufShown = !!(selEntry && editable && !facing && !drag && showPrep && ufGeo);
   // the temp overflow row holds pieces (user playtest #3 item 3): framed and labelled on the own prep board
   const temp = tempInfo(priv);
+  // 装备整备区（act3）：可见格 + itemTemp 的件数（角标只在有溢出时出现）
+  const itemBenchModel = itemBenchView(priv);
   const tempNotice = temp.count > 0 && !!view && viewKind !== 'loading' && showPrep && alive && !pen && !sp;
   // the ready button shows why it is refused under it (ui/hud.js ReadyToggle): the effects column moves down a line
   const readyWhy = phase === PHASE.PREP && alive && !priv?.ready && (hasPersonalChoice || temp.count > 0);
@@ -1886,7 +1920,7 @@ function MatchScreen() {
   // teammate's — m.public + live layers), your own piece's yours, a popup member card the popup's player; shop / reward
   // cards read the strip's (ui/watchBonds.js detailBondOwner)
   const detailOwner = detailBondOwner(detailTarget, { pub, myId, stripOwnerId: strip.ownerId });
-  const detailBonds = detailOwner === strip.ownerId ? stripBonds : playerBonds({ pub, priv, myId, ownerId: detailOwner, live: liveLayers, bondCaps: liveCaps });
+  const detailBonds = detailOwner === strip.ownerId ? stripBonds : playerBonds({ pub, priv, myId, ownerId: detailOwner, live: liveLayers, bondCaps: liveCaps, temp: liveTemp });
   // bonds this mode never activates (标准: 10 of 23, 奥术 among them) — shown 本局禁用 on cards, chips and the popup
   const offBonds = modeOffBonds(getMode(pub?.modeId));
 
@@ -1939,6 +1973,8 @@ function MatchScreen() {
     <div class="gm__vignette" aria-hidden="true"></div>
     ${tempNotice ? html`<${TempRowNotice} view=${view} count=${temp.count} items=${temp.items} label=${!drag && !facing}
       ready=${phase === PHASE.PREP && !!priv?.ready} />` : null}
+    ${showPrep && view && viewKind !== 'loading' && priv && !pen && !sp && (itemBenchModel.filled > 0 || itemBenchModel.overflow > 0)
+      ? html`<${ItemBenchBadge} view=${view} model=${itemBenchModel} label=${!drag && !facing} />` : null}
     ${showPrep && view && viewKind !== 'loading' && priv && !pen ? html`<${StandInTags} view=${view} priv=${priv} getChess=${gd.chess} backups=${gd.backups} diyData=${{ chess: data.get('chess'), backups: data.get('backups') }} />` : null}
 
     <div class="gm__hud" ref=${hudElRef}>
@@ -1978,11 +2014,17 @@ function MatchScreen() {
             整列空白）。A field whose meta carries no effects (a server-run field) stays empty, never one's own. */ ''}
       <div class="gm__effects"><${EffectsList} effects=${effectsForOwner(field, priv, strip.ownerId, myId)} /></div>
 
+
       ${watchingOther && !combat ? html`<div class="gm__watching" role="status">
         <${GIcon} name="eye" /><span>${tParts('正在查看 {name} 的阵地（只读）', { name: html`<b>${watchedName}</b>` })}</span>
         ${spectator ? null : html`<${Button} size="sm" variant="primary" icon="back" onClick=${() => watchPlayer({ playerId: myId })}>${t('返回自己')}<//>`}
       </div>` : null}
 
+      ${/* 策略指令（official act3）：官方是右下一枚圆形发起人头像 + 左侧常显说明卡。只有休整期、自己的操作、
+            且有指令时才出现；没有指令的策略不渲染，旧界面逐字节不变。 */ ''}
+      ${showShop && editable && priv?.command ? html`<${CommandButton}
+        command=${priv.command} priv=${priv} pub=${pub} enabled=${editable}
+        view=${view} gameData=${gd} />` : null}
       ${showShop ? html`<${ShopBar} priv=${priv} editable=${editable} collapsed=${barCollapsed} refreshBusy=${refreshBusy} onCollapse=${setCollapsed}
         barRef=${barRef} offBonds=${offBonds}
         onBuy=${buy} onLevel=${() => actions.levelUp()} onRefresh=${() => actions.refresh()} onFreeze=${() => actions.freeze()}

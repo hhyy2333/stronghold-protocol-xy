@@ -228,6 +228,36 @@ describe('§20.15 screenStrip: the game screen\'s state → whose bonds (every w
     const live = { p2: { sargonShip: 99 } };
     assert.equal(S({ pub: PUB(), watchingOther: true, watching: 'n:p2', bondLayers: live }).bonds[0].layers, 40, 'prep: the view');
     assert.equal(S({ pub: PUB({ phase: 'SETTLE' }), settle: true, battleFieldId: 'n:p2', bondLayers: live }).bonds[0].layers, 99, 'SETTLE: live');
+
+  });
+  // 临时层数（业主 2026-11-13，官方截图）：格子上显示 = 固定 + 临时、数字变金色；弹窗拆成「层数 N」+「+M」。
+  test('temporary layers ride along with the live ones: total on the disc, split in the popup', () => {
+    const live = { p2: { ursusShip: 55 } };
+    const temp = { p2: { ursusShip: 122 } };
+    const v = S({ pub: PUB({ phase: 'SETTLE' }), settle: true, battleFieldId: 'n:p2', bondLayers: live, bondTemp: temp });
+    const ursus = v.bonds.find((b) => b.bondId === 'ursusShip');
+    assert.equal(ursus.layers, 55, '固定层数不变');
+    assert.equal(ursus.temp, 122, '临时层数单独一个字段');
+    // 备战期不显示（与 live layers 同一条口径）
+    const prep = S({ pub: PUB(), watchingOther: true, watching: 'n:p2', bondLayers: live, bondTemp: temp });
+    assert.equal(prep.bonds.find((b) => b.bondId === 'ursusShip')?.temp ?? 0, 0, 'prep: 不显示临时层');
+    // BondDisc 用 useState，不能在渲染之外调用：改为直接检查传给它的 props（layers = 总数、total = 临时层数）。
+    const strip = BondStrip({ bonds: v.bonds, layersDisabled: false, openId: null, onOpen() {} });
+    const discs = [];
+    const scan = (n) => {
+      if (Array.isArray(n)) { for (const x of n) scan(x); return; }
+      if (!n || typeof n !== 'object') return;
+      if (typeof n.type === 'function' && n.type.name === 'BondDisc') { discs.push(n); return; }
+      scan(n.props?.children);
+    };
+    scan(strip);
+    const disc = discs.find((d) => d.props.name === '乌萨斯') || discs[0];
+    assert.ok(disc, 'a bond disc');
+    assert.equal(disc.props.layers, 177, '格子上的层数 = 55 + 122');
+    assert.equal(disc.props.total, 122, '临时层数单独传下去（BondDisc 据此把数字染金）');
+    const pop = BondPopup({ bondId: 'ursusShip', entry: ursus, priv: null, onClose() {}, owner: '阿米娅' });
+    assert.match(textOf(pop), /层数\s*55/, '弹窗写固定层数');
+    assert.match(textOf(pop), /\+122/, '弹窗写 +临时层数');
   });
 });
 
@@ -381,7 +411,7 @@ test('§20.15 wiring: the game screen feeds the strip, the popup and the detail 
   assert.match(src, /<\$\{BondStrip\} bonds=\$\{stripBonds\}[^>]*owner=\$\{strip\.name\}/);
   // the popup carries the player it was opened for: the strip's owner from the strip, the unit owner from a card's chip
   // 【突破极限】(设计稿 §3): the popup / the chips clamp the live layers with the OWNER's cap too (runner bondCaps)
-  assert.match(src, /const bondPop = popupView\(\{ open: bondOpen, pub, priv, myId, field, units: popOps, live: liveLayers, bondCaps: liveCaps \}\)/);
+  assert.match(src, /const bondPop = popupView\(\{ open: bondOpen, pub, priv, myId, field, units: popOps, live: liveLayers, bondCaps: liveCaps, temp: liveTemp \}\)/);
   assert.match(src, /battleRunner\.ownerOps\(bondOpen\.ownerId, field\.fieldId\)/, 'a teammate\'s members in play: the battle on screen\'s operators');
   assert.match(src, /<\$\{BondPopup\} bondId=\$\{bondPop\.bondId\} entry=\$\{bondPop\.entry\} priv=\$\{bondPop\.priv\}[^>]*owner=\$\{bondPop\.name\}/);
   assert.match(src, /onOpen=\$\{\(id\) => openBond\(id, strip\.ownerId, 'strip'\)\}/, 'the strip opens its owner\'s bond');

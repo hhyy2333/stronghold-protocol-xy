@@ -7,8 +7,9 @@
 A **content pack** is add-on content a server picks up from a folder: a manifest plus its files. The owner's decision of
 2026-10-07 made the language pack the first type of one general mechanism, so that later resource packs (art, audio,
 fonts) and server-side data packs reuse the same manifest, registry and index instead of each inventing its own. In
-0.2.0 one type loads, **`lang`** (a language: docs/I18N.md "Adding a language"); `assets` and `data` were planned and
-are now plugin classes (PLUGINS.md).
+0.2.0 one type loads, **`lang`** (a language: docs/I18N.md §5); `assets` and `data` were planned and are now plugin
+classes (PLUGINS.md). Since 2026-11-12 the engine's own interface is Simplified Chinese only, so no pack is maintained
+and a new engine string owes a pack nothing — the shipped packs (`en`, `ja`, `ko`, `zh-TW`) stay loadable and frozen.
 
 | File | Role |
 |---|---|
@@ -154,8 +155,8 @@ Things later types must keep (the maintainers' study of mods, 2026-10-07):
 node tools/packs.mjs list [--json]          the packs by type, what was skipped and why, the warnings
 node tools/packs.mjs index [--out <file>]   write packs/index.json (the static index)
 node tools/packs.mjs check [--strict]       list; --strict exits 1 when a pack is skipped or warned about
-node tools/i18n.mjs template <code>         a new language pack (docs/I18N.md)
-node tools/i18n.mjs check <code> | --all    a language pack's strings: coverage, placeholders
+node tools/i18n.mjs template <code>         a new language pack (docs/I18N.md §5; optional, nobody owes it)
+node tools/i18n.mjs check <code> | --all    a language pack's strings: coverage, placeholders (a tool, not a gate)
 ```
 
 `--root <dir>` points `tools/packs.mjs` at another checkout or an unpacked release. The plugins have their own tool,

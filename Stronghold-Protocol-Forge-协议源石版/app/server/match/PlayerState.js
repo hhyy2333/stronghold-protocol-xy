@@ -119,7 +119,7 @@
 //   views.js      pieceView, effectsView, m.private (privateView)
 //   diy.js        自选编队: the picks (setDiy), the player's data view, the DIY stock (initDiyStock, poolOf), the shop's
 //                 DIY draws (diyRollEntries) and the reward / grant draws (diyStockEntries), the pick of a piece (diyPickOf)
-//   common.js     HAND_SIZE, TEMP_SIZE, MAX_OFFER_SLOTS, OK, fail
+//   common.js     HAND_SIZE, TEMP_SIZE, ITEM_SIZE, MAX_OFFER_SLOTS, OK, fail
 //   rules.js      the 100-seat variant (design-level item A of 百卫补丁 v0.3, docs/PS100-MIGRATION.md §10-A): the
 //                 player's own pool (pool), the draw source (mainPool) and the UNIQUE copy dispatch point (poolOf) —
 //                 plus squad membership. Installed LAST, exactly as the patch does; with the switch off (`seatCap <=
@@ -129,7 +129,7 @@ import { FIELD } from './board.js';
 import { HEX_BANS_LIMIT } from '../../shared/protocol.js';
 import { HEX_RECYCLE_BUDGET } from '../../shared/hextech.js';
 import { computeBonds } from './bondsMeta.js';
-import { HAND_SIZE, TEMP_SIZE } from './player/common.js';
+import { HAND_SIZE, TEMP_SIZE, ITEM_SIZE } from './player/common.js';
 import { PlayerBasics } from './player/basics.js';
 import { PlayerPieces } from './player/pieces.js';
 import { PlayerAcquire } from './player/acquire.js';
@@ -141,6 +141,7 @@ import { PlayerRound } from './player/round.js';
 import { PlayerViews } from './player/views.js';
 import { PlayerDiy, DiyStock } from './player/diy.js';
 import { PlayerRules } from './player/rules.js';
+import { PlayerCommand } from './player/command.js';
 
 export class PlayerState {
   /**
@@ -218,6 +219,12 @@ export class PlayerState {
     this._ownPool = null;
     /** slotted slots without stock: every bond of the operator is switched off this match */
     this.diyBanned = Object.freeze([]);
+    /**
+     * 选择自编（规程的 CUSTOM_CHECK）的确认结果：null = 还没确认；数组 = 已确认（可能是空数组 = 禁用自选）。
+     * 没有这一步的赛季它一直是 null，于是每个合法的大厅槽位照旧全部有库存（buildDiyStock 的 limits 闸门不生效）。
+     * @type {string[]|null}
+     */
+    this.diyBring = null;
     if (!this.isBot && seat.diy) {
       // 工坊包声明的自选干员（Lobby 算好的 kitted 名单）：没有工坊时这一支不存在，行为与从前逐字节相同。
       if (this.m && Array.isArray(this.m.kitted)) this.setDiy(seat.diy, { kitted: this.m.kitted });
@@ -233,6 +240,20 @@ export class PlayerState {
     this.hand = new Array(HAND_SIZE).fill(null);
     /** @type {Array<any>} */
     this.temp = new Array(TEMP_SIZE).fill(null);
+    /**
+     * act3 的【装备专用整备区】（业主 2026-11-11「act3的装备有个专门的装备放置区，不再与干员共用一个存放区」）：
+     * 干员（chess）只住 hand / temp，装备（item）只住 itemBench / itemTemp —— 两条存放线互不占位。
+     * 官方教程 guide_auto_chess_mode_training_2_r1_buy 的 key_auto_chess_hand_equip_tile「这里是装备专用的整备区，
+     * 我们获得的所有装备都会首先放置在这里」。可见格数见 GEO.ITEM_SIZE（[ASSUMED] 5，economy.itemBenchSize 同值）。
+     * @type {Array<any>}
+     */
+    this.itemBench = new Array(ITEM_SIZE).fill(null);
+    /**
+     * 装备溢出的隐藏队列：与干员的 temp 同一条规则 —— 可见的整备区出现空位时自动移入（_fillItemBenchFromTemp），
+     * 队列里还有东西时同样拦住「开始作战」（PRTS「直到溢出情况排除才可开始战斗」）。
+     * @type {Array<any>}
+     */
+    this.itemTemp = [];
     /** preps of this player that ended so far (endPrep) = index of the current (or next) prep */
     this.prepsEnded = 0;
     /** @type {Map<number, number>} temp piece uid → index of the prep whose deadline resolves it (see tempDue) */
@@ -274,9 +295,16 @@ export class PlayerState {
      * The open personal choice of the Art 教鞭 (Match.offerBountyChoice): up to three cards.bounty entries the owner picks one
      * of with `g.choice { idx, choiceId }` — m.private only; Ready is refused while it is open, the prep's deadline (or the
      * bot) resolves it
-     * @type {null | { id: string, round: number, sourceItemId: string, cards: any[] }}
+     * @type {null | { id: string, round: number, sourceItemId: string, kind?: 'bounty'|'command', cards: any[] }}
      */
     this.personalChoice = null;
+    /**
+     * 「追随者们」band_random 的 `gain_band_skill_from_pool_in_prep`：最近一次**开过**指令替换选择的回合。
+     * 官方是「每次进入休整期时」一回合一次，而 onPrepStart 在同一回合里会被重放（预览 / 显式派发），
+     * 用这个数把重放挡掉；换到别的策略时它不会碍事（那条策略没有这个 buff key）。
+     * @type {number}
+     */
+    this.commandChoiceRound = -1;
     /** free-form counters for content (ctx.counter / setCounter) */
     this.counters = {};
     /** per-round counters (reset at round start); `fundsGained` = 本回合已经**获得**的资金，见 addFunds 的一回合上限 */
@@ -308,7 +336,7 @@ export class PlayerState {
 }
 
 // the method modules, in this order (a name defined twice is an error, never a silent override)
-for (const part of [PlayerBasics, PlayerPieces, PlayerAcquire, PlayerEconomy, PlayerPlacement, PlayerItems, PlayerPrep, PlayerRound, PlayerViews, PlayerDiy, PlayerRules]) {
+for (const part of [PlayerBasics, PlayerPieces, PlayerAcquire, PlayerEconomy, PlayerPlacement, PlayerItems, PlayerPrep, PlayerRound, PlayerViews, PlayerDiy, PlayerRules, PlayerCommand]) {
   for (const key of Reflect.ownKeys(part.prototype)) {
     if (key === 'constructor') continue;
     if (Object.prototype.hasOwnProperty.call(PlayerState.prototype, key)) throw new Error(`PlayerState.${String(key)} is defined twice`);

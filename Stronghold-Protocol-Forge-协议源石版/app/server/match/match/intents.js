@@ -6,6 +6,7 @@
 
 import { unitStatsEntry } from '../../../shared/protocol.js';
 import { PHASE, ERR, EMOTES, EMOTE_COOLDOWN_MS, GEO } from '../../../shared/constants.js';
+import { CUSTOM_EMOTES } from '../../../shared/customEmotes.js';
 import { deriveSeed } from '../../sim/rng.js';
 import { OK, fail } from './common.js';
 import { onHumanEmote } from '../botEmotes.js';
@@ -25,10 +26,14 @@ export class MatchIntents {
         if (!ps.infoReady) { ps.infoReady = true; this.markPublic(); this.maybeEndInfo(); }
         return OK;
       case 'g.band': return this.pickBand(ps, msg.bandId);
+      // 规程 选择自编：本局带哪些槽位（上限 / 灰名单 / 名册由 confirmDiyBring 复检）
+      case 'g.diyBring': return this.confirmDiyBring(ps, msg.slots);
       case 'g.bandSkip': return this.skipBand(ps);
       // the strategy highlighted in the draft screen (what a timed-out turn takes, timeoutBand)
       case 'g.bandFocus': return this.bandFocus(ps, msg.bandId ?? null);
       case 'g.buy': return ps.buy(msg.slot);
+      // 策略指令（策略指令）：目标形态由策略自己判，见 server/match/regimenCommands.js
+      case 'g.command': return ps.useCommand(msg);
       case 'g.refresh': return ps.refresh();
       case 'g.freeze': return ps.freeze();
       case 'g.levelUp': return ps.levelUp();
@@ -92,7 +97,8 @@ export class MatchIntents {
   }
 
   emote(ps, id) {
-    if (!EMOTES.includes(id)) return fail(ERR.BAD_MSG, 'unknown emote');
+    // the official 36 ids and this fork's own 18 (shared/customEmotes.js) — both relayed as m.emote
+    if (!EMOTES.includes(id) && !CUSTOM_EMOTES.includes(id)) return fail(ERR.BAD_MSG, 'unknown emote');
     const now = this.sched.now();
     if (now - ps.lastEmoteAt < EMOTE_COOLDOWN_MS) return fail(ERR.RATE);
     ps.lastEmoteAt = now;
@@ -115,6 +121,8 @@ export class MatchIntents {
     if (!ps.botControlled || this.ended) return;
     if (this.phase === PHASE.INFO_CHECK && !ps.infoReady) { ps.infoReady = true; this.markPublic(); this.maybeEndInfo(); }
     else if (this.phase === PHASE.BAND_DRAFT && this.draftTurn() === ps.playerId) this.scheduleBandBot();
+    // 选择自编：在阶段中途转成托管的座位（AI 接替）像阶段开始时那样立刻确认
+    else if (this.phase === PHASE.CUSTOM_CHECK && ps.diyBring == null) { this._applyDiyBring(ps, this._diyChoice(ps)); this.markPublic(); this.maybeEndCustom(); }
     else if (this.phase === PHASE.SP_DRAFT && this.spTurn() === ps.playerId) this.scheduleSpBot();
     else if (this.phase === PHASE.HEX_DRAFT && ps.alive && this.hex && this.hex.picks[ps.playerId] == null) this.scheduleHexBot(ps);
     else if (this.phase === PHASE.PREP && ps.alive && !ps.ready) this.scheduleBotPrep(ps, 0);

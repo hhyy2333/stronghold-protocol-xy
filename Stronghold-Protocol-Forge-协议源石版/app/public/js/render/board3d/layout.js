@@ -219,6 +219,8 @@ export function classifyStage(stage, area = null) {
       case 'm': t.rot = (h % 4) * 90; t.tint = [0.78, 0.8, 0.7]; break;
       case 'i': t.rot = (h % 4) * 90; t.tint = [0.95, 0.88, 0.86]; break;
       case 'd': t.surf = 'concrete'; t.tint = [0.35, 0.42, 0.46]; break;
+      // 加速地板 (tile_speedup): the grille slats read as a tread deck, tinted toward the mint accent
+      case 'v': t.surf = 'slats'; t.tint = [0.66, 0.92, 0.84]; break;
       // the own bench (rows 7–8): REINFORCEMENTS / EQUIPMENTS pads; the Final Assault benches (rows 0–1) are plain
       // 2×2-slab concrete plates in the official boss field
       case 'a': t.surf = t.r <= 1 ? 'concrete' : 'padReinf'; t.side = 'benchRail'; if (t.r <= 1) { t.tint = [0.3, 0.32, 0.35]; t.panels = true; } break;
@@ -349,7 +351,7 @@ export function buildBoard(stage, opts = {}) {
   const topZ = (t) => (t.glyph === 'd' ? -BASIN : t.h);
   const board = new Geom(), decal = new Geom(), pipe = new Geom(), glass = new Geom();
   const raised = new Geom(), raisedDecal = new Geom();
-  const gates = [], terrain = { water: [], mire: [], smog: [], infection: [] };
+  const gates = [], terrain = { water: [], mire: [], smog: [], infection: [], speedup: [] };
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 
   for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) {
@@ -407,6 +409,7 @@ export function buildBoard(stage, opts = {}) {
       case 'm': terrain.mire.push([r, c]); break;
       case 'g': terrain.smog.push([r, c]); break;
       case 'i': terrain.infection.push([r, c]); break;
+      case 'v': terrain.speedup.push([r, c]); break;
       default: break;
     }
   }

@@ -4,9 +4,11 @@
 // 画出这一行(app.js battleView / ItemView)。手牌变化(部署 / 购入 / 装备)跟棋盘变化一样触发
 // 推送(`_prepScoutSig`);观战席副本与玩家完全一致(test/match/spectator.test.js)。客户端:
 // test/ui/prep-bench.test.js。
+// 2026-11-12（业主「完全按官图」）：临时整备区不再占行 —— prep 侦察只发【干员整备区】(HAND_ROW) 与
+// 【装备整备区】(ITEM_ROW) 两行；temp 件留在 privateView.temp（内部队列），仍挡 Ready。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { GEO, PHASE } from '../../shared/constants.js';
+import { ERR, GEO, PHASE } from '../../shared/constants.js';
 import { DATA, makeMatch, give, giveItem, legalTileFor, chessOfTier } from './harness.js';
 
 const MELEE = (c) => c.position === 'MELEE' && c.profession === 'TANK';
@@ -54,7 +56,7 @@ test('#44 prep scout: held pieces are units on the hand row; deploying moves the
   m.dispose();
 });
 
-test('#44 prep scout: a held item is a kind-item unit on the hand row; equipped items ride their operator', () => {
+test('#44 prep scout: a held item is a kind-item unit on the 装备整备区 row; equipped items ride their operator', () => {
   const h = makeMatch({ mode: 'coop', humans: 2, seed: 46, fake: true }).start();
   h.toPrep(1);
   const m = h.m;
@@ -69,24 +71,26 @@ test('#44 prep scout: a held item is a kind-item unit on the hand row; equipped 
   b.recompute();
   const id = chessOfTier(1, MELEE).find((x) => m.pool.has(x));
   const op = give(m, b, id);
-  const item = giveItem(m, b, 'chess_item_1_01_e_a'); // 维式重锤, into the hand
+  const item = giveItem(m, b, 'chess_item_1_01_e_a'); // 维式重锤, into the 装备整备区
   assert.deepEqual(m.handle('p_0', { t: 'g.watch', fieldId: 'n:p_1' }), { ok: true });
   const first = h.lastTo('p_0', 'm.field');
   const iu = first.units.find((x) => x.uid === item.uid);
   assert.ok(iu, 'the held item is a unit of the scout');
   assert.equal(iu.kind, 'item');
-  assert.equal(iu.y, GEO.HAND_ROW);
-  assert.equal(iu.area, 'hand');
+  // 装备住在**装备专用整备区**（业主 2026-11-11；官方教程 key_auto_chess_hand_equip_tile「这里是**装备专用**的整备区，
+  // 我们获得的所有装备都会首先放置在这里」）⇒ 它在整备区那一行（GEO.ITEM_ROW），不在干员手牌行
+  assert.equal(iu.y, GEO.ITEM_ROW);
+  assert.equal(iu.area, 'itembench');
   // equip the item onto the operator (still in the hand): the operator's unit carries the item id
   assert.deepEqual(m.handle('p_1', { t: 'g.equip', itemUid: item.uid, targetUid: op.uid }), { ok: true });
   const after = h.lastTo('p_0', 'm.field');
-  assert.equal(after.units.some((x) => x.uid === item.uid), false, 'the equipped item left the hand row');
+  assert.equal(after.units.some((x) => x.uid === item.uid), false, 'the equipped item left the 装备整备区 row');
   const ou = after.units.find((x) => x.uid === op.uid);
   assert.deepEqual(ou.items, ['chess_item_1_01_e_a'], 'the operator scouts with its equipment');
   m.dispose();
 });
 
-test("PR #129 review: moving a hand piece to another slot is a scout change (x follows the slot), and the temp row rides along", () => {
+test("PR #129 review: moving a hand piece to another slot is a scout change (x follows the slot); the 临时整备区 no longer rides along", () => {
   const h = makeMatch({ mode: 'coop', humans: 2, seed: 47, fake: true }).start();
   h.toPrep(1);
   const m = h.m;
@@ -105,14 +109,19 @@ test("PR #129 review: moving a hand piece to another slot is a scout change (x f
   // it in (PRTS 卫戍协议/帮助 §手牌区 "常规手牌区出现空位时自动移入")
   const plain = Object.values(DATA.items).filter((i) => i.itemType === 'EQUIP' && !i.isGolden && i.kind === 'passive').map((i) => i.itemId ?? i.id);
   for (let i = 1; i < b.hand.length; i++) b.hand[i] = b.newPiece('item', plain[i]);
-  const c = give(m, b, id, 'temp', 0); // 临时整备区: PRTS 帮助把它算进手牌区,一起侦察
+  const c = give(m, b, id, 'temp', 0); // 临时整备区（act3 起是内部队列：不上桌、仍挡 Ready、手牌有空位就自动移入）
   assert.ok(b.temp.includes(c));
   assert.deepEqual(m.handle('p_0', { t: 'g.watch', fieldId: 'n:p_1' }), { ok: true });
 
   const first = h.lastTo('p_0', 'm.field');
-  const tu = first.units.find((x) => x.uid === c.uid);
-  assert.deepEqual([tu.x, tu.y], [GEO.TEMP_C0, GEO.TEMP_ROW], 'the temp piece scouts on the temp row (first slot, col 4)');
-  assert.equal(tu.area, 'temp');
+  // 业主 2026-11-12「临时整备区的位置在act3中变成了装备整备区的」→「完全按官图」：临时整备区不再占一行，它是内部队列
+  // （server/match/match/views.js prepFieldMeta 只发 hand（HAND_ROW）与 itembench（ITEM_ROW）两行，privateView.temp 照旧报内容）。
+  // 服务端规则不变：temp 里还有件时 Ready 仍被挡（ERR.TEMP_NOT_EMPTY），手牌一有空位自动移入（_fillHandFromTemp）。
+  assert.equal(first.units.some((x) => x.uid === c.uid), false, '临时整备区的件不再上桌（完全按官图）');
+  assert.equal(first.units.some((x) => x.area === 'temp'), false, 'no temp row among the scout units');
+  assert.ok(b.privateView().temp.some((v) => v && v.uid === c.uid), '但它仍在被侦察者的 privateView.temp 里');
+  assert.equal(b.privateView().canReady, false, 'temp 非空 ⇒ canReady false');
+  assert.deepEqual(m.handle('p_1', { t: 'g.ready', ready: true }), { error: ERR.TEMP_NOT_EMPTY }, 'Ready 仍被挡');
   const hu = first.units.find((x) => x.uid === a.uid);
   assert.equal(hu.x, 0);
   assert.equal(hu.area, 'hand');

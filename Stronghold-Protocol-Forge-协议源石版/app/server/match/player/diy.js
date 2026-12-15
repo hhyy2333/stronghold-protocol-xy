@@ -43,10 +43,24 @@
 
 import { KITTED_CHARS } from '../../sim/content/kits/index.js';
 import { checkDiyPicks } from '../../../shared/protocol.js';
-import { checkDiyPick, diyRecord, diySlot, diyTokenOwner } from '../../../shared/diy.js';
+import { checkDiyPick, diyRecord, diySlot, diyTokenOwner, diyPool, diySlotIds, isPrototypePick } from '../../../shared/diy.js';
+import { diyBringCap } from '../../../shared/diyBring.js';
 import { atPotential } from '../../../shared/potential.js';
 
 const posIntOr = (v, d) => (Number.isInteger(v) && v > 0 ? v : d);
+
+/**
+ * 某个已持有干员在一格自选槽位里能用的第一个可合成选择（技能 0 → 1 → 2，无模组），没有就 null。
+ * 用于 synthesizeBotRoster 的探测：先问「这名干员在这格能不能合出记录」，再决定要不要它进候选池。
+ * @param {any} data @param {string} slotId @param {string} charId
+ */
+function ownedPick(data, slotId, charId) {
+  for (const skillIndex of [0, 1, 2]) {
+    const pick = { charId, skillIndex, uniEquipId: null };
+    try { if (diyRecord(slotId, pick, { data })) return pick; } catch { /* missing form */ }
+  }
+  return null;
+}
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
@@ -149,8 +163,8 @@ export class PlayerDiy {
    *   widen it to slot an operator whose kit is still being written)
    * @returns {boolean} false when the picks are malformed (nothing changes) or the player is a bot
    */
-  setDiy(picks, { kitted = KITTED_CHARS } = {}) {
-    if (this.isBot) return false;
+  setDiy(picks, { kitted = KITTED_CHARS, allowBot = false } = {}) {
+    if (this.isBot && !allowBot) return false;
     const gd = this.m.gd;
     const data = gd.raw;
     const res = checkDiyPicks(picks, { data, kitted });
@@ -195,17 +209,74 @@ export class PlayerDiy {
     const stock = new DiyStock();
     const banned = [];
     const gd = this.m.gd;
+    const limits = gd.diyBringLimits;
+    const bring = limits && Array.isArray(this.diyBring) ? new Set(this.diyBring) : null;
     for (const slotId of Object.keys(this.diy || {})) {
       const rec = this._diyRecords.get(slotId);
       const slot = diySlot(slotId, gd.raw);
       if (!rec || !slot) continue;
-      const bonds = Array.isArray(rec.bonds) ? rec.bonds : [];
-      if (bonds.length > 0 && bonds.every((b) => off.has(b))) { banned.push(slotId); continue; }
+      // 盟约：所有盟约都灰才算灰；规程：核心盟约灰就算灰（gamedata.js bondsExclude）
+      if (gd.bondsExclude(rec, off)) { banned.push(slotId); continue; }
+      // 选择自编还没确认这个槽位（或确认的是另一套）：它不是「被禁」，只是**不进本局商店**。
+      if (limits && (!bring || !bring.has(slotId))) continue;
       const cap = gd.poolCopies(slotId);
       if (!(cap > 0)) continue;
       stock.entries.set(slotId, { cap, left: cap, tier: gd.tierOf(slotId), shopLevel: slot.shopLevel });
     }
     return { stock, banned: Object.freeze(banned) };
+  }
+
+  /**
+   * 给「大厅里没有名册」的机器人现造一份确定性的选择自编名册 [ASSUMED]：每阶从 kit 池里挑没被禁的，活跃盟约多的优先，
+   * 再按 charId，写到该阶前 N 个槽位（先填 5 阶再填 6 阶）。一名已持有的干员只用一次；原型可以两阶都用。无随机。
+   * 这一局没有带入上限时返回 false、名册一个字节都不动。
+   * @param {Set<string>} off 本局被关掉的盟约
+   * @param {Record<number, number>|null} limits
+   * @returns {boolean}
+   */
+  synthesizeBotRoster(off, limits) {
+    if (!limits) return false;
+    const data = this.m.gd.raw;
+    const gd = this.m.gd;
+    const kitted = this.m.diyKitted || KITTED_CHARS;
+    const usedOwned = new Set();
+    const picks = {};
+    const slotIds = diySlotIds(data);
+    const tiers = Object.keys(limits).map(Number).filter((n) => Number.isInteger(n)).sort((a, b) => a - b);
+    for (const tier of tiers) {
+      const cap = diyBringCap(limits, tier);
+      if (!(cap > 0)) continue;
+      const slots = slotIds.filter((id) => diySlot(id, data)?.tier === tier);
+      if (!slots.length) continue;
+      const candidates = [];
+      for (const charId of diyPool(tier, { data, kitted })) {
+        const proto = isPrototypePick(data, tier, charId);
+        if (!proto && usedOwned.has(charId)) continue;
+        const probe = proto ? { charId } : ownedPick(data, slots[0], charId);
+        if (!probe) continue;
+        let rec;
+        try { rec = diyRecord(slots[0], probe, { data }); } catch { rec = null; }
+        if (!rec || gd.bondsExclude(rec, off)) continue;
+        const bonds = Array.isArray(rec.bonds) ? rec.bonds : [];
+        candidates.push({ charId, proto, count: bonds.filter((b) => !off.has(b)).length });
+      }
+      candidates.sort((a, b) => (b.count - a.count) || (a.charId < b.charId ? -1 : a.charId > b.charId ? 1 : 0));
+      let n = 0;
+      for (const c of candidates) {
+        if (n >= cap) break;
+        const slotId = slots[n];
+        if (!slotId) break;
+        const pick = c.proto ? { charId: c.charId } : ownedPick(data, slotId, c.charId);
+        if (!pick) continue;
+        let rec;
+        try { rec = diyRecord(slotId, pick, { data }); } catch { rec = null; }
+        if (!rec || gd.bondsExclude(rec, off)) continue;
+        picks[slotId] = pick;
+        if (!c.proto) usedOwned.add(c.charId);
+        n += 1;
+      }
+    }
+    return this.setDiy(picks, { kitted, allowBot: true });
   }
 
   // poolOf(baseId) / pool() / mainPool() live in player/rules.js (design-level item A, docs/PS100-MIGRATION.md §10-A):

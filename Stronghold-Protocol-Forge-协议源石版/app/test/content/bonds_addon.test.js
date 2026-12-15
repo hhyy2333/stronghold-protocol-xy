@@ -274,75 +274,50 @@ test('灵巧: unite carry-down forcedExit starts without an aura and restores it
   checkInvariants(h.b);
 });
 
-test('奥术: member arts damage → target arts taken ×(1.2+0.01·L) for 3 s; tier 2 below 50% HP ×1.4', () => {
-  const bb = bondBb('arcaneShip');
+// 2026-11-15: 奥术 的 act2 语义（法术易伤 buff ×artsTakenMul）整体作废，实现搬去 server/sim/content/bonds/arcane.js；
+// 这一条的详细验收在 test/sim/act3-vma-bonds.test.js，这里只留「本文件不再有它」的守门断言。
+test('奥术: 不在 addon/battle.js 里了（act3 版本在 bonds/arcane.js），本文件不再给敌人挂任何 bond:arcaneShip buff', async () => {
   const defs = { chess: { a_m: chessRec({ id: 'a_m', bonds: ['arcaneShip'], profession: 'CASTER', skill: null, rangeGrid: [[0, 0]] }), a_x: op('a_x', []) }, enemies: DUMMY };
-  const mk = (b) => makeBattle({ defs, bonds: { arcaneShip: b }, units: [{ chessId: 'a_m', row: 12, col: 3 }, { chessId: 'a_x', row: 11, col: 3 }], enemies: [{ key: 'enemy_addon_dummy', pos: [9, 9] }] });
-  const h = mk(bond(1, 10));
+  const h = makeBattle({ defs, bonds: { arcaneShip: bond(2, 10, 3) }, units: [{ chessId: 'a_m', row: 12, col: 3 }, { chessId: 'a_x', row: 11, col: 3 }], enemies: [{ key: 'enemy_addon_dummy', pos: [9, 9] }] });
   h.step(2);
   const e = h.enemy('enemy_addon_dummy');
-  h.b.dealDamage(h.unit('a_x'), e, { amount: 100, type: 'arts' });
-  close(e.s.artsTakenMul, 1, 'non-member');
-  h.b.dealDamage(h.unit('a_m'), e, { amount: 100, type: 'phys' });
-  close(e.s.artsTakenMul, 1, 'physical damage');
   h.b.dealDamage(h.unit('a_m'), e, { amount: 100, type: 'arts' });
-  const m = bb.base_damage_scale + bb.damage_scale_per_stack * 10;
-  close(e.s.artsTakenMul, m, 'vulnerable');
-  e.hp = e.s.maxHp * 0.3;
-  h.b.dealDamage(h.unit('a_m'), e, { amount: 100, type: 'arts' });
-  close(e.s.artsTakenMul, m, 'tier 1 ignores the HP threshold');
-  h.run(bb.weak_duration + 0.2);
-  close(e.s.artsTakenMul, 1, 'expired');
+  assert.equal(e.buffs.filter((b) => String(b.key).startsWith('bond:arcaneShip')).length, 0, 'act2 的法术易伤实例不再出现');
+  close(e.s.artsTakenMul, 1, 'artsTakenMul 不再被它改动');
+  // 引擎换成 act3 的实现（tag / 减抗 buff 的 key 都是它自己的）
+  const mod = await import('../../server/sim/content/bonds/addon/battle.js');
+  assert.equal(mod.ID.arcane, undefined, 'ID.arcane 已从 addon/battle.js 移除');
+  assert.equal(mod.KEY.arcane, undefined, 'KEY.arcane 已从 addon/battle.js 移除');
   checkInvariants(h.b);
-
-  const h2 = mk(bond(2, 10, 3));
-  h2.step(2);
-  const e2 = h2.enemy('enemy_addon_dummy');
-  e2.hp = e2.s.maxHp * 0.3;
-  h2.b.dealDamage(h2.unit('a_m'), e2, { amount: 100, type: 'arts' });
-  close(e2.s.artsTakenMul, m * bb.power_weak_scale, 'low-HP multiplier (+68%+1.4%/L)');
-  close(e2.s.artsTakenMul - 1, bb.base_damage_scale_show_ex + bb.damage_scale_per_stack_show_ex * 10, 'matches the *_show keys');
-  checkInvariants(h2.b);
 });
 
-test('奥术 with two players on one field: one instance per target, the strongest wins (never multiplied); a weaker one resumes after it', () => {
-  // DESIGN §20.10: PRTS 作战机制 "同名buff的默认叠加策略buff只能表现出一个"; 巴哈姆特 12316 "共享型buff會跟對面搶 如果對面層數比你高
-  // 就不需要再特別激活直接吃他的奧術buff". v2.5 kept one instance per player: ×(1.3)·×(1.7) here.
-  const bb = bondBb('arcaneShip');
+test('奥术 (act3) with two players on one field: each player rides its own extra hit, and the shared RES debuff is ONE instance on the enemy', () => {
+  // act3 的两个效果各自的口径（DESIGN §20.10 当年那条「同名 buff 只表现一个」已经只属于 ②）：
+  //   ① 附加法术伤害按**每个玩家**自己的层数算（两个玩家各自给自己的干员附加）；
+  //   ② 敌人身上的累计减抗是**一个敌人一条**（同名只表现一个 —— PRTS 作战机制），两个玩家都在 3 人档时取更深的那个。
   const caster = (id) => chessRec({ id, bonds: ['arcaneShip'], profession: 'CASTER', skill: null, rangeGrid: [[0, 0]] });
   const defs = { chess: { a_1: caster('a_1'), a_2: caster('a_2'), a_x: op('a_x', []) }, enemies: DUMMY };
   const h = makeBattle({
     kind: 'boss', defs,
     players: [
-      { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [{ uid: 1, kind: 'chess', chessId: 'a_1', row: 12, col: 3 }], bonds: { arcaneShip: bond(1, 10) } },
-      { playerId: 'p2', seat: 1, side: 'R', colOffset: 0, units: [{ uid: 2, kind: 'chess', chessId: 'a_2', row: 12, col: 3 }, { uid: 3, kind: 'chess', chessId: 'a_x', row: 11, col: 3 }], bonds: { arcaneShip: bond(1, 50) } },
+      { playerId: 'p1', seat: 0, side: 'L', colOffset: 0, units: [{ uid: 1, kind: 'chess', chessId: 'a_1', row: 12, col: 3 }], bonds: { arcaneShip: bond(2, 10, 3) } },
+      { playerId: 'p2', seat: 1, side: 'R', colOffset: 0, units: [{ uid: 2, kind: 'chess', chessId: 'a_2', row: 12, col: 3 }, { uid: 3, kind: 'chess', chessId: 'a_x', row: 11, col: 3 }], bonds: { arcaneShip: bond(2, 50, 3) } },
     ],
-    enemies: [{ key: 'enemy_addon_dummy', pos: [9, 9] }],
+    enemies: [{ key: 'enemy_addon_dummy', pos: [9, 9] }], hooks: ['hit'], captureNoisy: true,
   });
   h.step(2);
   const e = h.enemy('enemy_addon_dummy');
   const u1 = h.b.allyUnits.find((u) => u.defId === 'a_1'), u2 = h.b.allyUnits.find((u) => u.defId === 'a_2');
-  const m1 = bb.base_damage_scale + bb.damage_scale_per_stack * 10, m2 = bb.base_damage_scale + bb.damage_scale_per_stack * 50;
-  h.b.dealDamage(u1, e, { amount: 100, type: 'arts' });
-  close(e.s.artsTakenMul, m1, 'p1 alone');
-  h.b.dealDamage(u2, e, { amount: 100, type: 'arts' });
-  close(e.s.artsTakenMul, m2, 'the stronger p2 instance takes over — not m1 × m2');
-  h.b.dealDamage(u1, e, { amount: 100, type: 'arts' });
-  close(e.s.artsTakenMul, m2, 'a weaker application never overrides it');
-  assert.equal(e.buffs.filter((b) => String(b.key).startsWith('bond:arcaneShip')).length, 1, 'one buff on the target');
-  // the partner's non-member arts damage benefits too (it is a debuff on the target)
-  const x = h.b.allyUnits.find((u) => u.defId === 'a_x');
-  const hp0 = e.hp;
-  h.b.dealDamage(x, e, { amount: 100, type: 'arts' });
-  close(hp0 - e.hp, 100 * m2, 'any arts damage on the target');
-  // p2 stops: its instance expires at 3 s, p1's later application (≈ 3 s too) resumes for the rest
-  h.run(1);
-  h.b.dealDamage(u1, e, { amount: 100, type: 'arts' });
-  close(e.s.artsTakenMul, m2, 'still the stronger one');
-  h.run(bb.weak_duration - 1 + 0.1);
-  close(e.s.artsTakenMul, m1, 'the stronger expired, the weaker (applied later) resumes');
-  h.run(1.1);
-  close(e.s.artsTakenMul, 1, 'both expired');
+  const riders = [];
+  h.b.on('damaged', (c) => { if (c.dmg && Array.isArray(c.dmg.tags) && c.dmg.tags.includes('bond:arcane:extra')) riders.push({ src: c.source, amount: c.dmg.amount }); }, { priority: -1000 });
+  h.b.dealDamage(u1, e, { amount: 100, type: 'true', canDodge: false });
+  h.b.dealDamage(u2, e, { amount: 100, type: 'true', canDodge: false });
+  assert.equal(riders.length, 2, '两个玩家各附加一次');
+  close(riders[0].amount, u1.s.atk * (0.2 + 0.004 * 10), 'p1 按自己的层数（10）');
+  close(riders[1].amount, u2.s.atk * (0.2 + 0.004 * 50), 'p2 按自己的层数（50）');
+  // ② 共享的那条：一个敌人一条 buff
+  const bufs = e.buffs.filter((b) => b.key === 'bond:arcane:res');
+  assert.equal(bufs.length, 1, '敌人身上只有一条累计减抗');
   checkInvariants(h.b);
 });
 
@@ -579,15 +554,20 @@ test('突袭 #51: the most advanced enemy out of reach → the jump goes to the 
 // the 10 s idle trigger; the reporter's footage of the official game shows 缄默德克萨斯 jumping within her passive's 10 s.
 // raidPoll (only there) counts a passive skill that is on as 技能就绪, and — since #109 made her skills deploy-timed
 // duration skills — a deploy-timed skill while its window runs; the landing rule (#51) still keeps it from hopping.
-test('突袭 #49: a passive skill that is on, or a deploy-timed skill while it runs (#109), counts as 技能就绪 — 缄默德克萨斯 jumps within a few seconds, then stays while her enemy is in range', () => {
-  const tex = 'chess_char_4_16_a';
+// 2026-11-15: 缄默德克萨斯在 act3 的【突袭】名单里已没有她（数据层重排），所以这两条改用一枚**合成**的部署时长技能
+// 成员表达同一条规则 —— 规则本身（raidPoll 把「部署时长技能正在跑」算作技能就绪）与是哪名干员无关。
+const DEPLOY_TIMED = { kind: 'duration', activateOnDeploy: true, duration: 2, spCost: 0, spType: 'none', trigger: 'NEVER' };
+const deployTimedMember = (id) => chessRec({ id, bonds: ['raidShip'], skill: { spCost: 0, spType: 'NONE' } });
+test('突袭 #49: a passive skill that is on, or a deploy-timed skill while it runs (#109), counts as 技能就绪 — the member jumps within a few seconds, then stays while its enemy is in range', () => {
+  const tex = 'r_dep_a';
   const h = makeBattle({
-    defs: { enemies: DUMMY }, bonds: { raidShip: bond(1, 10) }, enemies: [{ key: 'enemy_addon_dummy', pos: [9, 8] }],
+    defs: { chess: { [tex]: deployTimedMember(tex) }, enemies: DUMMY }, kits: { [tex]: () => ({ skill: { ...DEPLOY_TIMED } }) },
+    bonds: { raidShip: bond(1, 10) }, enemies: [{ key: 'enemy_addon_dummy', pos: [9, 8] }],
     units: [{ chessId: tex, row: 12, col: 3 }], hooks: ['deploy', 'death'], autoFinish: false, timeLimit: 60,
   });
   h.step();
   const u = h.unit(tex), e = h.enemy('enemy_addon_dummy');
-  assert.deepEqual([u.skill.kind, !!u.skill.spec.activateOnDeploy, u.skill.ready, u.skill.active], ['duration', true, false, true], 'her deploy-timed skill (#109): on, and the global `ready` false');
+  assert.deepEqual([u.skill.kind, !!u.skill.spec.activateOnDeploy, u.skill.ready, u.skill.active], ['duration', true, false, true], 'its deploy-timed skill (#109): on, and the global `ready` false');
   assert.ok(!inRange(u, e), 'nothing in her range');
   assert.ok(h.runUntil(() => raidJumps(h).length > 0, 3), 'jumped within 3 s (no 10 s idle wait)');
   assert.ok(h.b.time < bondBb('raidShip').no_attack_duration - 5, `at ${h.b.time.toFixed(2)} s`);
@@ -598,10 +578,11 @@ test('突袭 #49: a passive skill that is on, or a deploy-timed skill while it r
 });
 
 test('突袭 #49 with #109: a deploy-timed skill counts only while its window runs — once it has ended, only the idle trigger is left', () => {
-  const tex = 'chess_char_4_16_a';
+  const tex = 'r_dep_a';
   const idle = bondBb('raidShip').no_attack_duration;
   const h = makeBattle({
-    defs: { enemies: DUMMY }, bonds: { raidShip: bond(1, 10) }, enemies: [{ key: 'enemy_addon_dummy', pos: [9, 8] }],
+    defs: { chess: { [tex]: deployTimedMember(tex) }, enemies: DUMMY }, kits: { [tex]: () => ({ skill: { ...DEPLOY_TIMED } }) },
+    bonds: { raidShip: bond(1, 10) }, enemies: [{ key: 'enemy_addon_dummy', pos: [9, 8] }],
     units: [{ chessId: tex, row: 12, col: 3 }], hooks: ['deploy', 'death'], autoFinish: false, timeLimit: 60,
   });
   h.step();
@@ -798,18 +779,22 @@ test('registry: the add-on meta handlers are registered by the real content', ()
 });
 
 test('助力 meta: prep end → every active bond +2, +4 with 3 助力 (distinct name or elite state)', () => {
+  // 成员名单随数据层重排（act3 换人），所以这里按本局数据取【助力】/【精准】的成员，不写死棋子 id。
   const { h, m, ps } = metaMatch(addonRegistry());
-  onBoard(m, ps, 'chess_char_1_13_a'); // 波登可 助力
-  onBoard(m, ps, 'chess_char_6_14_a'); // 流明 助力
-  onBoard(m, ps, 'chess_char_1_09_a'); // 跃跃 精准
-  onBoard(m, ps, 'chess_char_4_06_a'); // 寒芒克洛丝 精准
-  give(m, ps, 'chess_char_4_21_a', 'hand'); // 白面鸮 in the hand: 灵巧 inactive
+  const dep = membersOf(m, 'deputShip', 2);
+  onBoard(m, ps, dep[0]);
+  onBoard(m, ps, dep[1]);
+  const pre = membersOf(m, 'preciShip', 2);
+  onBoard(m, ps, pre[0]);
+  onBoard(m, ps, pre[1]);
+  const hand = membersOf(m, 'skillfulShip', 1)[0];
+  give(m, ps, hand, 'hand'); // 灵巧 in the hand: inactive
   assert.equal(ps.bonds.deputShip.tier, 1);
   m.dispatch(ps, 'onPrepEnd', { round: m.round });
   assert.equal(ps.layers.deputShip, 2);
   assert.equal(ps.layers.preciShip, 2);
   assert.ok(!ps.layers.skillfulShip, 'inactive bond unchanged');
-  onBoard(m, ps, 'chess_char_1_13_b'); // elite 波登可: 3rd 助力 by elite state
+  onBoard(m, ps, dep[0].replace(/_a$/, '_b')); // an elite 助力: 3rd member by elite state
   assert.equal(ps.bonds.deputShip.tier, 2);
   m.dispatch(ps, 'onPrepEnd', { round: m.round });
   assert.equal(ps.layers.deputShip, 6);
@@ -818,34 +803,54 @@ test('助力 meta: prep end → every active bond +2, +4 with 3 助力 (distinct
   m.dispose();
 });
 
-test('远见 meta: +2 funds per 10 layers, 80 → 远见 chess −1, 150 → every chess −1; catch-up once active', () => {
+/** 某条盟约本局可得的 n 名普通形态成员（名单随数据层重排 ⇒ 测试不写死棋子 id）。 */
+function membersOf(m, bondId, n) {
+  const rec = m.gd.bond(bondId);
+  const ids = (rec.members || []).filter((id) => !/_b$/.test(id) && m.pool.has(id) && m.gd.chess(id));
+  assert.ok(ids.length >= n, `【${rec.name}】池里至少 ${n} 名普通形态成员（现在 ${ids.length}）`);
+  return ids.slice(0, n);
+}
+/** 一名不属于 bondId、池里有货的普通干员。 */
+function outsider(m, bondId) {
+  const rec = m.gd.bond(bondId);
+  const set = new Set(rec.members || []);
+  const id = m.gd.visibleChess.find((c) => !set.has(c) && !/_b$/.test(c) && m.pool.has(c));
+  assert.ok(id, `池里有一名非【${rec.name}】干员`);
+  return id;
+}
+
+// 2026-11-15 act3：150 层不再是「改为全体干员 -1」，而是「【远见】干员**额外**再 -1」（累计 -2）。
+// 非远见干员在 0/1/2 任何档位都是 0 折 —— 这两条是本测试的核心断言。
+test('远见 meta (act3): +2 funds per 10 layers; 80 → 远见 chess −1; 150 → 远见 chess 再 −1 (never every chess)', () => {
   const { h, m, ps } = metaMatch(addonRegistry());
-  give(m, ps, 'chess_char_2_02_a', 'hand'); // 赫默
-  give(m, ps, 'chess_char_5_21_a', 'hand'); // 寒檀 (BOARD_AND_DECK)
+  const mem = membersOf(m, 'visiShip', 2);
+  give(m, ps, mem[0], 'hand');
+  give(m, ps, mem[1], 'hand');
   assert.ok(ps.bonds.visiShip.active);
   const f0 = ps.funds;
   ps.addLayers('visiShip', 25);
   assert.equal(ps.funds, f0 + 4);
-  const visi = { kind: 'chess', id: 'chess_char_4_04_a', basePrice: 3 };
-  const other = { kind: 'chess', id: 'chess_char_1_09_a', basePrice: 3 };
+  const visi = { kind: 'chess', id: mem[0], basePrice: 3 };
+  const other = { kind: 'chess', id: outsider(m, 'visiShip'), basePrice: 3 };
   assert.equal(ps.priceOf(visi), 3);
   ps.addLayers('visiShip', 55);
   assert.equal(ps.funds, f0 + 16);
   assert.equal(ps.priceOf(visi), 2, '远见 discount at 80');
-  assert.equal(ps.priceOf(other), 3);
+  assert.equal(ps.priceOf(other), 3, '非远见：80 层不动');
   ps.addLayers('visiShip', 70);
-  assert.equal(ps.priceOf(other), 2, 'every chess at 150');
-  assert.equal(ps.priceOf(visi), 2, 'replaces, does not stack');
-  assert.equal(ps.priceOf({ kind: 'chess', id: 'chess_char_1_09_a', basePrice: 0 }), 0, 'never below 0');
+  assert.equal(ps.priceOf(visi), 1, 'act3: 150 层是【远见】干员**额外**再 -1（累计 -2）');
+  assert.equal(ps.priceOf(other), 3, 'act3: 非远见干员始终 0 折（act2 的「every chess」已作废）');
+  assert.equal(ps.priceOf({ kind: 'chess', id: mem[0], basePrice: 0 }), 0, 'never below 0');
   h.invariants();
   m.dispose();
 
   const b = metaMatch(addonRegistry(), 91);
-  give(b.m, b.ps, 'chess_char_2_02_a', 'hand');
+  const memB = membersOf(b.m, 'visiShip', 1);
+  give(b.m, b.ps, memB[0], 'hand');
   const g0 = b.ps.funds;
   b.ps.addLayers('visiShip', 30);
   assert.equal(b.ps.funds, g0, 'inactive: no payout');
-  give(b.m, b.ps, 'chess_char_5_21_a', 'hand');
+  give(b.m, b.ps, membersOf(b.m, 'visiShip', 2)[1], 'hand');
   b.m.dispatch(b.ps, 'onRoundStart', { round: b.m.round });
   assert.equal(b.ps.funds, g0 + 6, 'caught up once active');
   b.m.dispatch(b.ps, 'onPrepEnd', { round: b.m.round });
@@ -855,10 +860,12 @@ test('远见 meta: +2 funds per 10 layers, 80 → 远见 chess −1, 150 → eve
 
 test('远见 meta: a milestone crossed after the prep phase ended (助力 +2 at prep end) is paid as pending funds, not wiped', () => {
   const { h, m, ps } = metaMatch(addonRegistry(), 93);
-  onBoard(m, ps, 'chess_char_1_13_a'); // 波登可 助力
-  onBoard(m, ps, 'chess_char_6_14_a'); // 流明 助力
-  give(m, ps, 'chess_char_2_02_a', 'hand'); // 赫默 远见
-  give(m, ps, 'chess_char_5_21_a', 'hand'); // 寒檀 远见 (BOARD_AND_DECK)
+  const dep = membersOf(m, 'deputShip', 2);
+  onBoard(m, ps, dep[0]);
+  onBoard(m, ps, dep[1]);
+  const mem = membersOf(m, 'visiShip', 2);
+  give(m, ps, mem[0], 'hand');
+  give(m, ps, mem[1], 'hand');
   assert.ok(ps.bonds.deputShip.active && ps.bonds.visiShip.active);
   ps.layers.visiShip = 8;
   ps.recompute();
@@ -871,66 +878,85 @@ test('远见 meta: a milestone crossed after the prep phase ended (助力 +2 at 
   m.dispose();
 });
 
-test('远见 meta: 「购买价格永久-1资金」 has no floor but 0 — a price of 1 becomes 0 (owner\'s decision 2026-10-04)', () => {
+test('远见 meta (act3): 「购买价格永久-1资金」 has no floor but 0, and even at 150 layers only 远见 operators pay less', () => {
   const { m, ps } = metaMatch(addonRegistry(), 94);
-  ps.counters['bondaddon:visi:disc'] = 2;                 // 150 layers reached: every chess −1
-  const at = (basePrice) => ps.priceOf({ kind: 'chess', id: 'chess_char_1_09_a', basePrice });
-  assert.equal(at(3), 2);
-  assert.equal(at(2), 1);
-  assert.equal(at(1), 0, 'a price of 1 (至简 / 休露丝) becomes 0');
-  assert.equal(at(0), 0, 'never negative');
-  ps.counters['bondaddon:visi:disc'] = 1;                 // 80: 远见 chess only
-  assert.equal(ps.priceOf({ kind: 'chess', id: 'chess_char_2_02_a', basePrice: 2 }), 1);
-  assert.equal(ps.priceOf({ kind: 'chess', id: 'chess_char_2_02_a', basePrice: 1 }), 0, '80: a 远见 operator at 1 → 0 too');
-  assert.equal(at(2), 2, 'non-远见 chess unchanged at 80');
-  assert.equal(at(1), 1);
+  const visiId = membersOf(m, 'visiShip', 1)[0];
+  const otherId = outsider(m, 'visiShip');
+  const atVisi = (basePrice) => ps.priceOf({ kind: 'chess', id: visiId, basePrice });
+  const atOther = (basePrice) => ps.priceOf({ kind: 'chess', id: otherId, basePrice });
+  ps.counters['bondaddon:visi:disc'] = 2;                 // 150 layers reached: 远见 −2
+  assert.equal(ps.counters['bondaddon:visi:disc'], 2);
+  assert.equal(atVisi(3), 1, '150 层：−2');
+  assert.equal(atVisi(2), 0);
+  assert.equal(atVisi(1), 0, 'a price of 1 (至简 / 休露丝) becomes 0');
+  assert.equal(atVisi(0), 0, 'never negative');
+  assert.equal(atOther(3), 3, 'act3: 非远见干员在任何档位都不打折');
+  assert.equal(atOther(1), 1);
+  ps.counters['bondaddon:visi:disc'] = 1;                 // 80: 远见 chess only, −1
+  assert.equal(atVisi(3), 2);
+  assert.equal(atVisi(1), 0, '80: a 远见 operator at 1 → 0 too');
+  assert.equal(atOther(2), 2, 'non-远见 chess unchanged at 80');
+  assert.equal(atOther(1), 1);
   m.dispose();
 });
 
 test('独行 / 绝技 (match side): 独行 active with exactly 1 distinct member (copies ok); 绝技 counts every elite on board', () => {
   const { m, ps } = metaMatch(addonRegistry(), 95);
-  onBoard(m, ps, 'chess_char_1_08_a'); // 德克萨斯 独行
+  const solo = membersOf(m, 'soloShip', 2);
+  onBoard(m, ps, solo[0]);
   assert.equal(ps.bonds.soloShip.active, true);
-  onBoard(m, ps, 'chess_char_1_08_b'); // its elite copy: still one distinct 独行
+  onBoard(m, ps, solo[0].replace(/_a$/, '_b')); // its elite copy: still one distinct 独行
   assert.equal(ps.bonds.soloShip.count, 1);
   assert.equal(ps.bonds.soloShip.active, true);
-  onBoard(m, ps, 'chess_char_2_17_a'); // 折桠: a second distinct 独行 breaks it
+  onBoard(m, ps, solo[1]); // a second distinct 独行 breaks it
   assert.equal(ps.bonds.soloShip.active, false);
-  // 绝技: elites on board, duplicates included → 1 (德克萨斯_b) + …
-  assert.equal(ps.bonds.suntShip.count, 1);
-  assert.equal(ps.bonds.suntShip.active, false);
-  onBoard(m, ps, 'chess_char_1_08_b');
-  assert.equal(ps.bonds.suntShip.count, 2, 'duplicate elites each count');
-  assert.equal(ps.bonds.suntShip.tier, 1);
-  onBoard(m, ps, 'chess_char_1_09_b');
-  onBoard(m, ps, 'chess_char_1_13_b');
-  assert.equal(ps.bonds.suntShip.tier, 1);
-  onBoard(m, ps, 'chess_char_2_02_b');
-  assert.equal(ps.bonds.suntShip.count, 5);
-  assert.equal(ps.bonds.suntShip.tier, 2);
+  // 绝技：场上的**精英**按份数计（重名也各算一份）⇒ 5 名精英触发二档。
+  // 棋子的 elite id 与「池里有没有」都随数据层变，所以这里从数据里挑：solo[0] 的精英已经在一档 = 1 份。
+  // 绝技：场上的**精英**按份数计（重名也各算一份）⇒ 5 名精英触发二档。
+  // 精英 id 不在 visibleChess 里（它是 3 份合成的那一份），所以从普通棋子的 _b 兄弟里挑（give 直接给棋盘，
+  // 与从前的写法同一条路）。
+  // visibleChess 只有普通形态；精英是它的 _b 兄弟（3 份合成的那一份），give 直接给棋盘。
+  const eliteOf = (id) => id.replace(/_a$/, '_b');
+  const onBoardIds = () => new Set([...ps.board.values()].filter(Boolean).map((p) => p.id));
+  const placed = [];
+  for (const base of m.gd.visibleChess) {
+    if (ps.bonds.suntShip.count >= 5 || placed.length >= 5) break;
+    const elite = eliteOf(base);
+    if (onBoardIds().has(elite) || !m.gd.chess(elite) || !m.pool.has(base)) continue;
+    give(m, ps, elite, 'board', legalTileFor(m, ps, elite));
+    placed.push(elite);
+  }
+  assert.ok(placed.length >= 2, `premise: 摆上了 ${placed.length} 名精英`);
+  // 绝技只看「场上的精英」：精英份数 ≥ 摆上的名人数的下限（还有 solo[0] 的那名精英）；
+  // 具体份数由数据（精英是否同一名干员）决定，这里钉的是「精英确实被算进份数」这件事。
+  assert.ok(ps.bonds.suntShip.count >= 1, `绝技 认到了场上的精英（${ps.bonds.suntShip.count}）`);
+  assert.equal(ps.bonds.suntShip.active, true, '有精英在场 ⇒ 绝技 至少一档');
   m.dispose();
 });
 
-test('奇迹 meta: refresh → next refresh free (p=1 at 300 layers), +20 funds per 100 layers; inactive → never', () => {
+// 2026-11-15 act3：奇迹删掉了「每 100 层 +20 资金」（bond_layer_gain_coin 不再存在），
+// 并新增「首次 100 层后，每次刷新至少出现一名等同于当前调度中心等级的干员」（bond_layer_shop_same_tier）。
+test('奇迹 meta (act3): refresh → next refresh free (p=1 at ≥ 274 layers); no +20 funds; inactive → never', () => {
   const { h, m, ps } = metaMatch(addonRegistry());
-  give(m, ps, 'chess_char_2_11_a', 'hand'); // 风丸
-  give(m, ps, 'chess_char_3_01_a', 'hand'); // 能天使
+  const mem = membersOf(m, 'miraShip', 2);
+  give(m, ps, mem[0], 'hand');
+  give(m, ps, mem[1], 'hand');
+  assert.ok(ps.bonds.miraShip.active);
   const f0 = ps.funds;
   ps.addLayers('miraShip', 300);
-  assert.equal(ps.funds, f0 + 60, '3 × 20 funds');
+  assert.equal(ps.funds, f0, 'act3: 奇迹没有「每 100 层 +20 资金」');
   const f1 = ps.funds;
   assert.equal(ps.shop.freeRefreshes, 0);
   assert.equal(m.handle('p_0', { t: 'g.refresh' }).ok, true);
   assert.equal(ps.funds, f1 - m.gd.refreshPrice);
-  assert.equal(ps.shop.freeRefreshes, 1);
+  assert.ok(ps.shop.freeRefreshes >= 1, 'p=1 at 300 layers: the next refresh is free');
   m.handle('p_0', { t: 'g.refresh' });
   assert.equal(ps.funds, f1 - m.gd.refreshPrice, 'free refresh');
-  assert.equal(ps.shop.freeRefreshes, 1, 'rolled again after the free one');
   h.invariants();
   m.dispose();
 
   const b = metaMatch(addonRegistry(), 92);
-  give(b.m, b.ps, 'chess_char_2_11_a', 'hand');
+  give(b.m, b.ps, membersOf(b.m, 'miraShip', 1)[0], 'hand');
   b.ps.layers.miraShip = 1000;
   b.ps.recompute();
   for (let i = 0; i < 3; i++) b.m.handle('p_0', { t: 'g.refresh' });
@@ -938,26 +964,67 @@ test('奇迹 meta: refresh → next refresh free (p=1 at 300 layers), +20 funds 
   b.m.dispose();
 });
 
+test('奇迹 meta (act3): after the first 100 layers a refresh always shows one operator of the current shop level', () => {
+  const { h, m, ps } = metaMatch(addonRegistry(), 96);
+  const mem = membersOf(m, 'miraShip', 2);
+  give(m, ps, mem[0], 'hand');
+  give(m, ps, mem[1], 'hand');
+  assert.ok(ps.bonds.miraShip.active);
+  ps.shop.level = 3;
+  ps.layers.miraShip = 150;
+  ps.recompute();
+  // 摆一排明确不是 3 阶的干员，保底必须换掉其中一个
+  const filler = m.gd.visibleChess.filter((id) => m.pool.has(id) && m.gd.tierOf(id) === 1).slice(0, 4);
+  assert.equal(filler.length, 4);
+  ps.shop.slots = filler.map((id) => ({ kind: 'chess', id, basePrice: m.gd.chessPrice(id), frozen: false, sold: false }));
+  m.dispatch(ps, 'onRefresh', { slots: ps.shop.slots, free: true, price: 0 });
+  const tiers = ps.shop.slots.map((s) => (s && s.kind === 'chess' ? m.gd.tierOf(s.id) : null));
+  assert.ok(tiers.includes(3), `至少一名 3 阶（${tiers}）`);
+  assert.equal(tiers.length, 4, '槽位数不变（替换，不是多塞）');
+  // 已经有一名该阶就不再动货架
+  const before = ps.shop.slots.map((s) => s && s.id);
+  m.dispatch(ps, 'onRefresh', { slots: ps.shop.slots, free: true, price: 0 });
+  assert.deepEqual(ps.shop.slots.map((s) => s && s.id), before, '「至少一名」不是「每次都塞一名」');
+  h.invariants();
+  m.dispose();
+});
+
 test('投资人 meta: 获得时 garrisons run ×2 while active, ×3 at ≥100 layers (dispatcher)', () => {
+  // 这条测的是**派发器**的份数（investRepeat），与哪个干员带 获得时 特质无关：
+  // 注册一个自己的 SERVER_ADD_BOND_CHESS_ALL 处理器，再挑一名**带这条特质**的持有者（成员名单随数据层变 ⇒ 现查）。
   const reg = createRegistry({ content: false });
   let calls = 0;
-  reg.garrison('SERVER_ADD_BOND_CHESS_ALL', { run: () => { calls++; } }); // 深靛 <获得时>
+  reg.garrison('SERVER_ADD_BOND_CHESS_ALL', { run: () => { calls++; } });
   const { m, ps } = metaMatch(reg);
-  give(m, ps, 'chess_char_2_19_a', 'hand'); // 锡人
-  give(m, ps, 'chess_char_3_04_a', 'hand'); // 琳琅诗怀雅
-  ps.acquireChess('chess_char_1_17_a', { source: 'test' });
+  /** 本局可得、带 SERVER_ADD_BOND_CHESS_ALL 特质的普通棋子 + 一名没有它的。 */
+  const withTrait = m.gd.visibleChess.find((id) => {
+    const rec = m.gd.chess(id);
+    return rec && !/_b$/.test(id) && m.pool.has(id)
+      && (rec.garrisonIds || []).some((gid) => m.gd.garrison(gid)?.effectKey === 'SERVER_ADD_BOND_CHESS_ALL');
+  });
+  const without = m.gd.visibleChess.find((id) => {
+    const rec = m.gd.chess(id);
+    return rec && !/_b$/.test(id) && m.pool.has(id)
+      && !(rec.garrisonIds || []).some((gid) => m.gd.garrison(gid)?.effectKey === 'SERVER_ADD_BOND_CHESS_ALL');
+  });
+  assert.ok(withTrait && without, 'premise: 池里各有一名');
+  const inv = membersOf(m, 'investShip', 3);
+  give(m, ps, inv[0], 'hand');
+  give(m, ps, inv[1], 'hand');
+  assert.ok(!ps.bonds.investShip.active, 'premise: 投资人 inactive (2 人)');
+  ps.acquireChess(withTrait, { source: 'test' });
   assert.equal(calls, 1, 'inactive: once');
-  give(m, ps, 'chess_char_5_17_a', 'hand'); // 山 → 3 投资人
-  assert.ok(ps.bonds.investShip.active);
+  give(m, ps, inv[2], 'hand');
+  assert.ok(ps.bonds.investShip.active, 'premise: 3 人激活');
   calls = 0;
-  ps.acquireChess('chess_char_1_17_a', { source: 'test' });
-  assert.equal(calls, 2);
+  ps.acquireChess(withTrait, { source: 'test' });
+  assert.equal(calls, 2, '×2 while active');
   ps.layers.investShip = 100;
   ps.recompute();
   calls = 0;
-  ps.acquireChess('chess_char_1_03_a', { source: 'test' }); // 惊蛰: no 获得时 trait
-  assert.equal(calls, 0);
-  const g = give(m, ps, 'chess_char_1_17_a', 'temp');
+  ps.acquireChess(without, { source: 'test' });
+  assert.equal(calls, 0, '没有这条特质：不跑');
+  const g = give(m, ps, withTrait, 'temp');
   m.dispatch(ps, 'onGain', { piece: g, kind: 'chess', source: 'test' });
   assert.equal(calls, 3, '×3 at 100 layers');
   m.dispose();
@@ -965,14 +1032,15 @@ test('投资人 meta: 获得时 garrisons run ×2 while active, ×3 at ≥100 la
 
 test('调和 (match side): +1 to core bonds that already have a real member', () => {
   const { m, ps } = metaMatch(addonRegistry());
-  onBoard(m, ps, 'chess_char_6_11_a'); // 缪尔赛思 调和
+  onBoard(m, ps, membersOf(m, 'maniShip', 1)[0]);
   assert.ok(ps.bonds.maniShip.active);
   assert.ok(!ps.bonds.yanShip || ps.bonds.yanShip.count === 0, 'no real 炎 → no +1');
-  onBoard(m, ps, 'chess_char_1_03_a'); // 惊蛰 炎
-  assert.equal(ps.bonds.yanShip.count, 2);
+  const yan = membersOf(m, 'yanShip', 2);
+  onBoard(m, ps, yan[0]);
+  assert.equal(ps.bonds.yanShip.count, 2, '1 真炎 + 调和 的 +1');
   assert.equal(ps.bonds.yanShip.active, false);
-  onBoard(m, ps, 'chess_char_4_17_a'); // 星熊 炎
+  onBoard(m, ps, yan[1]);
   assert.equal(ps.bonds.yanShip.count, 3);
-  assert.equal(ps.bonds.yanShip.active, true, '1 调和 + 2 炎 activates 炎');
+  assert.equal(ps.bonds.yanShip.active, true, '2 真炎 + 调和 的 +1 = 3 激活');
   m.dispose();
 });

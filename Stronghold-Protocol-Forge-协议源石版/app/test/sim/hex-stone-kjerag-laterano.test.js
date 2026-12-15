@@ -1100,6 +1100,74 @@ test('圣佑: 没有狙击伤害就不多这一行（没有卡 / 还没打出去
 });
 
 // =====================================================================================================================
+// 圣佑 · 「累计子弹量」跨战斗（业主 2026-11-06「每回合都要重新叠，修复一下按照文本累计量造成伤害」）
+
+test('圣佑: 累计子弹量从 battleInput.hexAmmoTotal 起算 —— 第二场不再从 0 重新叠（业主 2026-11-06）', () => {
+  // 第一场：打掉 4 颗 ⇒ 本场累计 4，战报把新总数交回对局
+  const first = field([seat('p1', 0, { effects: [refOf(CARD_LA, 'lateranoSanctuary', LA)], units: [at(1, 9, 6, 'test_laterano')], bonds: bondsOf() })],
+    { defs: { chess: { test_laterano: laAmmo(4) }, enemies: { enemy_dummy: dummy() } } });
+  const i1 = installLateranoSanctuary(hexHooks(first.battle));
+  first.run(1);
+  const u1 = ops(first)[0];
+  u1.skill.activate('test', { free: true });
+  for (let i = 0; i < 2; i++) first.battle.forceAttack(u1, [foes(first)[0]]);
+  assert.equal(i1.ammoTotal, 4, 'premise: 第一场累计 4 颗');
+  first.b.forceEnd('forced');
+  assert.equal(first.b.result().perPlayer.p1.hexAmmoTotal, 4, '战报把本局累计子弹量交回对局');
+
+  // 第二场：输入带着这 4 颗 ⇒ 累计从 4 起算，不是从 0
+  const seat2 = seat('p1', 0, { effects: [refOf(CARD_LA, 'lateranoSanctuary', LA)], units: [at(1, 9, 6, 'test_laterano')], bonds: bondsOf() });
+  seat2.hexAmmoTotal = 4;
+  const second = field([seat2], { defs: { chess: { test_laterano: laAmmo(2) }, enemies: { enemy_dummy: dummy() } } });
+  const i2 = installLateranoSanctuary(hexHooks(second.battle));
+  assert.equal(i2.ammoTotal, 4, '开打前累计就是上一局存下来的 4 颗');
+  second.run(1);
+  const u2 = ops(second)[0];
+  u2.skill.activate('test', { free: true });
+  second.battle.forceAttack(u2, [foes(second)[0]]);   // 引擎 1 发 + 额外 1 发 = 2 颗
+  assert.equal(i2.ammoTotal, 6, '第二场只新花 2 颗 ⇒ 累计 4 + 2 = 6（不是重新从 2 开始）');
+  assert.equal(i2.ammoCounted, 2, '本场新增的那部分是 2 颗');
+  second.run(2.1);                                    // t = 3.1：第一个脉冲
+  assert.equal(i2.snipes, 1);
+  assert.equal(i2.snipeAmount, 6 * 325, '狙击按**跨战斗累计** 6 颗 × 325 结算');
+  second.b.forceEnd('forced');
+  assert.equal(second.b.result().perPlayer.p1.hexAmmoTotal, 6, '战报交回 6，下一场再从 6 起算');
+  second.invariants();
+  first.invariants();
+});
+
+test('圣佑: 没有带 hexAmmoTotal 的输入（老战报 / 手搓）从 0 起算，与改动前逐字节相同', () => {
+  const h = field([seat('p1', 0, { effects: [refOf(CARD_LA, 'lateranoSanctuary', LA)], units: [at(1, 9, 6, 'test_laterano')], bonds: bondsOf() })],
+    { defs: { chess: { test_laterano: laAmmo(4) }, enemies: { enemy_dummy: dummy() } } });
+  const inst = installLateranoSanctuary(hexHooks(h.battle));
+  assert.equal(inst.ammoTotal, 0, '输入里没有这一格 ⇒ 从 0 起算');
+  h.run(1);
+  const u = ops(h)[0];
+  u.skill.activate('test', { free: true });
+  for (let i = 0; i < 2; i++) h.battle.forceAttack(u, [foes(h)[0]]);
+  assert.equal(inst.ammoTotal, 4, '就是本场新花的 4 颗');
+  h.invariants();
+});
+
+test('圣佑: 别人的战报没有 hexAmmoTotal —— 只有拥有者才交回本局累计子弹量', () => {
+  const h = field([
+    seat('p1', 0, { effects: [refOf(CARD_LA, 'lateranoSanctuary', LA)], units: [at(1, 9, 6, 'test_laterano')], bonds: bondsOf() }),
+    seat('p2', 1, { effects: [], units: [at(11, 9, 6, 'test_plain')], bonds: bondsOf() }),
+  ], { defs: { chess: { test_laterano: laAmmo(2), test_plain: plainOp() }, enemies: { enemy_dummy: dummy() } } });
+  const inst = installLateranoSanctuary(hexHooks(h.battle));
+  h.run(1);
+  const u = ops(h).find((x) => x.ownerId === 'p1');
+  u.skill.activate('test', { free: true });
+  h.battle.forceAttack(u, [foes(h)[0]]);
+  assert.equal(inst.ammoTotal, 2);
+  h.b.forceEnd('forced');
+  const per = h.b.result().perPlayer;
+  assert.equal(per.p1.hexAmmoTotal, 2, '拥有者的战报带着本局累计子弹量');
+  assert.equal('hexAmmoTotal' in per.p2, false, '别人的战报没有这个字段');
+  h.invariants();
+});
+
+// =====================================================================================================================
 // 卡面数据（Lead 接线用）：data/hextech.json 与设计稿口径一致
 
 test('数据: data/hextech.json 的两张卡记录与设计稿的参数一致（冰雪消融 §3.3 / 圣佑 2026-10-31 §3.2）', () => {

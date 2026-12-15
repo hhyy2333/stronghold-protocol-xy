@@ -114,20 +114,58 @@ H.SERVER_ADD_BOND_CHESS_ALL = {
   },
 };
 
+/**
+ * 记录里的「每回合至多」上限键：316（风絮 round_gain_char）写的是 `max`，同族的另外两条写 `max_layer`
+ * （SERVER_ADD_BOND_BOARD_PRICE 167 / SERVER_ADD_REFRESH_CNT_MULTIPLIER_BOND_LAYER 122·147），战斗侧的 318 写
+ * `max_count`。三种都认，取第一个 > 0 的。
+ */
+function roundCapOf(bb) {
+  for (const k of ['max', 'max_layer', 'max_count']) if (num(bb[k], 0) > 0) return num(bb[k]);
+  return 0;
+}
+
+/** 本回合每条盟约已由 SERVER_ADD_BOND_METHOD 给过的层数（per-piece 的本回合计数器，换回合自动归零）。 */
+const METHOD_ROUND_KEY = 'garrison:SERVER_ADD_BOND_METHOD:layers';
+
+/**
+ * 「每回合每获得过一名干员 / 每有 N 张手牌 / 同一行有 N 名干员…，使已激活的【X】层数+N（每回合至多 M 层）」。
+ *
+ * **上限是按「本回合累计」判的，不是单次**：raw 本身是「本回合的一次性快照」（已获得干员数 / 手牌数 / 同行人数…），
+ * 所以每条盟约记住本回合已经给过多少（ctx.pieceCounter = piece.meta.round，换回合自动清零），
+ * 这次只补「min(raw, cap) − 已给过」的差额。这样同一回合重复触发（铃兰 / 塞雷娅的「特质相同」复制、rerun hooks）
+ * 也不会把总数推过上限。缺上限键时按原样加（老行为）。
+ */
 H.SERVER_ADD_BOND_METHOD = {
   run(ctx) {
-    const { bb, bbStr, garrison } = ctx.source;
+    const { bb, bbStr, garrison, piece } = ctx.source;
     const multi = num(bb.multi, 1);
     const bonds = ids(bbStr.bond);
     const ra = requireActiveOf(garrison);
     const me = selfView(ctx);
+    const cap = roundCapOf(bb);
+    const uid = piece && piece.uid != null ? piece.uid : null;
+    /** 给一条盟约加「本回合累计至多 cap」的剩余部分；返回实际加上的层数。 */
+    const add = (b, value) => {
+      if (!b || !(value > 0)) return 0;
+      let n = value;
+      const key = `${METHOD_ROUND_KEY}:${b}`;
+      if (cap > 0) {
+        const used = uid != null ? ctx.pieceCounter(uid, key) : 0;
+        n = Math.min(value, cap) - used;
+      }
+      if (!(n > 0)) return 0;
+      const added = ctx.addLayers(b, n, { requireActive: ra });
+      if (added > 0 && cap > 0 && uid != null) ctx.incPieceCounter(uid, key, n);
+      return added;
+    };
+    const addList = (value) => { for (const b of bonds) add(b, value); };
     switch (bbStr.add_method) {
-      case 'shoplv': addAll(ctx, bonds, ctx.shopLevel() * multi, ra); break;
-      case 'round_gain_char': addAll(ctx, bonds, (ctx.roundStats().gainedChess | 0) * multi, ra); break;
-      case 'hand_count': addAll(ctx, bonds, ctx.hand().filter((p) => p && p.kind === 'chess').length * multi, ra); break;
-      case 'same_row': addAll(ctx, bonds, sameRowCount(ctx, me) * multi, ra); break;
+      case 'shoplv': addList(ctx.shopLevel() * multi); break;
+      case 'round_gain_char': addList((ctx.roundStats().gainedChess | 0) * multi); break;
+      case 'hand_count': addList(ctx.hand().filter((p) => p && p.kind === 'chess').length * multi); break;
+      case 'same_row': addList(sameRowCount(ctx, me) * multi); break;
       case 'same_bond_diff_lv':
-        for (const b of bonds) addAll(ctx, [b], distinctTiers(ctx, (p) => metaBonds(ctx, p).includes(b)).size * multi, ra);
+        for (const b of bonds) add(b, distinctTiers(ctx, (p) => metaBonds(ctx, p).includes(b)).size * multi);
         break;
       default: break;
     }
@@ -184,6 +222,134 @@ H.SERVER_ADD_BOND_POSITION = {
   },
 };
 
+/** 该棋子的售出价格（经济表 chessSell；本作每阶都是 1，但这里不写死，走 gamedata 的口径）。 */
+const sellPriceOf = (ctx, id) => num(typeof ctx.gd?.sellPrice === 'function' ? ctx.gd.sellPrice(id) : NaN, 1);
+
+/**
+ * SERVER_SELF_SELL_PRICE_DELTA —— 海沫 garrison_322：「<休整期结束时>自身售出价格 +bb.count（每次叠加，
+ * 自身售出价格至多为 bb.max + 基础价）」——322_a：+1、上限 3 ⇒ 最高 1+3=4；精锐：+2、上限 7 ⇒ 最高 8。
+ *
+ * 累计的加价记在棋子自己的 `piece.meta.sellDelta` 上（跟着这名干员走：卖之前一直有效），
+ * 卖出的那一刻（onSold）把它加到 ev.gain 上；bb.max 是**加价**的上限（不是价格的绝对值，价格的绝对值由 desc 的
+ * 「至多为4/8」与基础价 1 一起给出）。
+ */
+H.SERVER_SELF_SELL_PRICE_DELTA = {
+  garrisonHooks() { return ['onPrepEnd', 'onSold']; },
+  onPrepEnd(ctx) {
+    const { bb, piece } = ctx.source;
+    if (!piece || piece.kind !== 'chess') return;
+    const count = Math.max(0, Math.floor(num(bb.count, 0)));
+    if (!(count > 0)) return;
+    const cap = num(bb.max, Infinity);
+    if (!piece.meta || typeof piece.meta !== 'object') piece.meta = {};
+    const cur = num(piece.meta.sellDelta, 0);
+    const next = Math.min(cap, cur + count);
+    if (next > cur) piece.meta.sellDelta = next;
+  },
+  onSold(ctx, ev) {
+    const d = num(ctx.source.piece && ctx.source.piece.meta && ctx.source.piece.meta.sellDelta, 0);
+    if (d > 0 && ev && Number.isFinite(ev.gain)) ev.gain += d;
+  },
+};
+
+/**
+ * SERVER_SELF_SELL_PRICE_FIXED —— 温蒂 garrison_326：「售出价格为 bb.price」（3 / 精锐 6）。
+ * 记录挂在 SERVER_GAIN（获得时）上，但它的语义是「这名干员的售出价格固定」⇒ 卖出那一刻（onSold）改写 ev.gain。
+ */
+H.SERVER_SELF_SELL_PRICE_FIXED = {
+  garrisonHooks() { return ['onSold']; },
+  onSold(ctx, ev) {
+    const price = num(ctx.source.bb && ctx.source.bb.price, 0);
+    if (!(price > 0) || !ev) return;
+    ev.gain = price;
+  },
+};
+
+/**
+ * SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE —— 旅骨 garrison_324：「<休整期结束时>使自身及身前一格干员已激活的盟约
+ * 叠加等同于**其售出价格** × bb.multi 的层数」（_a multi 1、精锐 2）。
+ *
+ * 「自身及身前一格」= 两个付与对象，各按**自己**的售出价格算（与 SERVER_ADD_BOND_POSITION 同一条读法：
+ * 共享的盟约各自加一次）；身前一格没有人就只加自己；两人都不在棋盘上 ⇒ 什么也不加。
+ */
+H.SERVER_ADD_BOND_POSITION_COUNT_SELL_PRICE = {
+  run(ctx) {
+    const { bb, bbStr } = ctx.source;
+    const me = selfView(ctx);
+    if (!onBoard(me)) return;
+    const other = bbStr.dir === 'behind' ? behindPiece(ctx, me) : frontPiece(ctx, me);
+    const targets = [me];
+    if (other && other.kind === 'chess' && other.uid !== me.uid) targets.push(other);
+    const multi = num(bb.multi, 1);
+    for (const t of targets) {
+      const n = sellPriceOf(ctx, t.id) * num(bb.count, 1) * multi;
+      if (!(n > 0)) continue;
+      for (const b of metaBonds(ctx, t)) if (ctx.bondActive(b)) ctx.addLayers(b, n, { requireActive: true });
+    }
+  },
+};
+
+/**
+ * SERVER_ADD_BOND_BOARD_SELL_PRICE —— 棘刺 garrison_332：「<休整期结束时>使已激活的【伊比利亚】叠加等同于场上所有
+ * 干员**售出价格之和** × bb.multi 的层数（每回合至多 bb.max：12 / 精锐 24）」。
+ *
+ * 与 SERVER_ADD_BOND_METHOD 同一套「每回合累计 ≤ 上限」：per-piece 的本回合计数器（ctx.pieceCounter）记住本回合已经给过
+ * 多少，这次只补差额，重复触发也不会超过 bb.max。
+ */
+H.SERVER_ADD_BOND_BOARD_SELL_PRICE = {
+  run(ctx) {
+    const { bb, bbStr, garrison, piece } = ctx.source;
+    let sum = 0;
+    for (const p of chessOnBoard(ctx)) sum += sellPriceOf(ctx, p.id);
+    const value = sum * num(bb.multi, 1);
+    if (!(value > 0)) return;
+    const cap = num(bb.max, 0) > 0 ? num(bb.max) : 0;
+    const uid = piece && piece.uid != null ? piece.uid : null;
+    const bonds = ids(bbStr.bond);
+    const ra = requireActiveOf(garrison);
+    for (const b of bonds) {
+      const key = `garrison:SERVER_ADD_BOND_BOARD_SELL_PRICE:${b}`;
+      let n = value;
+      if (cap > 0 && uid != null) n = Math.min(value, cap) - ctx.pieceCounter(uid, key);
+      else if (cap > 0) n = Math.min(value, cap);
+      if (!(n > 0)) continue;
+      const added = ctx.addLayers(b, n, { requireActive: ra });
+      if (added > 0 && cap > 0 && uid != null) ctx.incPieceCounter(uid, key, n);
+    }
+  },
+};
+/**
+ * SERVER_ADD_BOND_BOARD_EQUIP_CHAR —— 涤火杰西卡 garrison_413：「<休整期结束时>场上每有一名**携带装备的干员**，
+ * 使已激活的【维多利亚】【坚守】层数 +2（精锐 +4）」。
+ *
+ * 本树此前**没有这个 effectKey 的 handler**（tools/act3-yg.mjs 把它记成「本树此前没有」的一条新键，却只登记了
+ * 数据侧，没写实现）⇒ registry.get('garrison:SERVER_ADD_BOND_BOARD_EQUIP_CHAR') 是 undefined，
+ * dispatcher 在 effectsMeta.js `_garrisons` 里直接 continue ⇒ 这条特质**静默什么也不做**，不报错、不写日志。
+ *
+ * 口径：
+ *   * 「场上」= 棋盘（board），手牌 / 整备区里带装备的干员不算 —— 与记录自己的 conditionkey
+ *     character_target_inboard（持有者必须在场）以及同批 SERVER_* 特质的「board only」一致；
+ *   * 「携带装备的干员」按**干员**计数，一名干员穿两件仍只算一名；
+ *   * 每一名 × bb.count（普通 2 / 精锐 4），一次加到 bbStr.bond 列出的每一条**已激活**盟约上
+ *     （「已激活」⇒ requireActive，与 SERVER_ADD_BOND 同一条读法）。
+ *
+ * 没有穿着装备的干员时什么也不加（0 × count），所以空场 / 全裸装的对局逐字节不变。
+ */
+H.SERVER_ADD_BOND_BOARD_EQUIP_CHAR = {
+  run(ctx) {
+    const { bb, bbStr, garrison } = ctx.source;
+    const per = num(bb.count, 0);
+    if (!(per > 0)) return;
+    let carriers = 0;
+    for (const p of chessOnBoard(ctx)) {
+      // pieceView 的 items 是 [{ uid, id, merged? }]；百变（锻炉）也是**一件**，仍然只算这名干员携带了装备。
+      if (Array.isArray(p.items) && p.items.length > 0) carriers++;
+    }
+    if (!(carriers > 0)) return;
+    addAll(ctx, ids(bbStr.bond), carriers * per, requireActiveOf(garrison));
+  },
+};
+
 H.SERVER_ADD_BOND_ROUND_COIN_COST = {
   run(ctx) {
     const { bb, bbStr, garrison } = ctx.source;
@@ -235,6 +401,50 @@ H.SERVER_CHESS_PRICE = {
   },
 };
 
+/**
+ * SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR —— 乌啾 garrison_303：「<进入休整期时>场上每有一名【乌萨斯】干员，转化
+ * bb.count 层【乌萨斯】临时层数为固定层数」。
+ *
+ * 这里只**注册**，不搬层：临时层数只活在那一场战斗里（bonds/ursus.js 的 battle-scoped store，从不写进
+ * player.bonds[id].layers），备战侧的 ctx 根本读不到它。真正的转化在战斗收尾时由 bonds/ursus.js 的
+ * convertTempAtBattleEnd 做（battleEnd：临时层 → battle.addLayers，reason 'garrison'），这里再搬一次就是双算。
+ * 另外本引擎的 GARRISON_HOOK（server/match/effectsMeta.js）没有 SERVER_BATTLE_FIN 这一档，这条记录在当前派发链上
+ * 本来也不会被调用；注册它的意义是「数据里每个 SERVER_* effectKey 都有归属」这条不变量
+ * （test/content/garrisons_meta.test.js 的 coverage）。
+ */
+H.SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR = {
+  run() { /* 战斗侧已完成：bonds/ursus.js convertTempAtBattleEnd */ },
+};
+
+/**
+ * SERVER_CONVERT_TEMP_BOND —— 折桠 garrison_184：「<进入休整期时>转化 bb.count 层（精锐 2×）【乌萨斯】临时层数为
+ * 固定层数」。
+ *
+ * 与上面 303（SERVER_CONVERT_TEMP_BOND_BY_BOND_CHAR）**语义不同**，不要合并：303 是「场上每有一名【乌萨斯】干员
+ * 转化 N 层」（人数 × count），184 是固定的 count 层。
+ *
+ * 和 303 同样只**注册**、不搬层：临时层数只活在战斗里（bonds/ursus.js 的 battle-scoped store），备战侧的 ctx 读不到；
+ * 真正的转化在战斗收尾时由 bonds/ursus.js 的 convertTempAtBattleEnd 做（battleEnd：临时层 → battle.addLayers，
+ * 不足 count 按实际值转），这里再搬一次就是双算。本引擎的 GARRISON_HOOK 也没有 SERVER_BATTLE_FIN 这一档，
+ * 注册它的意义是「数据里每个 SERVER_* effectKey 都有归属」这条不变量（test/content/garrisons_meta.test.js 的 coverage）。
+ */
+H.SERVER_CONVERT_TEMP_BOND = {
+  run() { /* 战斗侧已完成：bonds/ursus.js convertTempAtBattleEnd */ },
+};
+
+/**
+ * SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR —— 夜莺 garrison_318：「<战斗结束时>每有一名存活的我方干员，使自身已激活
+ * 的盟约层数 +bb.count（每场至多 bb.max_count 层）」。
+ *
+ * 这里只**注册**、不加层：加层的条数取决于「战斗结束时还活着几名我方干员」，那是战斗侧的事实；实现在
+ * garrisons/battle.js 的 installBattleFin（battleEnd → addLayers，reason 'garrison'），这里再算一次就是双算。
+ * 本引擎的 GARRISON_HOOK 也没有 SERVER_BATTLE_FIN 这一档；注册它的意义是「数据里每个 SERVER_* effectKey 都有归属」
+ * 这条不变量（test/content/garrisons_meta.test.js）。
+ */
+H.SERVER_ADD_ACTIVATED_BOND_BY_ALIVE_CHAR = {
+  run() { /* 战斗侧已完成：garrisons/battle.js installBattleFin */ },
+};
+
 H.SERVER_GAIN_EQUIP = {
   run(ctx) {
     const { bb, bbStr } = ctx.source;
@@ -245,6 +455,75 @@ H.SERVER_GAIN_EQUIP = {
 
 H.SERVER_GAIN_FREE_REFRESH_COUNT = {
   run(ctx) { ctx.grantFreeRefresh(num(ctx.source.bb.count, 1)); },
+};
+
+/**
+ * 忍冬 garrison_74（act3）：「<获得时>获得 N 次免费刷新（**触发 2 次后升级**，至多获得 3 次免费刷新）」。
+ *
+ * 业主 2026-11-15 纠正的口径：这是**两级递进**，不是「前 2 次给 1、之后一直给 2」——
+ *   第 1、2 次触发 → 每次获得 **1** 次免费刷新；
+ *   第 3、4 次触发 → 每次获得 **2** 次（升了一级）；
+ *   第 5 次起     → 每次获得 **3** 次（再升一级，**封顶**）。
+ * 也就是「每 n 次触发升一级，每级 count + delta_count，最高 max_count」：等级 = floor((次数-1)/n)，封顶 max_count。
+ *
+ * 数据的 bb（照记录读，不写死）：count=1（0 级时给几次）· n=2（升一级要触发几次）· delta_count=1（每级加几次）·
+ * max_count=2（最高等级**索引**，所以最高发放 = count + max_count*delta_count = 1 + 2*1 = 3）。
+ *
+ * 计数器按**棋子**记（每名忍冬各一份），用 uid 区分普通 / 精锐。
+ */
+H.SERVER_GAIN_FREE_REFRESH_UPGRADE_COUNT = {
+  run(ctx) {
+    const { bb, piece, garrisonId } = ctx.source;
+    const base = Math.max(1, Math.trunc(num(bb.count, 1)));
+    const per = Math.max(1, Math.trunc(num(bb.n, 2)));
+    const delta = Math.max(0, Math.trunc(num(bb.delta_count, 1)));
+    const topLevel = Math.max(0, Math.trunc(num(bb.max_count, 2)));
+    const uid = piece && Number.isInteger(piece.uid) ? piece.uid : 0;
+    const key = `gar:refreshUpgrade:${garrisonId}:${uid}`;
+    // 这次是第几次触发（1 起）
+    const seen = (typeof ctx.incCounter === 'function' ? ctx.incCounter(key, 1) : 1);
+    const level = Math.min(topLevel, Math.floor((Math.max(1, seen) - 1) / per));
+    ctx.grantFreeRefresh(base + level * delta);
+  },
+};
+
+/**
+ * SERVER_ADD_BOND_UPGRADE_LAYER —— 极光 garrison_415：「<获得时>【谢拉格】层数+{showtag_value_1}
+ * （**每次触发后升级**，至多叠加 12 层）」。
+ *
+ * 与涤火杰西卡 garrison_413 同一个问题：这个 effectKey 是 act3 引进来的（tools/act3-yg.mjs 的 YG_GARRISONS
+ * 有数据、YG_NEW_EFFECT_KEYS 也登记了），但**没有实现** ⇒ registry 里查不到 ⇒ dispatcher 直接 continue ⇒ 静默不生效。
+ *
+ * 阶梯照数据读（不写死；官方 V3_1 garrison_50_a/b 的 blackboard 与这里逐字一致）：
+ *   bbStr.bond = 'kjeragShip'（【谢拉格】）
+ *   bb.count = 1        第 1 次触发给几层
+ *   bb.delta_count = 1  每升一级多给几层
+ *   bb.max_count = 11   最高等级**索引** ⇒ 单次发放上限 = count + max_count × delta = 1 + 11 = **12 层**
+ *   bb.n（缺省 **1**）   升一级要触发几次 —— 极光的记录里没有这个键，而它的 desc 是「**每次**触发后升级」，
+ *                       所以缺省按 1（忍冬 garrison_389 那条显式写 n=2、desc 写「触发2次后升级」，两者对得上）
+ *
+ * 计数器是**玩家级、跨回合持久**（ctx.incCounter）而不是逐棋子：desc 的「至多叠加12层」要和 count=1 一起成立，
+ * 阶梯就必须跨「同名的多次获得」累计 —— 逐棋子的话每一份新极光都从 0 级开始，永远只给 1 层。
+ * 键里的 garrisonId **抹掉 _a / _b 后缀**：普通 415_a 与精锐 415_b 是同一个人的同一条特质，共用一条阶梯 ——
+ * 否则「3 份普通合出精锐」那一步会另起一条从 0 级开始的阶梯，玩家看到的加成会突然掉回 1 层。
+ *
+ * 「【谢拉格】层数+」没有「已激活」三个字 ⇒ requireActive false（与 SERVER_ADD_BOND 同一条读法）。
+ */
+H.SERVER_ADD_BOND_UPGRADE_LAYER = {
+  run(ctx) {
+    const { bb, bbStr, garrisonId } = ctx.source;
+    const base = Math.max(0, Math.trunc(num(bb.count, 1)));
+    const delta = Math.max(0, Math.trunc(num(bb.delta_count, 0)));
+    const per = Math.max(1, Math.trunc(num(bb.n, 1)));
+    const topLevel = Math.max(0, Math.trunc(num(bb.max_count, 0)));
+    const key = `gar:addBondUpgrade:${String(garrisonId).replace(/_[ab]$/, "")}`;
+    // 这次是第几次触发（1 起）；每 per 次升一级，封顶 topLevel。
+    const seen = (typeof ctx.incCounter === 'function' ? ctx.incCounter(key, 1) : 1);
+    const level = Math.min(topLevel, Math.floor((Math.max(1, seen) - 1) / per));
+    const n = base + level * delta;
+    if (!(n > 0)) return;
+    addAll(ctx, ids(bbStr.bond), n, requireActiveOf(ctx.source.garrison));
+  },
 };
 
 H.SERVER_GAIN_RANDOM_EQUIP_CHESS_IN_POOL = {

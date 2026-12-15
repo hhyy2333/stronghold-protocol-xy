@@ -13,6 +13,9 @@ import { pairPlayers } from '../finalAssault.js';
 import { createRng, deriveSeed } from '../../sim/rng.js';
 import { botPickBand } from '../bot.js';
 import { OK, fail, DELAYS, BAND_TURN_SECONDS } from './common.js';
+// 选择自编（规程）：校验 / 缺省 / 机器人排序都在 shared/diyBring.js，两端共读。
+import { checkDiyBring, defaultDiyBring, botPickDiy } from '../../../shared/diyBring.js';
+import { diySlot, diySlotIds } from '../../../shared/diy.js';
 
 /**
  * The seed salt of a boss round's pairing draw: the Final Assault's 'boss-pairs' (unchanged since 0.2.5), the Hidden
@@ -314,6 +317,121 @@ export class MatchPhases {
       this.markPrivate(ps);
     }
     void timeout;
+    // 选择自编：规程有这一步（diyBringLimits），盟约的四个版本直接进协议启动。
+    if (this.gd.diyBringLimits) this.enterCustomCheck();
+    else this.enterBattleCheck();
+  }
+
+  /** 本局被关掉的盟约（抽到的禁 + 模式的静态名单）—— 灰卡与库存共用这一个集合。 */
+  _diyOff() { return new Set([...this.disabledBonds, ...this.staticInactiveBonds]); }
+
+  /** 这名玩家当前名册里「盟约本局被禁」的槽位 id（选择自编里要灰掉的那几张卡）。 */
+  _diyBannedSlots(ps) {
+    const off = this._diyOff();
+    const banned = [];
+    for (const slotId of Object.keys(ps?.diy || {})) {
+      const rec = ps._diyRecords.get(slotId);
+      if (rec && this.gd.bondsExclude(rec, off)) banned.push(slotId);
+    }
+    return banned;
+  }
+
+  /**
+   * 一个座位没自己选时带什么：机器人按活跃盟约数排序，其它人按数据顺序取每阶前 N 个 [ASSUMED]。
+   * 空名册的机器人在这里先现造一份（PlayerState.synthesizeBotRoster）。
+   * @param {any} ps
+   * @returns {string[]}
+   */
+  _diyChoice(ps) {
+    const limits = this.gd.diyBringLimits;
+    const off = this._diyOff();
+    if (ps.isBot && Object.keys(ps.diy || {}).length === 0) ps.synthesizeBotRoster(off, limits);
+    const data = this.gd.raw;
+    const tierOf = (id) => diySlot(id, data)?.tier ?? null;
+    const order = diySlotIds(data);
+    const ctx = { roster: ps.diy || {}, banned: this._diyBannedSlots(ps), limits, tierOf };
+    if (ps.isBot) {
+      return botPickDiy(order, {
+        ...ctx,
+        rank: (id) => {
+          const rec = ps._diyRecords.get(id);
+          const bonds = Array.isArray(rec?.bonds) ? rec.bonds : [];
+          return { count: bonds.filter((b) => !off.has(b)).length, charId: ps.diy[id]?.charId || '' };
+        },
+      });
+    }
+    return defaultDiyBring(order, ctx);
+  }
+
+  /** 落地一次带入确认：写进 PlayerState，并按新集合重算这一局该玩家的自选库存。 */
+  _applyDiyBring(ps, slots) {
+    if (!ps || ps.diyBring != null) return;
+    ps.diyBring = Object.freeze([...slots]);
+    const built = ps.buildDiyStock(this._diyOff());
+    ps.diyStock = built.stock;
+    ps.diyBanned = built.banned;
+    this.markPrivate(ps);
+  }
+
+  /**
+   * 选择自编（CUSTOM_CHECK）。托管座位立刻确认。
+   * [ASSUMED] 单人与「只有一个真人」的对局不计时（与其它决策步骤同一条）；两人以上真人时用 enterSteps 的秒数（规程 30）。
+   */
+  enterCustomCheck() {
+    if (!this.gd.diyBringLimits) { this.enterBattleCheck(); return; }
+    this.phase = PHASE.CUSTOM_CHECK;
+    for (const ps of this.order) {
+      if (ps.botControlled) this._applyDiyBring(ps, this._diyChoice(ps));
+    }
+    this.setDeadline(this.soloUntimed ? 0 : this.gd.customCheckSeconds(), () => this.finishCustomCheck(true));
+    this.markPublic();
+    for (const ps of this.order) this.markPrivate(ps);
+    this.flush(true);
+    this.maybeEndCustom();
+  }
+
+  /**
+   * g.diyBring { slots }：确认本局带哪些槽位。任何非法的一项都整份拒绝。空数组 = 禁用自选。
+   * @param {any} ps @param {string[]} slots
+   */
+  confirmDiyBring(ps, slots) {
+    if (this.phase !== PHASE.CUSTOM_CHECK || !this.gd.diyBringLimits) return fail(ERR.WRONG_PHASE);
+    if (!ps || ps.left || ps.spectator || !this.players.has(ps.playerId)) return fail(ERR.NOT_IN_ROOM);
+    if (ps.diyBring != null) return fail(ERR.ALREADY);
+    const data = this.gd.raw;
+    const res = checkDiyBring(slots, {
+      roster: ps.diy || {},
+      banned: this._diyBannedSlots(ps),
+      limits: this.gd.diyBringLimits,
+      tierOf: (id) => diySlot(id, data)?.tier ?? null,
+    });
+    if (!res.ok) return fail(res.error === 'BAD_MSG' ? ERR.BAD_MSG : ERR.BAD_TARGET, res.detail);
+    this._applyDiyBring(ps, res.slots);
+    this.markPublic();
+    this.maybeEndCustom();
+    return OK;
+  }
+
+  /** 全员都确认（或已离开）就前进。 */
+  maybeEndCustom() {
+    if (this.phase !== PHASE.CUSTOM_CHECK || this._diyAdvanceTimer) return;
+    if (!this.order.every((p) => p.diyBring != null || p.left)) return;
+    this.setDeadline(0);
+    this._diyAdvanceTimer = this.later(0, () => {
+      this._diyAdvanceTimer = null;
+      if (this.phase === PHASE.CUSTOM_CHECK) this.finishCustomCheck(false);
+    });
+  }
+
+  /** 超时 / 全员确认：没确认的走缺省，然后进协议启动。 */
+  finishCustomCheck(timeout) {
+    if (this.phase !== PHASE.CUSTOM_CHECK) return;
+    this.cancel(this._diyAdvanceTimer);
+    this._diyAdvanceTimer = null;
+    void timeout;
+    for (const ps of this.order) {
+      if (ps.diyBring == null) this._applyDiyBring(ps, this._diyChoice(ps));
+    }
     this.enterBattleCheck();
   }
 

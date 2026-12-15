@@ -96,8 +96,11 @@ test('g.move: legality per chess position, BAD_TILE outside, deploy cap 8, swaps
   assert.equal(ps.board.get('9,3').uid, b.uid);
   // fill to the cap (8)
   const tiles = legalTiles(ps.deployMap(), 'melee').filter(([r, c]) => !ps.board.has(tileKey(r, c)));
-  const extra = [];
-  for (const id of chessOfTier(2, MELEE).filter((x) => m.pool.has(x)).slice(0, 7)) extra.push(give(m, ps, id));
+  // 候选从各阶凑（只要近战、只要本局池子里还有）：tier 2 单阶的池子只剩 4 个名额，act3 的棋子行把同种子的池子重排过，
+  // 写死「tier 2 拿 7 个」会随池子组成而崩 —— 这条测的是部署上限 8，不是某个阶的池子大小。
+  const cands = [1, 2, 3, 4].flatMap((t) => chessOfTier(t, MELEE)).filter((id) => m.pool.has(id));
+  assert.ok(cands.length >= 7, `seven more melee operators to fill the cap and one spare (${cands.length})`);
+  const extra = cands.slice(0, 7).map((id) => give(m, ps, id));
   for (let i = 0; i < 6; i++) assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: extra[i].uid, to: { area: 'board', row: tiles[i][0], col: tiles[i][1] } }), { ok: true });
   assert.equal(ps.deployCount, 8);
   assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: extra[6].uid, to: { area: 'board', row: tiles[6][0], col: tiles[6][1] } }), { error: ERR.BOARD_FULL });
@@ -113,15 +116,20 @@ test('g.move: legality per chess position, BAD_TILE outside, deploy cap 8, swaps
   m.dispose();
 });
 
-test('g.move to the hand: withdraw, full-hand swap with a chess, hand↔hand swaps, items stay in the hand', () => {
+test('g.move to the hand: withdraw, full-hand swap with a chess, hand↔hand swaps; items live in the 装备整备区', () => {
   const { m, ps } = prepMatch();
   const ids = chessOfTier(1).filter((x) => m.pool.has(x));
   const onBoard = give(m, ps, ids[0], 'board', [9, 3]);
-  // fill the hand with 9 chess + 1 item
+  // 手牌 10 格全是干员。装备**不进 hand**（业主 2026-11-11 规则 1；官方教程 key_auto_chess_hand_equip_tile
+  // 「这里是**装备专用**的整备区，我们获得的所有装备都会首先放置在这里」）：它落在 itemBench 的可见格里，不占干员位。
   const handChess = [];
-  for (let i = 1; i <= 9; i++) handChess.push(give(m, ps, ids[i]));
+  for (let i = 1; i <= 10; i++) handChess.push(give(m, ps, ids[i]));
   const item = giveItem(m, ps, 'chess_item_1_01_e_a');
-  assert.equal(ps.hand.filter(Boolean).length, 10);
+  assert.equal(ps.hand.filter(Boolean).length, 10, 'the hand is ten chess — the item took no slot');
+  assert.equal(ps.hand.some((p) => p && p.kind === 'item'), false, 'no item in the hand');
+  assert.deepEqual(ps.itemBench.filter(Boolean).map((p) => p.id), ['chess_item_1_01_e_a'], 'the item is on the 装备整备区 (visible cell)');
+  assert.equal(ps.find(item.uid).area, 'itembench');
+  assert.equal(ps.itemTemp.length, 0, 'the visible bench had room, nothing queued');
   // hand full: withdraw onto an empty slot impossible → onto a chess = swap (if the chess is legal on the tile)
   const target = ps.hand.findIndex((p) => p && p.kind === 'chess' && m.gd.chess(p.id).position === 'MELEE');
   if (target >= 0) {
@@ -130,20 +138,25 @@ test('g.move to the hand: withdraw, full-hand swap with a chess, hand↔hand swa
     assert.equal(ps.hand[target].uid, onBoard.uid);
     assert.equal(ps.board.get('9,3').uid, other.uid);
   }
-  // onto the item slot with a full hand → HAND_FULL
-  const itemIdx = ps.hand.findIndex((p) => p && p.kind === 'item');
+  // 手牌 10 格全占着干员 ⇒ 只有换位这条路；越界的槽位是 BAD_TARGET。（原来是「占位的是装备 ⇒ HAND_FULL」，装备已不在
+  // 手牌里，这条路没有了：现在唯一还会 HAND_FULL 的是「另一名主人的召唤物占位」，由本文件 'withdrawing a deployed
+  // summon into a full hand' 那条覆盖。）
   const boardPiece = ps.board.get('9,3');
-  assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: boardPiece.uid, to: { area: 'hand', idx: itemIdx } }), { error: ERR.HAND_FULL });
-  // items cannot be placed on the board but can move inside the hand
+  assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: boardPiece.uid, to: { area: 'hand', idx: 10 } }).error, ERR.BAD_TARGET);
+  // 装备不能上桌（规则 1：它有专用整备区，不跟干员共用存放区，也就不跟干员一起上下场），被拒之后仍留在整备区
   assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: item.uid, to: { area: 'board', row: 9, col: 4 } }).error, ERR.BAD_TARGET);
-  const other = handChess[0];
-  const oi = ps.hand.findIndex((p) => p && p.uid === other.uid);
-  assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: item.uid, to: { area: 'hand', idx: oi } }), { ok: true });
-  assert.equal(ps.hand[oi].uid, item.uid);
-  assert.equal(ps.hand[itemIdx].uid, other.uid);
+  assert.equal(ps.find(item.uid).area, 'itembench', 'the refused move left the item on the 装备整备区');
+  assert.equal(ps.hand.some((p) => p && p.uid === item.uid), false, 'and it never entered the hand');
+  // hand↔hand swap of two chess still works
+  const ax = ps.hand.findIndex((p) => p && p.kind === 'chess');
+  const bx = ps.hand.findIndex((p, i) => p && p.kind === 'chess' && i !== ax);
+  const pa = ps.hand[ax], pb = ps.hand[bx];
+  assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: pa.uid, to: { area: 'hand', idx: bx } }), { ok: true });
+  assert.equal(ps.hand[bx].uid, pa.uid);
+  assert.equal(ps.hand[ax].uid, pb.uid);
   // bad inputs
   assert.equal(m.handle('p_0', { t: 'g.move', uid: 999999, to: { area: 'hand', idx: 0 } }).error, ERR.BAD_TARGET);
-  assert.equal(m.handle('p_0', { t: 'g.move', uid: item.uid, to: { area: 'hand', idx: 10 } }).error, ERR.BAD_TARGET);
+  assert.equal(m.handle('p_0', { t: 'g.move', uid: pa.uid, to: { area: 'hand', idx: 10 } }).error, ERR.BAD_TARGET);
   checkInvariants(m);
   m.dispose();
 });

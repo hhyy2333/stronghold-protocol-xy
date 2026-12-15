@@ -109,6 +109,8 @@ const ITEM_HANDLERS = {
   use_equip_reward_char_chess_with_same_bond: {
     onEquip(ctx, ev) {
       const n = Math.max(1, int(paramsOf(ctx, ev.item).count, 1));
+      // 盟约季口径：与该干员有**任意一条**相同盟约。规程季的数据改用 equip_destory_first_bond_char
+      // （只看第一盟约），两条 key 各管一季 —— 与 v0.4.0 的分法一致，判据不藏在引擎里。
       const bonds = ctx.pieceBonds(ev.target.uid);
       let got = 0;
       for (let k = 0; k < n; k++) {
@@ -167,6 +169,54 @@ const ITEM_HANDLERS = {
       // a pick-one offer never shows one operator twice (user playtest #6 item 19); fewer cards when the pool runs out
       for (let k = 0; k < n; k++) { const id = rollSameBond(ctx, bonds, ctx.shopLevel(), ids); if (id) ids.push(id); }
       if (ids.length) ctx.offerChess(ids, { source: 'item' });
+      else toastNothing(ctx, ev);
+    },
+  },
+  // 简易通讯机 的 4.0 键（业主 2026-11-17「把简易通讯机改成4.0的」）。
+  //
+  // v0.4.0 把它从 use_equip_reward_char_chess_with_same_bond（「有相同盟约」，任一条）换成了这条：
+  //   文案「装备时销毁，随机获得1名拥有该干员**第一盟约**的干员」，
+  //   实现按 ctx.pieceBonds()[0] 抽，档位上限是当前调度中心等级。
+  // 两条 key 都留在表里：老数据（盟约季）仍用旧 key，规程季的数据用这条 —— 不靠 gd 判据分流，
+  // 数据自己说明它是哪一季的实现（与 v0.4.0 一致）。
+  equip_destory_first_bond_char: {
+    onEquip(ctx, ev) {
+      const n = Math.max(1, int(paramsOf(ctx, ev.item).count, 1));
+      const first = ctx.pieceBonds(ev.target.uid)[0];
+      let got = 0;
+      if (first) {
+        for (let k = 0; k < n; k++) {
+          // 与 v0.4.0 逐字一致：点名携带者的普通形态，允许它越过调度中心等级（tierExemptChess）。
+          // 实测用得上它的只有暴躁铁皮 —— 策略发放的 5 阶隐藏干员，普通抽取永远够不到。
+          // 判据在 pool._eligible：只有 extra 里 tierExempt === true 的条目跳过 maxTier，精确 tier 抽不放行。
+          const id = ctx.rollChess({ bond: first, maxTier: ctx.shopLevel(), tierExemptChess: [ctx.gd.baseIdOf(ev.target.id)] });
+          if (id && ctx.grantChess(id)) got++;
+        }
+      }
+      if (!got) toastNothing(ctx, ev);
+    },
+  },
+  // 寻呼模块 的 4.0 键（业主 2026-11-17「把寻呼模块改成4.0的」）。
+  //
+  // v0.4.0 把这一件拆成了两条 effect key，而不只是改文案：
+  //   act2/盟约季  use_equip_reward_special_goods_char_chess {refresh_cnt, choice_cnt}
+  //                「立即特殊刷新一次调度中心，出现三名与该干员有相同盟约的干员，免费获取其中一名」
+  //   act3/规程季  use_equip_spe_goods_first_bond          {option_count, select_count}
+  //                「在调度中心出现至多3名拥有该干员第一盟约的干员，免费获取其中1名」
+  // 语义差别有两处，都照 v0.4.0 的实现（server/match/builtinMeta.js use_equip_spe_goods_first_bond）：
+  //   1. 只看**第一盟约**（pieceBonds()[0]），不是任何一条相同盟约；
+  //   2. 用 option_count / select_count 两个新名字，picks 可以 > 1（本作数据这一件是 3 / 1）。
+  // 没有第一盟约时什么都不给，并照 toastNothing 说明原因。
+  use_equip_spe_goods_first_bond: {
+    onEquip(ctx, ev) {
+      const p = paramsOf(ctx, ev.item);
+      const n = Math.max(1, int(p.option_count, 3));
+      const picks = Math.max(1, int(p.select_count, 1));
+      const first = ctx.pieceBonds(ev.target.uid)[0];
+      if (!first) { toastNothing(ctx, ev); return; }
+      const ids = [];
+      for (let k = 0; k < n; k++) { const id = rollSameBond(ctx, [first], ctx.shopLevel(), ids); if (id) ids.push(id); }
+      if (ids.length) ctx.offerChess(ids, { source: 'item', picks: Math.min(picks, ids.length) });
       else toastNothing(ctx, ev);
     },
   },

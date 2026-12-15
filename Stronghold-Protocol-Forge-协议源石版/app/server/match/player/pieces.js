@@ -43,11 +43,56 @@ export class PlayerPieces {
       if (p.uid === uid) return { piece: p, area: 'temp', idx: i };
       if (p.items) for (const it of p.items) if (wearsUid(it, uid)) return { piece: it, area: 'equipped', holder: p };
     }
+    // act3：装备的专用整备区（业主 2026-11-11）与它溢出的隐藏队列
+    for (let i = 0; i < this.itemBench.length; i++) {
+      const p = this.itemBench[i];
+      if (p && p.uid === uid) return { piece: p, area: 'itembench', idx: i };
+    }
+    for (let i = 0; i < this.itemTemp.length; i++) {
+      const p = this.itemTemp[i];
+      if (p && p.uid === uid) return { piece: p, area: 'itemtemp', idx: i };
+    }
     for (const [key, p] of this.board) {
       if (p.uid === uid) return { piece: p, area: 'board', key };
       if (p.items) for (const it of p.items) if (wearsUid(it, uid)) return { piece: it, area: 'equipped', holder: p };
     }
     return null;
+  }
+
+  /**
+   * **唯一**的「这名玩家拥有哪些装备」入口（业主 2026-11-11：act3 的装备有专门的装备放置区，不再与干员共用存放区）。
+   *
+   * 顺序：itemBench（可见 5 格，左→右）→ itemTemp（无界溢出队列）→ 旧 hand / temp（兼容：旧存档、测试直塞、
+   * 以及还没走 stow 的路径）。凡是「遍历 ps.hand 找 kind === 'item'」的地方都改成调它，别再写第二套遍历。
+   * @returns {any[]}
+   */
+  itemPieces() {
+    const out = [];
+    for (const p of this.itemBench) if (p && p.kind === 'item') out.push(p);
+    for (const p of this.itemTemp) if (p && p.kind === 'item') out.push(p);
+    for (const p of this.hand) if (p && p.kind === 'item') out.push(p);
+    for (const p of this.temp) if (p && p.kind === 'item') out.push(p);
+    return out;
+  }
+
+  /**
+   * 把一件已有装备搬进**装备整备区**（可见格优先，满了进无界队列）。已经是 itembench / itemtemp 的返回 true。
+   * @returns {boolean}
+   */
+  moveToItemArea(piece) {
+    const loc = this.find(piece && piece.uid);
+    if (!loc) return false;
+    if (loc.area === 'itembench' || loc.area === 'itemtemp') return true;
+    this._detach(loc);
+    return this.stowItem(piece) != null;
+  }
+
+  /**
+   * 装备专用整备区的占用情况：可见格子（itemBench）与隐藏队列（itemTemp）一起。
+   * @returns {{ bench: any[], temp: any[], count: number }}
+   */
+  allItems() {
+    return { bench: this.itemBench.filter(Boolean), temp: this.itemTemp.filter(Boolean), count: this.itemBench.filter(Boolean).length + this.itemTemp.filter(Boolean).length };
   }
 
   /** Every owned chess piece: board (reading order, board.js boardOrder) then hand then temp. */
@@ -74,6 +119,8 @@ export class PlayerPieces {
     if (loc.area === 'hand') this.hand[loc.idx] = null;
     else if (loc.area === 'temp') { this.temp[loc.idx] = null; this._tempDue.delete(loc.piece.uid); }
     else if (loc.area === 'board') this.board.delete(loc.key);
+    else if (loc.area === 'itembench') this.itemBench[loc.idx] = null;
+    else if (loc.area === 'itemtemp') this.itemTemp.splice(loc.idx, 1);
     else if (loc.area === 'equipped') {
       const i = loc.holder.items.indexOf(loc.piece);
       if (i >= 0) loc.holder.items.splice(i, 1);
@@ -86,6 +133,8 @@ export class PlayerPieces {
    * slot is free (`toTemp`) moves into the hand at the next recompute (_fillHandFromTemp).
    */
   stow(piece, { allowTemp = true, toTemp = false, preferIdx = null } = {}) {
+    // act3：装备与干员不再共用一个存放区（业主 2026-11-11）。装备一律进出【装备专用整备区】，干员才用 hand / temp。
+    if (piece && piece.kind === 'item') return this.stowItem(piece, { preferIdx });
     if (!toTemp) {
       if (Number.isInteger(preferIdx) && preferIdx >= 0 && preferIdx < this.hand.length && this.hand[preferIdx] == null) {
         this.hand[preferIdx] = piece;
@@ -134,6 +183,34 @@ export class PlayerPieces {
       const pending = this.tempPieces();
       this.temp = new Array(TEMP_SIZE).fill(null);
       pending.forEach((p, i) => { this.temp[i < TEMP_SIZE ? TEMP_SIZE - 1 - i : i] = p; });
+    }
+    return moved;
+  }
+
+  /**
+   * Put an ITEM into the equipment area: the first free visible slot (or `preferIdx` when it is free), else the
+   * hidden overflow queue. Returns 'itembench' | 'itemtemp' (never null — the queue is unbounded).
+   * @param {any} piece @returns {'itembench'|'itemtemp'}
+   */
+  stowItem(piece, { preferIdx = null } = {}) {
+    if (Number.isInteger(preferIdx) && preferIdx >= 0 && preferIdx < this.itemBench.length && this.itemBench[preferIdx] == null) {
+      this.itemBench[preferIdx] = piece;
+      return 'itembench';
+    }
+    const i = freeSlot(this.itemBench);
+    if (i >= 0) { this.itemBench[i] = piece; return 'itembench'; }
+    this.itemTemp.push(piece);
+    return 'itemtemp';
+  }
+
+  /** A free visible equipment slot pulls a queued item in (the hand's rule, one area over). */
+  _fillItemBenchFromTemp() {
+    let moved = 0;
+    while (this.itemTemp.length) {
+      const i = freeSlot(this.itemBench);
+      if (i < 0) break;
+      this.itemBench[i] = this.itemTemp.shift();
+      moved++;
     }
     return moved;
   }

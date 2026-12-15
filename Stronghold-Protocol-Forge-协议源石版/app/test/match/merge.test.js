@@ -5,6 +5,14 @@ import { ERR, PHASE } from '../../shared/constants.js';
 import { DATA, makeMatch, give, giveItem, checkInvariants, chessOfTier, legalTileFor, withoutHextech } from './harness.js';
 import { canPlace, placeClass } from '../../server/match/board.js';
 
+/**
+ * 装备住在**【装备专用整备区】**（业主 2026-11-11「act3的装备有个专门的装备放置区，不再与干员共用一个存放区」；
+ * 官方教程 key_auto_chess_hand_equip_tile「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）：
+ * 可见格 `itemBench` + 溢出队列 `itemTemp`。干员的 hand / temp 里不再有装备。
+ */
+const benchOf = (ps) => [...ps.itemBench, ...ps.itemTemp].filter(Boolean);
+const benchHas = (ps, pred) => benchOf(ps).some((x) => pred(x));
+
 function prep(seed = 21, o = {}) {
   // An empty player-hex pool skips the R1 协议源石 draft. These cases pin absolute counts (ps.stats.merges === 1,
   // pool.left, deployCount) and the seed-driven draw would move them: with seed 21 the seat drafts 精锐预兆, which
@@ -51,7 +59,7 @@ test('3 copies (board + hand + bought) merge into 1 elite on the board copy\'s t
   assert.equal(elite.poolCopies, 3);
   assert.equal(m.pool.left(id), cap - 3);
   assert.equal(ps.countCopies(id), 0);
-  assert.ok(ps.hand.some((p) => p && p.uid === it1.uid) && ps.hand.some((p) => p && p.uid === it2.uid), 'equipment returned to the hand');
+  assert.ok(benchHas(ps, (p) => p.uid === it1.uid) && benchHas(ps, (p) => p.uid === it2.uid), 'equipment returned to the equipment bench');
   assert.equal(elite.items.length, 0);
   assert.equal(ps.stats.merges, 1);
   const offer = ps.privateView().shop.rewardOffer;
@@ -210,27 +218,27 @@ test('equipment: max 2 (a third replaces the oldest), identical normal items mer
   // equip a second 坚守盾牌 onto the same carrier → merges into the golden version in the hand
   const i4 = giveItem(m, ps, 'chess_item_1_02_e_a');
   assert.deepEqual(m.handle('p_0', { t: 'g.equip', itemUid: i4.uid, targetUid: a.uid }), { ok: true });
-  assert.ok(ps.hand.some((p) => p && p.id === 'chess_item_1_02_e_b'), 'golden item in the hand');
+  assert.ok(benchHas(ps, (p) => p.id === 'chess_item_1_02_e_b'), 'golden item in the equipment bench');
   assert.ok(!a.items.some((x) => x.id === 'chess_item_1_02_e_a'));
   assert.equal(ps.stats.itemMerges, 1);
-  // buying an item whose twin is in the hand merges immediately — but a full hand refuses the purchase all the same
-  // (PRTS 卫戍协议/帮助 §手牌区, GitHub #82)
+  // 买装备**不再**受干员手牌满的限制（装备有专用整备区，业主 2026-11-11）：同名两件仍在买下的瞬间合成。
+  // PRTS 卫戍协议/帮助 §手牌区 那条「手牌满就拒绝」现在只对**干员/召唤物**成立。
   const i5 = giveItem(m, ps, 'chess_item_2_03_e_a');
   const others = chessOfTier(1).filter((c) => m.pool.has(c));
   for (let i = 0; ps.hand.some((p) => p == null); i++) give(m, ps, others[i]);
+  assert.ok(ps.hand.every((p) => p), 'the operator hand is full');
   ps.shop.slots[0] = { kind: 'item', id: 'chess_item_2_03_e_a', basePrice: 2, frozen: false, sold: false };
-  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { error: ERR.HAND_FULL });
-  assert.deepEqual(m.handle('p_0', { t: 'g.sell', uid: ps.hand.find((p) => p && p.kind === 'chess' && p !== a).uid }), { ok: true });
-  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { ok: true });
-  assert.ok(ps.hand.some((p) => p && p.id === 'chess_item_2_03_e_b'));
+  assert.deepEqual(m.handle('p_0', { t: 'g.buy', slot: 0 }), { ok: true }, 'a full operator hand never blocks an item purchase');
+  assert.ok(benchHas(ps, (p) => p.id === 'chess_item_2_03_e_b'));
   assert.ok(!ps.find(i5.uid));
   // golden items never merge again; non-mergeable items (upgradeNum 100) never merge
   const g2 = giveItem(m, ps, 'chess_item_2_03_e_b', 'temp');
   ps.checkItemMerges();
-  assert.equal([...ps.hand, ...ps.temp].filter((p) => p && p.id === 'chess_item_2_03_e_b').length, 2);
+  // 精锐件不参与合成：第二件（直塞进旧兼容路径 temp）与整备区里的那件并存 ⇒ 两件都还在
+  assert.equal([...benchOf(ps), ...ps.temp.filter(Boolean)].filter((p) => p.id === 'chess_item_2_03_e_b').length, 2);
   void g2;
   // bad targets
-  const it = ps.hand.find((p) => p && p.kind === 'item');
+  const it = ps.itemBench.find((p) => p && p.kind === 'item');
   assert.deepEqual(m.handle('p_0', { t: 'g.equip', itemUid: it.uid, targetUid: it.uid }).error, ERR.BAD_TARGET);
   assert.deepEqual(m.handle('p_0', { t: 'g.equip', itemUid: a.uid, targetUid: a.uid }).error, ERR.BAD_TARGET);
   checkInvariants(m);
@@ -345,8 +353,8 @@ test('item merge with a full hand AND a full temp: the golden item takes the equ
   // 与现在的口径相反（业主 2026-10-21「查」）。手牌满时它进无界的临时整备区，所以「不会被吞掉」这一点仍然钉住。
   assert.deepEqual(carrier.items.map((x) => x.id), ['chess_item_1_01_e_a'], 'the carrier keeps its other item; the golden does not jump into the twin\'s slot');
   assert.ok(!ps.find(twin.uid), 'the twin was consumed');
-  const goldenSomewhere = [...ps.hand, ...ps.temp].find((p) => p && p.id === 'chess_item_1_02_e_b');
-  assert.ok(goldenSomewhere, 'the golden is not lost: hand, or the overflow queue when the hand is full');
+  const goldenSomewhere = benchOf(ps).find((p) => p && p.id === 'chess_item_1_02_e_b');
+  assert.ok(goldenSomewhere, 'the golden is not lost: the equipment bench, or its overflow queue');
   assert.equal(ps.stats.itemMerges, 1);
   checkInvariants(m);
   m.dispose();
@@ -377,8 +385,9 @@ test('a merge completed during SETTLE (突变细胞) keeps its reward offer for 
     const holderTile = ps.find(holder.uid).key || null;
     const deployedTiles = copies.map((p) => ps.find(p.uid)).filter((l) => l.area === 'board').map((l) => l.key);
     const deployed0 = ps.deployCount;
-    for (let i = 0; ps.hand.some((x) => x == null); i++) giveItem(m, ps, fillers[i]);
-    const fillers0 = ps.hand.filter((p) => p && p.kind === 'item').length;
+    // 手牌满不再影响装备（业主 2026-11-11）：这里要造的是「装备整备区也满了」——金装于是落进溢出队列
+    for (let i = 0; ps.itemBench.some((x) => x == null) && i < fillers.length; i++) giveItem(m, ps, fillers[i]);
+    const fillers0 = benchOf(ps).length;
     let atSettle = null;
     const settle = m.settle.bind(m);
     m.settle = (...a) => { const r = settle(...a); atSettle = { offers: ps.offers.map((o) => o.source), merges: ps.stats.merges }; return r; };
@@ -407,10 +416,11 @@ test('a merge completed during SETTLE (突变细胞) keeps its reward offer for 
     // the carrier's deployment is gone; deployed copies were replaced by at most the one elite
     assert.equal(ps.deployCount, deployed0 - (holderTile ? 1 : 0) - deployedTiles.length + (loc.area === 'board' ? 1 : 0), `${label}: deploy count`);
     const CELL = 'chess_item_5_08_e_a';
-    assert.equal(ps.hand.filter((p) => p && p.kind === 'item' && p.id !== CELL).length, fillers0, `${label}: the hand's equipment stays`);
-    // the cell is not consumed (player feedback after 0.1.0): it came back to the hand — or temp, the hand being full
-    assert.equal([...ps.hand, ...ps.temp].filter((p) => p && p.id === CELL).length, 1, `${label}: the cell came back`);
-    assert.ok(ps.temp.every((p) => !p || p.id === CELL), `${label}: nothing else waits in temp`);
+    // 装备在【装备专用整备区】（业主 2026-11-11）：干员手牌里本来就不该有装备，这里钉住「整备区里的其它装备一件不少」
+    assert.equal(benchOf(ps).filter((p) => p.id !== CELL).length, fillers0, `${label}: the bench's other equipment stays`);
+    // the cell is not consumed (player feedback after 0.1.0): it came back to the bench — or its overflow queue, the bench being full
+    assert.equal(benchOf(ps).filter((p) => p.id === CELL).length, 1, `${label}: the cell came back`);
+    assert.equal(ps.hand.filter((p) => p && p.kind === 'item').length, 0, `${label}: the operator hand holds no equipment`);
     checkInvariants(m);
     // 排队的奖励**不会**在下一个 prep 结束时过期 —— 维护者 2026-10-15：一直留到被选走（server/match/audit.js:170
     // 的审计就是这条）。这句原先断言 0，是该决定之前的口径（业主 2026-10-21「查」）。
@@ -429,14 +439,20 @@ test('withdrawing a summoner with a full hand: its own summon stack frees the sl
     assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: hemo.uid, to: { area: 'board', row: r, col: c } }), { ok: true });
     const stackIdx = ps.hand.findIndex((p) => p && p.kind === 'token' && p.ownerUid === hemo.uid);
     assert.ok(stackIdx >= 0, 'its summon stack went to the hand');
-    const ids = ['chess_item_1_01_e_a', 'chess_item_1_02_e_a', 'chess_item_1_03_e_a', 'chess_item_1_04_e_a', 'chess_item_1_05_e_a', 'chess_item_2_01_e_a', 'chess_item_2_02_e_a', 'chess_item_2_03_e_a', 'chess_item_2_04_e_a'];
-    for (let i = 0; ps.hand.some((x) => x == null); i++) giveItem(m, ps, ids[i]);
-    const idx = onto === 'stack' ? stackIdx : ps.hand.findIndex((p) => p && p.kind === 'item');
+    // 干员手牌区只装干员/召唤物（装备在专用整备区，业主 2026-11-11）：填满它，退回的召唤者才只能挤进召唤物腾出的那格
+    const ids = chessOfTier(1).filter((c) => m.pool.has(c));
+    for (let i = 0; ps.hand.some((x) => x == null); i++) give(m, ps, ids[i]);
+    // 填牌可能触发干员合成、recompute 也会挪东西 ⇒ 填完之后重新定位召唤物那一叠
+    const liveStackIdx = ps.hand.findIndex((p) => p && p.kind === 'token' && p.ownerUid === hemo.uid);
+    assert.ok(liveStackIdx >= 0, 'its summon stack still sits in the hand');
+    const idx = onto === 'stack' ? liveStackIdx : ps.hand.findIndex((p) => p && p.kind === 'chess');
     assert.deepEqual(m.handle('p_0', { t: 'g.move', uid: hemo.uid, to: { area: 'hand', idx } }), { ok: true }, onto);
     assert.equal(ps.find(hemo.uid).area, 'hand');
-    assert.equal(ps.hand[stackIdx], hemo, 'it takes the slot its stack left');
+    // onto='stack' 时它正好补回召唤物腾出的那格；onto='other' 时它占目标格，目标格原来的干员被换到那一格
+    if (onto === 'stack') assert.equal(ps.hand[liveStackIdx], hemo, 'it takes the slot its stack left');
+    else assert.equal(ps.hand[idx], hemo, 'it takes the picked slot');
     assert.ok(![...ps.hand, ...ps.temp, ...ps.board.values()].some((p) => p && p.kind === 'token'), 'its summons are gone');
-    assert.equal(ps.hand.filter((p) => p && p.kind === 'item').length, 9, 'no item was displaced');
+    assert.equal(ps.hand.filter((p) => p && p.kind === 'item').length, 0, 'the operator hand never holds items (they live in the equipment bench)');
     checkInvariants(m);
     m.dispose();
   }
@@ -455,7 +471,7 @@ test('equipment: the replace dialog picks WHICH equipped item a third one destro
   assert.deepEqual(a.items.map((x) => x.uid), [i1.uid, i2.uid]);
   // a replaceUid that is not on the target changes nothing
   assert.equal(m.handle('p_0', { t: 'g.equip', itemUid: i3.uid, targetUid: a.uid, replaceUid: i3.uid }).error, ERR.BAD_TARGET);
-  assert.ok(ps.hand.includes(i3), 'the new item stays in the hand');
+  assert.ok(benchHas(ps, (p) => p.uid === i3.uid), 'the new item stays in the equipment bench');
   assert.deepEqual(a.items.map((x) => x.uid), [i1.uid, i2.uid]);
   // the player keeps the older item and replaces the newer one
   assert.deepEqual(m.handle('p_0', { t: 'g.equip', itemUid: i3.uid, targetUid: a.uid, replaceUid: i2.uid }), { ok: true });
@@ -522,7 +538,7 @@ test('equipment: a consume-on-equip item on a full carrier replaces the picked i
       assert.deepEqual(equip(it, a, rep), { error: ERR.BAD_TARGET, detail: 'already elite' }, id);
       assert.deepEqual(a.items.map((x) => x.uid), [older.uid, newer.uid], `${id}: both kept`);
     }
-    assert.equal(ps.find(it.uid).area, 'hand');
+    assert.ok(['itembench', 'itemtemp'].includes(ps.find(it.uid).area), 'the refused 博士投影 stays in the equipment bench');
     assert.deepEqual(m.handle('p_0', { t: 'g.destroy', uid: it.uid }), { ok: true });
   }
   checkInvariants(m);

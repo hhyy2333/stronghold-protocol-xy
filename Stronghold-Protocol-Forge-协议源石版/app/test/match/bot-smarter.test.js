@@ -220,7 +220,8 @@ test('items: 信标 on a bench single; both 博士投影 on a normal operator ev
 
 test('bounty Arts (教鞭): kept after a battle with leaks, used after a perfect one; a full hand drops it on a bot\'s seat, never on a human\'s seat under AI 托管', () => {
   const WHIP = 'chess_item_6_03_m';
-  const owns = (ps, id) => [...ps.hand, ...ps.temp].some((p) => p && p.id === id);
+  // 装备住【装备整备区】(itemBench / itemTemp)⇒ 用唯一入口 itemPieces()（业主 2026-11-11）
+  const owns = (ps, id) => ps.itemPieces().some((p) => p && p.id === id);
   const leaky = { killed: 5, total: 6, leaked: [{ counted: true }], perfect: false };
   const clean = { killed: 6, total: 6, leaked: [], perfect: true };
   {
@@ -257,9 +258,15 @@ test('bounty Arts (教鞭): kept after a battle with leaks, used after a perfect
     m.lastResults.set(ps.playerId, leaky);
     // a full hand at the prep end with the 教鞭 in it
     const owned = new Set(ps.allChess().map((p) => m.gd.baseIdOf(p.id)));
-    const fillers = Object.values(DATA.chess).filter((c) => c.visible && !c.isGolden && c.tier === 1 && m.pool.left(c.chessId) >= 1 && !owned.has(c.chessId));
+    // 填手牌用的棋子：tier 1、还有库存、且不是自己已养的。act3 加了地图/棋子之后 tier-1 的可见棋子只有 20 个，
+    // 扣掉已养的就未必够 10 个手牌位 —— 所以再加一轮「只要有库存就行」的兜底，避免 i 越界。
+    // 任意阶、任意棋子（可见不可见都行），只要共享池里还有副本 —— 这里只是把 10 个手牌位填满。
+    const byTier = (t) => Object.values(DATA.chess).filter((c) => !c.isGolden && c.tier === t && m.pool.left(c.chessId) >= 1 && !owned.has(c.chessId));
+    const fillers = [1, 2, 3, 4, 5, 6].flatMap((t) => [...byTier(t).filter((c) => c.visible), ...byTier(t).filter((c) => !c.visible)]);
+    assert.ok(fillers.length >= 10, `${fillers.length} fillers available`);
     giveItem(m, ps, WHIP);
-    for (let i = 0; ps.hand.some((x) => x == null); i++) give(m, ps, fillers[i].chessId, 'hand');
+    for (let i = 0; ps.hand.some((x) => x == null) && i < fillers.length; i++) give(m, ps, fillers[i].chessId, 'hand');
+    assert.ok(!ps.hand.some((x) => x == null), 'the hand is full');
     const chessBefore = ps.allChess().length;
     botPrepEnd(m, ps);
     assert.ok(ps.hand.some((x) => x == null), 'a hand slot is free');
@@ -267,8 +274,10 @@ test('bounty Arts (教鞭): kept after a battle with leaks, used after a perfect
       assert.ok(owns(ps, WHIP), 'a human\'s 教鞭 is never destroyed by AI 托管');
       assert.equal(ps.allChess().length, chessBefore - 1, 'a bench chess was sold instead');
     } else {
-      assert.ok(!owns(ps, WHIP), 'the bot drops its kept 教鞭 for the slot');
-      assert.equal(ps.allChess().length, chessBefore, 'no chess sold');
+      // 装备住【装备整备区】、不占干员的格子（业主 2026-11-11）：教鞭不再和干员抢手牌 ⇒ 机器人也不扔它，
+      // 空位同样靠卖掉一张整备区的干员来腾。
+      assert.ok(owns(ps, WHIP), 'the bot keeps it too: a bench item costs no hand slot any more');
+      assert.equal(ps.allChess().length, chessBefore - 1, 'a bench chess was sold for the slot');
     }
     m.dispose();
   }

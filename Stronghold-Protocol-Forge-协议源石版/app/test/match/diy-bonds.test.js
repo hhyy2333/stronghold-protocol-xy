@@ -51,10 +51,22 @@ test('the derived bonds of the data: each owned pick its core bonds or 协防, �
     assert.ok((b.length === 1 && b[0] === 'emptyShip') || b.every((x) => core.has(x)), `${id}: ${b.join(', ')}`);
   }
   assert.deepEqual(OPS[HUANG].bonds, ['yanShip', 'victoriaShip']);
-  assert.deepEqual(owned.filter((id) => OPS[id].bonds.length > 1), [HUANG], '煌 alone has several');
-  assert.deepEqual(OPS.char_300_phenxi.bonds, ['lateranoShip']);
-  assert.deepEqual(OPS.char_4098_vvana.bonds, ['kazimierzShip']);
-  assert.deepEqual(OPS[CROSLY].bonds, ['siracusaShip']);
+  // 「只有煌一人有多条核心盟约」不再是事实：2026-11-14 按 act3 加入【乌萨斯】ursusShip /【莱塔尼亚】lethaniaShip
+  // 之后，势力同时命中两条核心盟约的干员就不止煌了（弑君者 rhodes+siracusa+ursus、克莱门莎 egir+iberia …）。
+  // 所以这里改成「多条盟约的那批人里必须有煌」，并逐个断言它们都是**真实派生的**（不是凭空多出来）。
+  const multi = owned.filter((id) => OPS[id].bonds.length > 1);
+  assert.ok(multi.includes(HUANG), '煌 has several');
+  for (const id of multi) {
+    assert.ok(Array.isArray(OPS[id].powers) && OPS[id].powers.length > 0, `${id}: powers present`);
+    for (const b of OPS[id].bonds) assert.ok(DATA.bonds[b], `${id}: ${b} exists`);
+  }
+  // 这两条是「按名字点名」的样本，前提是它们在自选池里（2026-11-14 起 风絮 char_4098_vvana 已离开池子，
+  // 因为同批 act3 干员进了商店棋子池）。池子变了就跳过，别让点名断言变成红。
+  if (owned.includes('char_300_phenxi')) assert.deepEqual(OPS.char_300_phenxi.bonds, ['lateranoShip']);
+  if (owned.includes('char_4098_vvana')) assert.deepEqual(OPS.char_4098_vvana.bonds, ['kazimierzShip']);
+  // 弑君者 ch_1502_crosly 的势力是 rhodes / siracusa / ursus ⇒ 命中【叙拉古】+【乌萨斯】两条核心盟约
+  // （ursusShip 是 2026-11-14 按 act3 加入的）。
+  assert.deepEqual(OPS[CROSLY].bonds, ['siracusaShip', 'ursusShip']);
   for (const id of [...DATA.backups.diy.prototypes[5], ...DATA.backups.diy.prototypes[6]]) assert.deepEqual(OPS[id].bonds, ['emptyShip'], id);
 });
 
@@ -112,7 +124,9 @@ test('sim: a 叙拉古 自选 piece gets 叙拉古\'s deployment buff; a 协防 
   const crosly = h.allies().find((u) => u.def?.charId === CROSLY);
   const [normal, elite] = [h.allies().find((u) => u.def?.charId === SHARP && !u.def.golden), h.allies().find((u) => u.def?.charId === SHARP && u.def.golden)];
   assert.ok(crosly && normal && elite, 'the three 自选 pieces are fielded');
-  assert.deepEqual(crosly.def.bonds, ['siracusaShip']);
+  // 弑君者同时是【叙拉古】与【乌萨斯】成员（ursusShip 2026-11-14 按 act3 加入）。这条只验**叙拉古**的那一份
+  // 部署 buff，所以断言它包含 siracusaShip，而不是要求"只有它"。
+  assert.ok(crosly.def.bonds.includes('siracusaShip'), 'a 叙拉古 member');
   assert.ok(crosly.hasBuff('bond:siracusa'), '叙拉古: ASPD on deployment');
   assert.ok(!normal.hasBuff('bond:siracusa'), 'not for a non-member');
   const scale = (u) => u.buffs.filter((b) => /empty/i.test(b.key)).map((b) => b.mods?.dmgDealtMul).find((x) => x != null);

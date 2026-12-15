@@ -220,7 +220,7 @@ function onDamaged(b, c) {
 function onBeforeAttack(b, c) {
   const a = c.attacker;
   if (!a || a.side !== 'enemy' || !a.mem.ab) return;
-  // An attack-class skill takes this attack's turn (upstream 0.3.2, DESIGN §37.19 / §37.29): the skill is cast instead
+  // An attack-class skill takes this attack's turn (upstream 0.3.2 §37.19 / §37.29): the skill is cast instead
   // of the strike and the swing is cancelled by clearing the target list.
   if (!c.isSkill && attackSlotSkill(b, a, c)) return;
   dispatch(b, a, 'before', c);

@@ -1,8 +1,16 @@
-// test/content/op_amgoat.test.js — the 自选 operator kit of 艾雅法拉 (char_180_amgoat, 6★ 中坚术师; kit
-// server/sim/content/kits/ops/op-amgoat.js), fielded the production way (a DIY slot + its `diy` pick, simdata getDiy) in
-// every form: tiers 5 / 6, normal (E2 Lv1, skill rank 4, no module) and elite (E2 Lv60, rank 7) with no module, CCR-X
-// “错过的声音” or CCR-Y “宠物大赛第一名” at stage 1 (tier 5) / 3 (tier 6). Every number is read back from data/backups.json
-// (the form of that slot status); the fidelity checklist of kits/README.md item by item.
+// test/content/op_amgoat.test.js — the operator kit of 艾雅法拉 (char_180_amgoat, 6★ 中坚术师; kit
+// server/sim/content/kits/ops/op-amgoat.js), fielded the production way through her own shop chess rows (data/chess.json
+// through simdata getChess, the way test/content/chess_char_4_73-*.test.js does it): chess_char_4_73_a (E2 Lv1, skill
+// rank 4, no module) and chess_char_4_73_b (E2 Lv60, rank 7) with no module, CCR-X “错过的声音” or CCR-Y “宠物大赛第一名”
+// at stage 1 (the module of the row's own status) / stage 3 (data/moduleLevels.json, 【特限恢复】: `moduleLevel: 3`).
+//
+// Route note (the 盟约 content): 艾雅法拉 is a SHOP chess now — build-data's legal6 (tools/build-data.mjs 1418–1438) keeps
+// every 6★ that has a charShopChessDatas row out of `diy.ownedPool`, so data/backups.json carries no `units[ID]` and the
+// 自选 route of this file (a DIY slot + its `diy` pick, simdata getDiy) can no longer field her. The floor that follows:
+// the 自选 slot's status picked the form (tier 5 → module stage 1, tier 6 → stage 3, and the slot's 特质-free bonds); the
+// shop row has ONE status (E2 Lv60, rank 7, module stage 1) plus the row's own bonds / 特质, and stage 3 is asked for
+// explicitly. Every number below is read back from the row / data/moduleLevels.json; the skill numbers are the same data
+// at skill rank 4 / 7. The fidelity checklist of kits/README.md, item by item.
 // Run: node --test test/content/op_amgoat.test.js
 
 import { test } from 'node:test';
@@ -10,35 +18,54 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
 import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { diyPool } from '../../shared/diy.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
+const MODLEVELS = load('moduleLevels');
 const ID = 'char_180_amgoat';
-const FORMS = BACKUPS.units[ID].forms;
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
+const A = 'chess_char_4_73_a', B = 'chess_char_4_73_b';   // the shop rows: normal / elite
 const CCRX = 'uniequip_002_amgoat', CCRY = 'uniequip_003_amgoat';
 const S1 = 'skchr_amgoat_1', S2 = 'skchr_amgoat_2', S3 = 'skchr_amgoat_3';
-const formOf = (tier, elite) => FORMS[elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0'];
-const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
-const modOf = (tier, mod) => (mod ? formOf(tier, true).modules.find((m) => m.uniEquipId === mod) : null);
+const rec = (id) => CHESS[id];
+/** The shop row of a form: `_a` normal (E2 Lv1 rank 4, no module) / `_b` elite (E2 Lv60 rank 7). */
+const rowOf = (elite) => rec(elite ? B : A);
+const skillOf = (elite, id) => rowOf(elite).skills.find((s) => s.skillId === id);
+/** The elite row's module at stage 1 (the data of the row's own status) or 3 (data/moduleLevels.json). */
+const modOf = (elite, mod, lv = 1) => {
+  if (!elite || !mod) return null;
+  const m = (rowOf(true).modules ?? []).find((x) => x.uniEquipId === mod);
+  if (!m || lv === 1) return m;
+  const up = MODLEVELS[mod];
+  return up ? { ...m, attr: up.attr, talentChanges: up.talentChanges, traitOverride: up.traitOverride ?? m.traitOverride } : m;
+};
+/** The row's stats without the module (build-data writes the elite row's `statsBase`). */
+const statsOf = (elite) => rowOf(elite).statsBase ?? rowOf(elite).stats;
 const approx = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${msg}: ${a} vs ${b}`);
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, res: 50, ...o });
 const ENEMIES = {
   enemy_dummy: dummy('enemy_dummy'), enemy_fly: dummy('enemy_fly', { motion: 'FLY' }),
   enemy_elite: dummy('enemy_elite', { rank: 'ELITE' }), enemy_boss: dummy('enemy_boss', { rank: 'BOSS' }),
 };
-/** Every 自选 form: [tier, elite, module]. */
-const FORMS_ALL = [[5, false, null], [6, false, null], ...[5, 6].flatMap((t) => [null, CCRX, CCRY].map((m) => [t, true, m]))];
-const label = ([tier, elite, mod]) => `T${tier} ${elite ? 'elite' : 'normal'} ${mod ?? 'none'}`;
+/** Every form she can be fielded in: [elite, module, module stage]. */
+const FORMS_ALL = [
+  { elite: false }, { elite: true },
+  ...[1, 3].flatMap((lv) => [CCRX, CCRY].map((mod) => ({ elite: true, mod, modLv: lv }))),
+];
+const label = ({ elite, mod, modLv = 1 }) => `${elite ? 'elite' : 'normal'} ${mod ? `${mod === CCRX ? 'CCR-X' : 'CCR-Y'}@${modLv}` : 'no module'}`;
 
 /** A battle with 艾雅法拉 as uid 1 at (row, col) facing RIGHT, plus `others`. */
-function field({ tier = 5, elite = false, mod = null, skill = 2, row = 10, col = 5, others = [], seed = 5, setup = null } = {}) {
+function field({ elite = false, mod = null, modLv = 1, skill = 2, row = 10, col = 5, others = [], seed = 5, setup = null } = {}) {
+  const unit = { uid: 1, chessId: elite ? B : A, skillIndex: skill, row, col };
+  if (elite) {
+    unit.moduleId = mod ?? 'none';
+    if (mod && modLv === 3) unit.moduleLevel = 3;
+  }
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 900, autoFinish: false, seed,
     flags: { dpPerSec: 0, dpMax: 999 }, hooks: ['damaged', 'skillStart', 'skillEnd', 'statusApplied', 'spGain', 'deploy'], captureNoisy: true,
-    units: [{ uid: 1, diy: { slot: SLOT[tier], charId: ID, skillIndex: skill, uniEquipId: mod }, elite, row, col }, ...others],
+    units: [unit, ...others],
     setup,
   });
   h.step();
@@ -52,74 +79,76 @@ function done(h) {
 /** Arts damage of `amount` on RES `res` with `ignore` flat RES ignored. */
 const arts = (amount, res, ignore = 0) => Math.max(amount * (1 - Math.max(0, res - ignore) / 100), amount * 0.05);
 
-test('艾雅法拉 in every 自选 form: her operator kit (all three skills authored), the form\'s stats + module attributes, 3-1 range, ranged arts that hits air, block 1, 1.6 s, 空 bonds, no 特质', () => {
+test('艾雅法拉 in every form of her shop row: her operator kit (all three skills authored), the stats of the row + module attributes, 3-1 range, ranged arts that hits air, block 1, 1.6 s, 【莱塔尼亚】/【秘术】 bonds and her 特质', () => {
   assert.equal(OPERATOR_KITS[ID], KITS[ID]);
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
+    const { elite, mod, modLv } = f;
     for (const skill of [0, 1, 2]) {
-      const { h, u } = field({ tier, elite, mod, skill });
-      const form = formOf(tier, elite), m = elite ? modOf(tier, mod) : null;
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource], [ID, SLOT[tier], form.skills[skill].skillId, false, 'skills'], label(f));
-      assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res], [form.stats.maxHp + (m?.attr.maxHp ?? 0), form.stats.atk + (m?.attr.atk ?? 0), form.stats.def + (m?.attr.def ?? 0), 20], `${label(f)}: stats`);
+      const { h, u } = field({ elite, mod, modLv, skill });
+      const row = rowOf(elite), m = modOf(elite, mod, modLv ?? 1), base = statsOf(elite);
+      assert.deepEqual([u.def.charId, u.def.id, u.skill.id, !!u.kit.generic, u.kit.skillSource], [ID, elite ? B : A, row.skills[skill].skillId, false, 'skills'], label(f));
+      assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res], [base.maxHp + (m?.attr.maxHp ?? 0), base.atk + (m?.attr.atk ?? 0), base.def + (m?.attr.def ?? 0), 20], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.dmgType, u.profile.canHitFly, u.profile.groundOnly, u.base.bat], [1, 'ranged', 'arts', true, false, 1.6], `${label(f)}: 中坚术师`);
-      assert.deepEqual(u.liveRangeGrid, form.rangeGrid, `${label(f)}: 3-1`);
-      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds, u.def.raw.tokens], [['emptyShip'], [], []], `${label(f)}: bonds / 特质 / no summon`);
-      assert.ok(!u.s.flags.liftoff && !u.s.flags.camou && !u.s.flags.stealth && !u.s.flags.untargetable, `${label(f)}: ground enemies target her`);
+      assert.deepEqual(u.liveRangeGrid, row.rangeGrid, `${label(f)}: 3-1`);
+      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds, u.def.raw.tokens], [['lethaniaShip', 'arcaneShip'], [elite ? 'garrison_314_b' : 'garrison_314_a'], []], `${label(f)}: bonds / 特质 / no summon`);
+      assert.ok(!u.s.flags.liftoff && !u.s.camou && !u.s.flags.stealth && !u.s.flags.untargetable, `${label(f)}: ground enemies target her`);
       done(h);
     }
   }
-  // the numbers of the forms (zh_CN, full potential: ATK +27): E2 Lv1 1359 / 562 / 109, E2 Lv60 1614 / 635 / 118; CCR-X
-  // +130 / +40 → +180 / +65, CCR-Y +180 / +25 → +230 / +50 HP / ATK
-  assert.deepEqual([FORMS['2/1/4/0'].stats.maxHp, FORMS['2/1/4/0'].stats.atk, FORMS['2/60/7/1'].stats.maxHp, FORMS['2/60/7/1'].stats.atk], [1359, 562, 1614, 635]);
-  assert.deepEqual([modOf(5, CCRX).attr, modOf(6, CCRX).attr, modOf(5, CCRY).attr, modOf(6, CCRY).attr], [{ maxHp: 130, atk: 40 }, { maxHp: 180, atk: 65 }, { maxHp: 180, atk: 25 }, { maxHp: 230, atk: 50 }]);
+  // the numbers of the rows (zh_CN, full potential: ATK +27): E2 Lv1 1359 / 562 / 109, E2 Lv60 1614 / 635 / 118; CCR-X
+  // +130 / +40 → +180 / +65, CCR-Y +180 / +25 → +230 / +50 HP / ATK (stage 3, data/moduleLevels.json)
+  assert.deepEqual([rec(A).stats.maxHp, rec(A).stats.atk, statsOf(true).maxHp, statsOf(true).atk], [1359, 562, 1614, 635]);
+  assert.deepEqual([modOf(true, CCRX, 1).attr, modOf(true, CCRX, 3).attr, modOf(true, CCRY, 1).attr, modOf(true, CCRY, 3).attr],
+    [{ maxHp: 130, atk: 40 }, { maxHp: 180, atk: 65 }, { maxHp: 180, atk: 25 }, { maxHp: 230, atk: 50 }]);
 });
 
-test('a 自选 pick: 艾雅法拉 is offered at tiers 5 and 6 (she has a kit) and a roster with her passes validateDiyPicks', () => {
+test('a shop chess: 艾雅法拉 has no 自选 pick any more (her charShopChessDatas row keeps her out of diy.ownedPool), and the kit she fields with is still registered', () => {
   const data = { chess: CHESS, backups: BACKUPS };
   assert.ok(KITTED_CHARS.includes(ID));
-  for (const t of [5, 6]) assert.ok(diyPool(t, { data, kitted: KITTED_CHARS }).includes(ID), `tier ${t}`);
-  assert.deepEqual(validateDiyPicks({ [SLOT[6]]: { charId: ID, skillIndex: 2, uniEquipId: CCRY } }, { data, kitted: KITTED_CHARS }),
-    { ok: true, picks: { [SLOT[6]]: { charId: ID, skillIndex: 2, uniEquipId: CCRY } } });
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(ID), `tier ${t}`);
+  assert.equal(BACKUPS.units[ID], undefined, 'build-data legal6: a shop chess carries no 自选 form');
+  assert.deepEqual([rec(A).charId, rec(B).charId, rec(B).baseId], [ID, ID, A]);
 });
 
 test('S1 二重咏唱 (MANUAL, data DEFAULT, 25 s): ASPD +38 / +45 on the first cast of a deployment; ASPD and ATK +38 % / +45 % from the second; the count restarts after a redeploy', () => {
-  for (const [tier, elite] of [[5, false], [6, true]]) {
-    const sk = skillOf(tier, elite, S1);
-    const { h, u } = field({ tier, elite, skill: 0 });
+  for (const elite of [false, true]) {
+    const sk = skillOf(elite, S1);
+    const { h, u } = field({ elite, skill: 0 });
     const a = sk.bb['amgoat_s_1[a].attack_speed'], b = sk.bb['amgoat_s_1[b].attack_speed'], atk = sk.bb['amgoat_s_1[b].atk'];
-    assert.deepEqual([u.skill.rule, sk.duration, sk.spCost, sk.initSp, a, b, atk], ['DEFAULT', 25, elite ? 39 : 42, elite ? 20 : 15, elite ? 45 : 38, elite ? 45 : 38, elite ? 0.45 : 0.38], `T${tier}`);
+    assert.deepEqual([u.skill.rule, sk.duration, sk.spCost, sk.initSp, a, b, atk], ['DEFAULT', 25, elite ? 39 : 42, elite ? 20 : 15, elite ? 45 : 38, elite ? 45 : 38, elite ? 0.45 : 0.38], elite ? 'elite' : 'normal');
     h.run(0.6);
     const aspd0 = u.s.aspd, atk0 = u.s.atk;
     u.skill.gainSp(999);
     h.run(2);
-    assert.equal(u.skill.activations, 0, `T${tier}: no enemy, no cast`);
+    assert.equal(u.skill.activations, 0, `${elite ? 'elite' : 'normal'}: no enemy, no cast`);
     h.spawn('enemy_dummy', { pos: [10, 6] });
-    assert.ok(h.runUntil(() => u.skill.active, 3), `T${tier}: cast with an enemy in her range`);
-    approx(u.skill.timeLeft, 25, `T${tier}: 25 s`, 0.01);
-    assert.deepEqual(u.findBuff('skill:amgoat:duet')?.mods, { aspd: a }, `T${tier}: the first cast`);
-    approx(u.s.aspd, aspd0 + a, `T${tier}: ASPD`);
-    approx(u.s.atk, atk0, `T${tier}: no ATK on the first cast`);
+    assert.ok(h.runUntil(() => u.skill.active, 3), `${elite ? 'elite' : 'normal'}: cast with an enemy in her range`);
+    approx(u.skill.timeLeft, 25, `${elite ? 'elite' : 'normal'}: 25 s`, 0.01);
+    assert.deepEqual(u.findBuff('skill:amgoat:duet')?.mods, { aspd: a }, `${elite ? 'elite' : 'normal'}: the first cast`);
+    approx(u.s.aspd, aspd0 + a, `${elite ? 'elite' : 'normal'}: ASPD`);
+    approx(u.s.atk, atk0, `${elite ? 'elite' : 'normal'}: no ATK on the first cast`);
     assert.ok(h.runUntil(() => !u.skill.active, 26));
-    assert.equal(u.findBuff('skill:amgoat:duet'), null, `T${tier}: gone after it`);
+    assert.equal(u.findBuff('skill:amgoat:duet'), null, `${elite ? 'elite' : 'normal'}: gone after it`);
     u.skill.gainSp(999);
-    assert.ok(h.runUntil(() => u.skill.active, 5), `T${tier}: the second cast`);
-    assert.deepEqual(u.findBuff('skill:amgoat:duet')?.mods, { aspd: b, atkPct: atk }, `T${tier}: the second cast`);
-    approx(u.s.atk, u.base.atk * (1 + 0.16 + atk), `T${tier}: ATK with 炎息`);
+    assert.ok(h.runUntil(() => u.skill.active, 5), `${elite ? 'elite' : 'normal'}: the second cast`);
+    assert.deepEqual(u.findBuff('skill:amgoat:duet')?.mods, { aspd: b, atkPct: atk }, `${elite ? 'elite' : 'normal'}: the second cast`);
+    approx(u.s.atk, u.base.atk * (1 + 0.16 + atk), `${elite ? 'elite' : 'normal'}: ATK with 炎息`);
     h.b.retreat(u);
     h.b.redeploy(u);
     u.skill.gainSp(999);
-    assert.ok(h.runUntil(() => u.skill.active, 5), `T${tier}: a cast after the redeploy`);
-    assert.deepEqual(u.findBuff('skill:amgoat:duet')?.mods, { aspd: a }, `T${tier}: the count restarted (PRTS 备注)`);
+    assert.ok(h.runUntil(() => u.skill.active, 5), `${elite ? 'elite' : 'normal'}: a cast after the redeploy`);
+    assert.deepEqual(u.findBuff('skill:amgoat:duet')?.mods, { aspd: a }, `${elite ? 'elite' : 'normal'}: the count restarted (PRTS 备注)`);
     done(h);
   }
 });
 
-test('S2 点燃 (AUTO, 2 charges, data DEFAULT): main target RES ×0.85 / ×0.8 first, ½ explosion on every enemy within 1.5 (flyers too), then ½ again on the main target; the others\' RES cut after their hit, 6 s', () => {
-  for (const [tier, elite, mod] of [[5, false, null], [6, true, null], [6, true, CCRX]]) {
-    const sk = skillOf(tier, elite, S2);
-    const { h, u } = field({ tier, elite, mod, skill: 1 });
+test('S2 点燃 (AUTO, 2 charges, data DEFAULT): main target RES ×0.85 / ×0.8 first, ½ explosion on every enemy within 1.5 (flyers too), then ½ again on the main target; the others RES cut after their hit, 6 s', () => {
+  for (const f of [{ elite: false }, { elite: true }, { elite: true, mod: CCRX, modLv: 3 }]) {
+    const { elite, mod, modLv } = f;
+    const sk = skillOf(elite, S2);
+    const { h, u } = field({ elite, mod, modLv, skill: 1 });
     assert.deepEqual([u.skill.rule, u.skill.kind, u.skill.maxCharges, sk.spCost, sk.bb.atk_scale, sk.bb.atk_scale_2, sk.bb.magic_resistance, sk.bb.duration],
-      ['DEFAULT', 'charges', 2, elite ? 6 : 7, elite ? 1.55 : 1.375, elite ? 1.55 : 1.375, elite ? -0.2 : -0.15, 6], `T${tier}`);
+      ['DEFAULT', 'charges', 2, elite ? 6 : 7, elite ? 1.55 : 1.375, elite ? 1.55 : 1.375, elite ? -0.2 : -0.15, 6], label(f));
     const ign = mod === CCRX ? 10 : 0;
     h.run(0.6);
     // 乱火 filled 1–2 charges at the deployment: spent before the scene is set
@@ -132,57 +161,57 @@ test('S2 点燃 (AUTO, 2 charges, data DEFAULT): main target RES ×0.85 / ×0.8 
     u.skill.gainSp(999);
     assert.equal(u.skill.charges, 2);
     const n0 = hitsBy(h, u).length;
-    assert.ok(h.runUntil(() => hitsBy(h, u).slice(n0).filter((c) => c.target === main).length >= 2, 4), `T${tier}: the ignited attack lands`);
+    assert.ok(h.runUntil(() => hitsBy(h, u).slice(n0).filter((c) => c.target === main).length >= 2, 4), `${label(f)}: the ignited attack lands`);
     h.step();
     const hits = hitsBy(h, u).slice(n0);
     const atk = u.s.atk;
     const cut = 50 * (1 + sk.bb.magic_resistance);
     const onMain = hits.filter((c) => c.target === main);
-    assert.equal(onMain.length, 2, `T${tier}: two ½ hits on the main target`);
-    for (const c of onMain) approx(c.amount, arts(atk * sk.bb.atk_scale, cut, ign), `T${tier}: ½ on the main target after its RES cut`);
+    assert.equal(onMain.length, 2, `${label(f)}: two ½ hits on the main target`);
+    for (const c of onMain) approx(c.amount, arts(atk * sk.bb.atk_scale, cut, ign), `${label(f)}: ½ on the main target after its RES cut`);
     for (const e of [n1, n2, fly]) {
       const hs = hits.filter((c) => c.target === e);
-      assert.equal(hs.length, 1, `T${tier}: one explosion hit on ${e.tileR},${e.tileC}`);
-      approx(hs[0].amount, arts(atk * sk.bb.atk_scale, 50, ign), `T${tier}: ½ before its own RES cut`);
+      assert.equal(hs.length, 1, `${label(f)}: one explosion hit on ${e.tileR},${e.tileC}`);
+      approx(hs[0].amount, arts(atk * sk.bb.atk_scale, 50, ign), `${label(f)}: ½ before its own RES cut`);
       assert.deepEqual([hs[0].type, hs[0].dmg.isSplash, hs[0].dmg.isSkill], ['arts', true, true]);
     }
-    assert.ok(!hits.some((c) => c.target === far), `T${tier}: 2 tiles away — outside the 1.5 explosion`);
-    for (const e of [main, n1, n2, fly]) approx(e.s.res, cut, `T${tier}: RES ×${1 + sk.bb.magic_resistance}`);
-    approx(far.s.res, 50, `T${tier}: untouched`);
-    assert.equal(u.skill.charges, 1, `T${tier}: one charge spent`);
+    assert.ok(!hits.some((c) => c.target === far), `${label(f)}: 2 tiles away — outside the 1.5 explosion`);
+    for (const e of [main, n1, n2, fly]) approx(e.s.res, cut, `${label(f)}: RES ×${1 + sk.bb.magic_resistance}`);
+    approx(far.s.res, 50, `${label(f)}: untouched`);
+    assert.equal(u.skill.charges, 1, `${label(f)}: one charge spent`);
     // the next attack spends the second charge; the cut stays one (同名效果取最高) and lasts 6 s
     assert.ok(h.runUntil(() => u.skill.charges === 0, 4));
     h.run(0.5);
-    approx(main.s.res, cut, `T${tier}: one RES cut, not two`);
+    approx(main.s.res, cut, `${label(f)}: one RES cut, not two`);
     h.b.retreat(u); // no further ignition: the cut runs out
     h.run(6.2);
-    approx(main.s.res, 50, `T${tier}: back after 6 s`);
+    approx(main.s.res, 50, `${label(f)}: back after 6 s`);
     done(h);
   }
 });
 
 test('S3 火山 (MANUAL, data ACTIVE_RANGE on x-3 — 「攻击范围增大」 is an attack-range change, owner rule 2026-10-05): 15 s, ATK +70 % / +85 %, interval 1.6 − 1.1 = 0.5 s, range x-3 while on, lava on 4 / 5 random different enemies of it per attack (all when fewer); back after', () => {
-  for (const [tier, elite] of [[5, false], [6, true]]) {
-    const sk = skillOf(tier, elite, S3);
-    const { h, u } = field({ tier, elite, skill: 2, seed: 9 });
+  for (const elite of [false, true]) {
+    const sk = skillOf(elite, S3);
+    const { h, u } = field({ elite, skill: 2, seed: 9 });
     const n = sk.bb['attack@max_target'];
     assert.deepEqual([u.skill.rule, sk.trigger.rawRule, sk.rangeId, sk.duration, sk.bb.atk, sk.bb.base_attack_time, n, sk.spCost, sk.initSp],
-      ['ACTIVE_RANGE', 'DEFAULT', 'x-3', 15, elite ? 0.85 : 0.7, -1.1, elite ? 5 : 4, 80, elite ? 40 : 33], `T${tier}`);
-    assert.deepEqual(u.skill.triggerGrid, sk.rangeGrid, `T${tier}: the trigger grid is x-3`);
+      ['ACTIVE_RANGE', 'DEFAULT', 'x-3', 15, elite ? 0.85 : 0.7, -1.1, elite ? 5 : 4, 80, elite ? 40 : 33], elite ? 'elite' : 'normal');
+    assert.deepEqual(u.skill.triggerGrid, sk.rangeGrid, `${elite ? 'elite' : 'normal'}: the trigger grid is x-3`);
     h.run(0.6);
     const atk0 = u.s.atk;
-    approx(u.s.interval, 1.6, `T${tier}: own interval`);
+    approx(u.s.interval, 1.6, `${elite ? 'elite' : 'normal'}: own interval`);
     u.skill.gainSp(999);
     h.run(1);
-    assert.equal(u.skill.activations, 0, `T${tier}: nobody on x-3`);
+    assert.equal(u.skill.activations, 0, `${elite ? 'elite' : 'normal'}: nobody on x-3`);
     // seven enemies: x-3 holds (8,5) / (12,5) / (10,2), none of them in her own 3-1
     const spots = [[10, 6], [9, 7], [11, 7], [10, 8], [8, 5], [12, 5], [10, 2]];
     const foes = spots.map((p) => h.spawn('enemy_dummy', { pos: p }));
-    assert.ok(h.runUntil(() => u.skill.active, 2), `T${tier}: cast`);
-    approx(u.skill.timeLeft, 15, `T${tier}: 15 s`, 0.05);
-    assert.deepEqual(u.liveRangeGrid, sk.rangeGrid, `T${tier}: x-3 while on`);
-    approx(u.s.interval, 0.5, `T${tier}: 0.5 s`);
-    approx(u.s.atk, atk0 + u.base.atk * sk.bb.atk, `T${tier}: ATK +${sk.bb.atk * 100} %`);
+    assert.ok(h.runUntil(() => u.skill.active, 2), `${elite ? 'elite' : 'normal'}: cast`);
+    approx(u.skill.timeLeft, 15, `${elite ? 'elite' : 'normal'}: 15 s`, 0.05);
+    assert.deepEqual(u.liveRangeGrid, sk.rangeGrid, `${elite ? 'elite' : 'normal'}: x-3 while on`);
+    approx(u.s.interval, 0.5, `${elite ? 'elite' : 'normal'}: 0.5 s`);
+    approx(u.s.atk, atk0 + u.base.atk * sk.bb.atk, `${elite ? 'elite' : 'normal'}: ATK +${sk.bb.atk * 100} %`);
     const n0 = hitsBy(h, u).length;
     h.run(6);
     assert.ok(u.skill.active);
@@ -191,21 +220,21 @@ test('S3 火山 (MANUAL, data ACTIVE_RANGE on x-3 — 「攻击范围增大」 i
     const hits = hitsBy(h, u).slice(n0).filter((c) => c.dmg.isAttack && c.dmg.isSkill);
     const byAttack = new Map();
     for (const c of hits) byAttack.set(c.dmg.attackId, [...(byAttack.get(c.dmg.attackId) ?? []), c.target]);
-    assert.ok(byAttack.size >= 11, `T${tier}: ${byAttack.size} attacks in 6 s (one per 0.5 s)`);
+    assert.ok(byAttack.size >= 11, `${elite ? 'elite' : 'normal'}: ${byAttack.size} attacks in 6 s (one per 0.5 s)`);
     const counts = new Map(foes.map((e) => [e, 0]));
     for (const [, ts] of byAttack) {
-      assert.equal(ts.length, n, `T${tier}: ${n} lava per attack`);
-      assert.equal(new Set(ts).size, n, `T${tier}: different enemies`);
+      assert.equal(ts.length, n, `${elite ? 'elite' : 'normal'}: ${n} lava per attack`);
+      assert.equal(new Set(ts).size, n, `${elite ? 'elite' : 'normal'}: different enemies`);
       for (const t of ts) counts.set(t, counts.get(t) + 1);
     }
-    for (const [e, k] of counts) assert.ok(k > 0, `T${tier}: ${e.tileR},${e.tileC} drew lava (random draw)`);
-    for (const c of hits.slice(0, 4)) approx(c.amount, arts(atk0 + u.base.atk * sk.bb.atk, 50), `T${tier}: 100 % of her S3 ATK, arts`);
-    assert.deepEqual(u.liveRangeGrid, formOf(tier, elite).rangeGrid, `T${tier}: back to 3-1`);
-    approx(u.s.interval, 1.6, `T${tier}: interval back`);
+    for (const [e, k] of counts) assert.ok(k > 0, `${elite ? 'elite' : 'normal'}: ${e.tileR},${e.tileC} drew lava (random draw)`);
+    for (const c of hits.slice(0, 4)) approx(c.amount, arts(atk0 + u.base.atk * sk.bb.atk, 50), `${elite ? 'elite' : 'normal'}: 100 % of her S3 ATK, arts`);
+    assert.deepEqual(u.liveRangeGrid, rowOf(elite).rangeGrid, `${elite ? 'elite' : 'normal'}: back to 3-1`);
+    approx(u.s.interval, 1.6, `${elite ? 'elite' : 'normal'}: interval back`);
     done(h);
   }
   // two enemies of x-3 only: both every attack
-  const { h, u } = field({ tier: 6, elite: true, skill: 2, seed: 4 });
+  const { h, u } = field({ elite: true, skill: 2, seed: 4 });
   const two = [h.spawn('enemy_dummy', { pos: [10, 6] }), h.spawn('enemy_dummy', { pos: [10, 8] })];
   u.skill.gainSp(999);
   assert.ok(h.runUntil(() => u.skill.active, 2));
@@ -221,11 +250,11 @@ test('S3 火山 (MANUAL, data ACTIVE_RANGE on x-3 — 「攻击范围增大」 i
 test('T1 炎息: every 【术师】 operator of the field ATK +16 % while she is deployed (惊蛰 yes, 德克萨斯 no); CCR-X stage 3 "携带时" +24 %, kept while she is knocked out', () => {
   const others = [{ uid: 2, chessId: 'chess_char_1_03_a', row: 12, col: 3 }, { uid: 3, chessId: 'chess_char_1_08_a', row: 12, col: 8 }];
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const { h, u } = field({ tier, elite, mod, skill: 0, others });
+    const { elite, mod, modLv } = f;
+    const { h, u } = field({ elite, mod, modLv, skill: 0, others });
     h.run(0.6);
     const leizi = h.unit(2), texas = h.unit(3);
-    const carried = elite && tier === 6 && mod === CCRX;
+    const carried = elite && mod === CCRX && modLv === 3;
     const v = carried ? 0.24 : 0.16;
     const t0 = u.def.raw.talents.find((t) => t.index === 0);
     assert.equal(t0.bb.atk, v, `${label(f)}: the data`);
@@ -246,8 +275,8 @@ test('T2 乱火: 10–19 SP at every deployment (a floored draw); CCR-Y stage 3 
     const gifts = [];
     const setup = (b) => b.on('deploy', (c) => { if (c.unit.uid === 1) gifts.push([c.unit.skill.sp, c.unit.findBuff('talent:amgoat:wildfire')?.mods?.aspd ?? 0]); }, { priority: -100 });
     const y3 = seed % 2 === 0;
-    const { h } = field({ tier: 6, elite: true, mod: y3 ? CCRY : null, skill: 2, seed, setup });
-    const sk = skillOf(6, true, S3);
+    const { h } = field({ elite: true, mod: y3 ? CCRY : null, modLv: y3 ? 3 : 1, skill: 2, seed, setup });
+    const sk = skillOf(true, S3);
     const [sp, as] = gifts[0];
     const k = sp - sk.initSp;
     assert.ok(Number.isInteger(k) && k >= 10 && k <= 19, `seed ${seed}: +${k} SP`);
@@ -257,15 +286,15 @@ test('T2 乱火: 10–19 SP at every deployment (a floored draw); CCR-Y stage 3 
   }
   assert.ok(seen.size >= 6 && seenAs.size >= 4, `a spread of draws: SP ${[...seen].sort((a, b) => a - b)}, ASPD ${[...seenAs].sort((a, b) => a - b)}`);
   // an elite / leader in range at a deployment: the maxima with CCR-Y stage 3; a draw otherwise
-  for (const [tier, mod, rank] of [[6, CCRY, 'enemy_elite'], [6, CCRY, 'enemy_boss'], [5, CCRY, 'enemy_elite'], [6, null, 'enemy_elite'], [6, CCRY, 'enemy_dummy']]) {
-    const lab = `T${tier} ${mod ?? 'none'} ${rank}`;
-    const top = tier === 6 && mod === CCRY && rank !== 'enemy_dummy';
+  for (const [mod, modLv, rank] of [[CCRY, 3, 'enemy_elite'], [CCRY, 3, 'enemy_boss'], [CCRY, 1, 'enemy_elite'], [null, 1, 'enemy_elite'], [CCRY, 3, 'enemy_dummy']]) {
+    const lab = `${mod ?? 'none'}@${modLv} ${rank}`;
+    const top = mod === CCRY && modLv === 3 && rank !== 'enemy_dummy';
     let maxed = 0;
     for (let seed = 1; seed <= 6; seed++) {
       const gifts = [];
       const setup = (b) => b.on('deploy', (c) => { if (c.unit.uid === 1) gifts.push([c.unit.skill.sp, c.unit.findBuff('talent:amgoat:wildfire')?.mods?.aspd ?? 0]); }, { priority: -100 });
-      const { h, u } = field({ tier, elite: true, mod, skill: 2, seed, setup });
-      const sk = skillOf(tier, true, S3);
+      const { h, u } = field({ elite: true, mod, modLv, skill: 2, seed, setup });
+      const sk = skillOf(true, S3);
       h.spawn(rank, { pos: [10, 6] });
       h.b.retreat(u);
       h.b.redeploy(u);
@@ -274,22 +303,22 @@ test('T2 乱火: 10–19 SP at every deployment (a floored draw); CCR-Y stage 3 
       else {
         assert.ok(sp - sk.initSp >= 10 && sp - sk.initSp <= 19, lab);
         if (sp - sk.initSp === 19) maxed++;
-        if (mod !== CCRY || tier === 5) assert.equal(as, 0, `${lab}: no ASPD`);
+        if (mod !== CCRY || modLv === 1) assert.equal(as, 0, `${lab}: no ASPD`);
       }
       done(h);
     }
     if (!top) assert.ok(maxed < 6, `${lab}: not always the maximum`);
   }
   // the talent's text and blackboard (stage 3 CCR-Y)
-  const t1 = formOf(6, true).modules.find((m) => m.uniEquipId === CCRY).talentChanges.find((t) => t.talentIndex === 1);
+  const t1 = modOf(true, CCRY, 3).talentChanges.find((t) => t.talentIndex === 1);
   assert.deepEqual(t1.bb, { sp_min: 10, sp_max: 20, attack_speed_min: 6, attack_speed_max: 16, factor: 1 });
   assert.match(t1.desc, /随机获得10（\+3）~19（\+4）点技力并随机提升6~15的攻击速度/);
 });
 
 test('modules: CCR-X "无视目标10点法术抗性" at stages 1 and 3 (her normal attack on RES 50 deals × 0.6); CCR-Y "普通攻击命中精英或领袖敌人时获得1点技力" — not on a normal enemy, not from S2\'s explosion', () => {
   for (const f of FORMS_ALL) {
-    const [tier, elite, mod] = f;
-    const { h, u } = field({ tier, elite, mod, skill: 2 });
+    const { elite, mod, modLv } = f;
+    const { h, u } = field({ elite, mod, modLv, skill: 2 });
     const x = elite && mod === CCRX, y = elite && mod === CCRY;
     assert.equal(u.s.resIgnoreFlat, x ? 10 : 0, `${label(f)}: RES ignore`);
     if (x) assert.equal(u.def.raw.trait.moduleDesc, '无视目标10点法术抗性');
@@ -314,8 +343,8 @@ test('modules: CCR-X "无视目标10点法术抗性" at stages 1 and 3 (her norm
     if (y) for (const c of h.hooksOf('spGain').filter((s) => s.unit === u && s.reason === 'trait')) assert.equal(c.amount, 1);
     done(h);
   }
-  // S2's explosion and second ½ are no further 命中 (CCR-Y stage 3): one SP per ignited attack on an elite
-  const { h, u } = field({ tier: 6, elite: true, mod: CCRY, skill: 1 });
+  // S2 explosion and second ½ are no further 命中 (CCR-Y stage 3): one SP per ignited attack on an elite
+  const { h, u } = field({ elite: true, mod: CCRY, modLv: 3, skill: 1 });
   h.run(0.6);
   u.skill.charges = 0;
   u.skill.sp = 0;

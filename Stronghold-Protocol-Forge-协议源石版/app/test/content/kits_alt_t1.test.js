@@ -53,14 +53,15 @@ const pair = (n) => [`chess_char_1_${n}_a`, `chess_char_1_${n}_b`];
 
 test('tier 1: every selectable skill of every visible chess has a hand-authored spec (normal + elite)', () => {
   const rep = kitCoverage({ tier: 1 });
-  assert.equal(rep.summary.chess, 16);
+  // 条数从数据算（可见 1 阶棋子会随每轮名单变化：伊比利亚 / act3 / 卡西米尔换 act3 都在加人）
+  assert.ok(rep.summary.chess >= 16, `${rep.summary.chess} visible tier-1 chess`);
   assert.equal(rep.summary.covered, rep.summary.skills, rep.chess.flatMap((r) => r.skills.filter((s) => !s.covered).map((s) => `${r.name} S${s.index + 1}`)).join(', '));
   assert.equal(rep.summary.chessFullyCovered, rep.summary.chess);
 });
 
 test('tier 1: every chess × every legal skill × module (default / none) fights 30 s with its authored spec, no content errors', () => {
   const bases = ds.chessIds().filter((id) => /^chess_char_1_\d+_a$/.test(id) && raw(id).visible);
-  assert.equal(bases.length, 16);
+  assert.ok(bases.length >= 16, `${bases.length} visible tier-1 chess`);
   for (const base of bases) {
     const gold = base.replace(/_a$/, '_b');
     const opt = loadoutOptions(raw(base), raw(gold));

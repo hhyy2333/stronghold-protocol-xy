@@ -106,6 +106,15 @@ describe('1. equip-replace dialog', () => {
     pieces.set(12, { piece: { uid: 12, kind: 'item', id: B }, area: 'hand', idx: 5 }); // inconsistent: also on uid 1
     assert.equal(underframeActions({ ...ctx, pieces }, 11), null);
     assert.equal(itemDestroyable({ ...ctx, pieces }, 12), false, 'on an operator ⇒ locked');
+    // act3（业主 2026-11-11）：装备搬进【装备专用整备区】itemBench，indexPieces 把它记成 itembench —— 那里的
+    // 一件同样是「未装备」，销毁必须照样给。只认 hand / temp 的话每一件都判成「已配发」，
+    // 所有装备都销毁不了（业主 2026-11-12「所有的装备都无法销毁了」）。
+    const bench = new Array(GEO.ITEM_SIZE).fill(null);
+    bench[2] = { uid: 21, kind: 'item', id: C };
+    const onBench = ctxOf({ ...priv, board: [], hand: new Array(GEO.HAND_SIZE).fill(null), itemBench: bench });
+    assert.equal(onBench.pieces.get(21).area, 'itembench', '装备整备区的一格');
+    assert.equal(itemDestroyable(onBench, 21), true, 'visible 装备整备区 cell');
+    assert.deepEqual(underframeActions(onBench, 21), { retreat: false, sell: null, destroy: true });
   });
 
   test('real match engine: the replace intent destroys exactly the picked item (and a bad replaceUid is refused)', () => {

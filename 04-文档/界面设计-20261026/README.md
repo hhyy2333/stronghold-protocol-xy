@@ -138,7 +138,7 @@
 
 - `public/assets/**` 永不进 git；`data/assets.json` 由 `tools/fetch-assets.mjs` 生成，**不要手改**（要改就改工具再跑）。
 - 每条取图调用都必须有**降级**：`uiUrl`/`localAsset` 返回 `null` 时画出 CSS 形状或字形，绝不留空白框。
-- 玩家可见文案走 `t('中文')`，五个语言包都要有（`public/i18n/*.json`）。
+- 玩家可见文案走 `t('中文')`，中文写一次即完成 —— **只维护简体中文**，`public/i18n/*.json` 的四个包已冻结，不必补译文。
 - 界面若被插件插槽引用（`data-ui-slot`），新组件不要破坏 `slot` 位置。
 
 ---

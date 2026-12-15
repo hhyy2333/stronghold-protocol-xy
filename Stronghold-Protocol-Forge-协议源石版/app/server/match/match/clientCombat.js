@@ -55,7 +55,7 @@ export class MatchClientCombat {
     // `opts.tokenKits` from it (docs/WORKSHOP.md §4.7) — the two spaces are arbitrated separately in the loader.
     // workshopBattle: the same thing one level up (DESIGN §28.17) — the packs' battle-level `install(battle)` modules.
     // mods: the identity of that content (DESIGN §28.2), so the field carries what it ran with.
-    // The enemy side's 协议源石 verbs must reach a CLIENT-run field too (DESIGN §29.10). This path builds the
+    // The enemy side's 协议源石 verbs must reach a CLIENT-run field too (docs/META.md 协议源石). This path builds the
     // BattleSpec itself and does NOT go through `battleOptsFromMatch` (it has no `newBattle` call), so it attaches
     // the flag directly — the same `withEnemyHexes` the server paths use. Without it the browser fights an enemy
     // with no 协议源石 at all while the server re-computation (`_specBattle`, which DOES go through the helper)
@@ -122,9 +122,10 @@ export class MatchClientCombat {
 
   /** b.start of a field for one recipient (`watch`: not a player of the field). */
   _startMsg(f, pid, { watch = false } = {}) {
+    const spec = this.spectators.has(pid) ? this._spectatorSpec(f) : f.spec;
     return {
       t: 'b.start', battleId: f.battleId, fieldId: f.fieldId, kind: f.kind,
-      spec: this.spectators.has(pid) ? this._spectatorSpec(f) : f.spec,
+      spec,
       authoritative: !!(!f.done && !f.verifyJob && f.mode === 'client' && f.authority === pid && !watch),
       startAt: f.startAt, serverNow: this.sched.now(), elapsed: Math.round(this._fieldElapsed(f) * 1000) / 1000,
       speed: this.gameSpeed, watch: !!watch, done: !!f.done,

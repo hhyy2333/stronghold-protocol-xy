@@ -23,6 +23,9 @@
 //      那是给「先前的无哈希布局」留的兼容口，本仓没有那个布局）。
 
 import { MEDIA_PREFIX, AUDIO_EXTS } from '../../../shared/media.js';
+// 哈希段的拆分与重拼只有这一份实现（`shared/assetPaths.js`）：`/media/~h/…` 要还原成清单里的 `/assets/~h/audio/…`，
+// 自己手写一段正则就会和服务器的判据各说各话（`server/http/static.js` 拆段用的就是同一个函数）。
+import { splitHashedPath, hashedPath } from '../../../shared/assetPaths.js';
 // 缓存名要跟着**本版版本号**走，所以版本从它唯一的那一处来（`shared/constants.js APP_VERSION`，与标题屏、诊断页
 // 读的是同一个数）。浏览器侧 import 它已经有三处先例（`public/js/diag.js`、`screens/title.js`、`bundle.js` 的调用方），
 // 这里不新造第二套版本串。
@@ -106,13 +109,22 @@ export function isResourcePath(pathname) {
  * 一条 `/media/…` 请求可能命中的**规范文件**（站点路径）：`/media/bgm/act1` → `/assets/audio/bgm/act1.mp3`
  * （然后 `.m4a`…）……规则与 `server/http/media.js` 的 `serveMedia()` 一致：它同样拒绝点目录段、以及以点开头/
  * 结尾的名字，所以那些路径在这里也必须什么都不返回。
+ *
+ * 内容哈希段要**挪回 `/assets/` 后面**，不是跟着 `/assets/audio/`：
+ *
+ *     /media/~<hash>/voice/jp/x/cn_021  →  /assets/~<hash>/audio/voice/jp/x/cn_021.mp3
+ *
+ * 这就是清单里那条 URL 的原形（`public/js/media.js mediaUrl` 只把 `/assets/~h/audio/` 翻成 `/media/~h/`），
+ * 也就是导入缓存里真正的键（`bundle.js` 存的是清单 URL 的绝对形式）。拼成 `/assets/audio/~<hash>/…` 的话
+ * 每一个候选都查不中索引，SW 只能回 412 —— 明明本地有字节，却报「资源需先从客户端导入」。
  * @param {string} pathname
  * @returns {string[]} 不是那条路由时是空数组
  */
 export function mediaCandidates(pathname) {
   const p = String(pathname || '');
   if (!p.startsWith(MEDIA_PREFIX)) return [];
-  const rest = p.slice(MEDIA_PREFIX.length);
+  const { hash, path: plain } = splitHashedPath(p);
+  const rest = plain.slice(MEDIA_PREFIX.length);
   if (!rest || rest.endsWith('/')) return [];
   const segments = rest.split('/').filter((s) => s.length > 0);
   if (!segments.length || segments.some((s) => s === '.' || s === '..' || s.startsWith('.') || s.endsWith('.'))) return [];
@@ -122,7 +134,8 @@ export function mediaCandidates(pathname) {
   if (!stem) return [];
   const name = [...segments.slice(0, -1), stem].join('/');
   const order = given ? [given, ...AUDIO_EXTS.filter((e) => e !== given)] : AUDIO_EXTS;
-  return order.map((ext) => `/assets/audio/${name}${ext}`);
+  // hashedPath 只认 HASHED_ROOTS 里的根，'/media/' 换成 '/assets/' 之后它才肯把段插进去
+  return order.map((ext) => hashedPath(`/assets/audio/${name}${ext}`, hash));
 }
 
 /**

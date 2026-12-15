@@ -11,9 +11,9 @@
 // audio_data.json and Ark-Models' models_data.json.
 //
 // Scope (research 07 §1, DESIGN §0): all 138 pool charIds (incl. backup
-// operators), the 自选 owned-6★ picks of data/backups.json (`extraOperators`:
-// research 07 does not list them — their URLs follow its patterns) and their
-// summons, the module type icons of every module the data offers
+// operators), the operators data/backups.json and data/chess.json add
+// (`extraOperators`: research 07 does not list them — their URLs follow its
+// patterns) and their summons, the module type icons of every module the data offers
 // (`moduleTypes`), the 20 pool tokens, every enemy that can appear in an
 // act2autochess match (07 enemy list ∪ act1autochess wave/boss levels used by
 // act2 modes ∪ bosses ∪ their summons ∪ enemy units spawned by operator kits),
@@ -85,7 +85,22 @@ const PROFESSIONS = ['caster', 'medic', 'pioneer', 'sniper', 'special', 'support
  * 业主 2026-10-26 管理员): the file ships at `public/assets/band/<bandId>.png` and the plan leaf has no URL. Keep this in
  * step with CUSTOM_BANDS — a name here without a file on disk is reported by the fetch as a dropped leaf.
  */
-export const HAND_BAND_ICONS = Object.freeze(['band_admin']);
+export const HAND_BAND_ICONS = Object.freeze([
+  'band_admin',
+  // 业主 2026-11-16「增加策略普瑞赛斯」: the owner's own portrait ships at public/assets/band/band_priestess.png
+  // (square, 680², converted from the art they supplied). Same rule as band_admin — the leaf carries no URL and
+  // `fetch-assets` publishes whatever file is on disk.
+  'band_priestess',
+  // act3（V3_1）的策略：官方资产索引（docs/research/07-assets.json）只覆盖 act2 的 40 条，这 31 条是第三赛季新加的，
+  // 图都在 tarball / 解包里、已落在 public/assets/band/<bandId>.png，但索引里没有 URL ⇒ 计划以前不生成叶子，
+  // 客户端退回画名字首字（2026-11-15 业主截图：策略格子里没有图）。这里按「发布磁盘上已有的文件」登记，规则与
+  // band_admin 同一条（叶子不带 URL）。名单 = data/bands.json 减去 research 07 的 bands。
+  'band_survive', 'band_price', 'band_transfer', 'band_dance', 'band_jenga', 'band_evolve', 'band_smith', 'band_mech',
+  'band_treasure', 'band_breakaway', 'band_prepfin', 'band_protect', 'band_random', 'band_rich', 'band_sell',
+  'band_support', 'band_high', 'band_equipment', 'band_pudd', 'band_closeout', 'band_limit', 'band_bonus',
+  'band_yan2', 'band_victoria', 'band_egir', 'band_kazimier', 'band_kjerag2', 'band_siracusa', 'band_lethania',
+  'band_ursus', 'band_iberia',
+]);
 
 /**
  * Hand-authored bands that share ANOTHER hand-authored band's portrait instead of shipping their own file
@@ -97,6 +112,58 @@ export const HAND_BAND_ICONS = Object.freeze(['band_admin']);
  * (test/assets.test.js) so a renamed strategy cannot silently lose its picture again.
  */
 export const HAND_BAND_ICON_ALIASES = Object.freeze({ band_admin2: 'band_admin', band_admin3: 'band_admin' });
+
+/**
+ * Bonds whose glyph is NOT in research 07 (docs/research covers act2 only): the 盟约 of the third season
+ * (tools/act3-bonds.mjs ACT3_BOND_IDS — 伊比利亚 / 乌萨斯 / 莱塔尼亚, plus 聚合 docShip, added on the owner's request of
+ * 2026-11-11「聚合盟约图标」). Their pictures ship in the tree at
+ * `public/assets/bond/<bondId>.png`, and like HAND_BAND_ICONS the leaf carries NO url: resolveTemplate publishes a leaf
+ * whose file is on disk, so `data/assets.json` keeps the three after any rebuild.
+ *
+ * Before this list they existed only as hand edits of the generated manifest — data/assets.json is a generated file
+ * (AGENTS.md "Generated data"), so the next `node tools/fetch-assets.mjs` wrote a manifest without them and the client
+ * fell back to the bond's first character instead of the alliance's picture. Keep the list in step with data/bonds.json
+ * minus docs/research/07-assets.json bonds (test/assets.test.js pins it, like the band one).
+ */
+export const HAND_BOND_ICONS = Object.freeze(['iberiaShip', 'ursusShip', 'lethaniaShip', 'docShip']);
+
+/**
+ * act3（V3_1）新增装备的图标：**不在** docs/research/07-assets.json（那份只覆盖 act2），所以计划模板里本来没有
+ * 它们的叶子 —— 客户端会退回画一个盒子。这些图都从本机解包里取出来了，放在 `public/assets/item/<trapId>.png`
+ * （`ui/decoded/06069_[uc]autochesscommon/sprites/<trapId>__<hash>.png`，与官方 act2 图标的 130×157 同形）。
+ * 与 HAND_BOND_ICONS 同一条机制：叶子**没有 URL**，resolveTemplate 只按磁盘上有没有这个文件决定是否发布，
+ * 所以 `node tools/fetch-assets.mjs` 重建之后它们仍在；文件不在盘上会被报成 dropped leaf，不会静默消失。
+ * 名单 = data/items.json 里 act3 那 47 条记录的 trapId 去重（32 个），工具 tools/act3-items.mjs 是来源。
+ * 业主 2026-11-12「装备素材有了吗」。
+ */
+export const HAND_ITEM_ICONS = Object.freeze([
+  'trap_1126_acarm126', 'trap_1127_acarm127', 'trap_1128_acarm128', 'trap_1129_acarm129',
+  'trap_1130_acarm130', 'trap_1131_acarm131', 'trap_1132_acarm132', 'trap_1133_acarm133',
+  'trap_1134_acarm134', 'trap_1136_acarm136', 'trap_1137_acarm137', 'trap_1138_acarm138',
+  'trap_1139_acarm139', 'trap_1140_acarm140', 'trap_1141_acarm141', 'trap_1142_acarm142',
+  'trap_1143_acarm143', 'trap_1144_acarm144', 'trap_1145_acarm145', 'trap_1146_acarm146',
+  'trap_1147_acarm147', 'trap_1148_acarm148', 'trap_1149_acarm149', 'trap_1150_acarm150',
+  'trap_1151_acarm151', 'trap_1152_acarm152', 'trap_1153_acarm153', 'trap_1154_acarm154',
+  'trap_1155_acarm155', 'trap_1156_acarm156', 'trap_1157_acarm157', 'trap_1158_acarm158',
+]);
+
+/**
+ * Summons whose picture is another file already in the tree: the two 莱塔尼亚 盟约 summons of the third season
+ * (tools/act3-bonds.mjs ACT3_BOND_TOKENS — token_lethania_bar「一个小节」 / token_lethania_ensemble「一个乐部」) are
+ * written by this repository, so no dump carries an avatar for them; both draw the 莱塔尼亚 盟约 glyph
+ * (`bond/lethaniaShip.png`), the same "one picture, several entries" rule HAND_BAND_ICON_ALIASES follows for the
+ * three 管理员 strategies.
+ *
+ * The value is a path under public/assets (a file on disk, nothing to download). It replaces the default
+ * `avatar/<tokenId>.png` attempt, so the plan no longer asks a dump for a picture that cannot exist — and the entry
+ * stays in the manifest, where the client's tokenAvatarUrl (public/js/render/units.js) shows it as the summon's face.
+ * A key must be an id the data asks for (data/tokens.json or a 自选 summon) — the alias gives that entry a picture and
+ * never creates one, so a summons the data retires leaves no dead entry behind.
+ */
+export const HAND_TOKEN_ICON_ALIASES = Object.freeze({
+  token_lethania_bar: 'bond/lethaniaShip.png',
+  token_lethania_ensemble: 'bond/lethaniaShip.png',
+});
 
 /**
  * The 19 official 玩法说明 (tutorial) pages, in the reading order of public/js/ui/guide.js GUIDE_CHAPTERS (a test keeps
@@ -489,7 +556,14 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
   const chessById = new Map((ops03?.chess || []).map((c) => [c.chessId, c]));
   const tokens = {};
   const tokenIds = new Set(Object.keys(assets07?.tokens || {}));
-  for (const id of extraTokenIds) if (typeof id === 'string' && /^token_\d+_[a-z0-9_]+$/i.test(id)) tokenIds.add(id);
+  // `token_<digits>_<name>` is the official id shape. A summon this repository writes itself (a word where the digits
+  // are) is planned only when both hold: the data asks for it (extraTokenIds, i.e. data/tokens.json or a 自选 summon) AND
+  // the plan has a picture for it (HAND_TOKEN_ICON_ALIASES) — otherwise the entry would resolve to nothing, and a summon
+  // the data retired must not leave a dead entry behind (the 莱塔尼亚 bond summons left data/tokens.json in 0.3.0).
+  for (const id of extraTokenIds) {
+    if (typeof id !== 'string') continue;
+    if (/^token_\d+_[a-z0-9_]+$/i.test(id) || Object.hasOwn(HAND_TOKEN_ICON_ALIASES, id)) tokenIds.add(id);
+  }
   for (const id of [...tokenIds].sort()) {
     // Tokens unknown to research 07: default avatar/Spine locations (misses are tolerated).
     const t = assets07?.tokens?.[id] ?? {
@@ -524,6 +598,13 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
     const { roles: u, mix } = unitSounds(audio, pickUnitSfx(audio.unitBanks.get(id)));
     if (mix) u.mix = mix;
     if (Object.keys(u).length) unitsSfx[id] = u;
+  }
+  // 自写的盟约召唤物 (HAND_TOKEN_ICON_ALIASES): the picture is another file already on disk. Replacing the leaf here also
+  // keeps the default `avatar/<tokenId>.png` request out of the plan — no dump has that file, so the entry used to be
+  // dropped for having nothing to show.
+  for (const [tokenId, rel] of Object.entries(HAND_TOKEN_ICON_ALIASES)) {
+    const entry = tokens[tokenId];
+    if (entry) entry.avatar = { alts: [alt(rel)] };
   }
 
   // --- enemies -------------------------------------------------------------
@@ -609,8 +690,18 @@ export function buildPlan({ assets07, ops03, enemies05, maps05, audio, modelsDat
   for (const [bondId, b] of Object.entries(assets07?.bonds || {})) {
     bonds[bondId] = leaf(alt(`bond/${bondId}.png`, b.icon?.url, b.icon?.bytes), b.fallbackCampLogo ? alt(`bond/${bondId}.png`, b.fallbackCampLogo) : null);
   }
+  // 第三赛季的三条盟约 (HAND_BOND_ICONS): the picture ships in the tree and research 07 does not list it, so the leaf
+  // carries no URL — the same "publish what is already on disk" candidate HAND_BAND_ICONS is. A bond research 07 knows
+  // keeps its URLs and gets the file as the last alternative.
+  for (const bondId of HAND_BOND_ICONS) {
+    const local = alt(`bond/${bondId}.png`);
+    const listed = bonds[bondId];
+    bonds[bondId] = listed ? { alts: [...listed.alts, local] } : { alts: [local] };
+  }
   const items = {};
   for (const [trapId, it] of Object.entries(assets07?.items || {})) items[trapId] = leaf(alt(`item/${trapId}.png`, it.icon?.url, it.icon?.bytes));
+  // act3 装备图标（HAND_ITEM_ICONS）：research 07 只覆盖 act2，这些叶子没有 URL，按磁盘上的文件发布
+  for (const trapId of HAND_ITEM_ICONS) if (!items[trapId]) items[trapId] = leaf(alt(`item/${trapId}.png`));
   const bands = {};
   for (const [bandId, b] of Object.entries(assets07?.bands || {})) bands[bandId] = leaf(alt(`band/${bandId}.png`, b.icon?.url, b.icon?.bytes));
   // 业主 2026-10-26: 手写策略「管理员」(tools/build-data.mjs CUSTOM_BANDS) does not exist in the official asset index, so its

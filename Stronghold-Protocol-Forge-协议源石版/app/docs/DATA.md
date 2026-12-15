@@ -5,7 +5,9 @@ official zh_CN client data ([Kengxxiao/ArknightsGameData](https://github.com/Ken
 with `docs/research/*.json`. Do not edit them by hand — change the build script and rebuild.
 `data/i18n/en.json` (the official English texts of these files by record id and field) is written by
 `node tools/build-i18n.mjs` — rerun it after a build that changes a text (docs/I18N.md §2; `test/i18n-data.test.js`
-fails while it is stale).
+fails while it is stale). **The overlay is frozen since 2026-11-12** (Simplified Chinese only, docs/I18N.md §5): a data
+build that changes a text leaves the frozen overlay stale for that leaf, which then falls back to the Chinese text —
+rebuilding it is optional, and no new game text is translated.
 `data/assets.json` is written by `tools/fetch-assets.mjs`, which keeps the current file rather than drop entries whose
 downloads failed on this machine unless `--allow-shrink` (or `--prune`) is passed (docs/ASSETS.md, DESIGN §21.25).
 
@@ -134,6 +136,7 @@ Top level: `{ season, seasonName, modes, economy, lpCapPerRound, bossOvertimeAft
 | `finalAssault` | `{"pairing":"seatOrderPairs","oddPlayerAlone":true,"movableBossPerAlivePlayerSide":true,"layerGainsEnabled":false}` | |
 | `timers` | `{"infoCheck":25,"infoCheckHint":5,"bandDraft":50,"bandDraftHint":15,"bandTurn":30,"battleCheck":3,"spFirst":30,"spTurn":16,"soloPrepTimeData":300,"soloSpTimeData":150,"chatCd":1,"chatBubble":3,"broadcastDelay":1,"enterSteps":[…]}` | seconds |
 | `bans[difficulty]` | `{"core":3,"addon":4}` (FUNNY `{0,1}`) + `rule` | per-match disabled-bond draw (research 01 A2) |
+| `diyBringLimits` | `{"5":2,"6":2}` | 规程「选择自编」每阶带入上限（`constData.diyCharLimitForLevels`）。**只有它和 `timers.enterSteps` 里的 `CUSTOM_CHECK` 同时在才开这一步**（`shared/diyBring.js diyBringLimitsOf`）；盟约的四个版本两个都没有 |
 | `bandDraft` | `{"skipsPerPlayer":1,"order":"random","duplicatesAllowed":true,"timeoutBandId":"band_bldsk"}` | `duplicatesAllowed` **true = 多人可选同一个策略**（官方规则；官方示意图里队友已选并不置灰，research 01 `_criticAddendum.bandDraft`），false = 旧的「队友已选」不能重复。缺省 / 非法值按 true 处理（`shared/bandDraft.js bandDuplicatesAllowed`，服务端 `Match.bandTaken` 与客户端 `m.public.draft.duplicatesAllowed` 都读它，docs/META.md §1.1） |
 | `titles[]` | `{"id":"comment_1","picId":"comment_icon_1","name":"卫戍之星","stat":"bossDamage","rule":"max","onlyOnWin":true,"text":"…"}` | 评语 + [ASSUMED] criteria; `titleRule` explains assignment |
 | `tips[]` | `{"tip":"只有在联合模拟中才能获得奖杯","weight":50}` | gameTipsList |
@@ -202,7 +205,7 @@ Top level: `{ season, seasonName, modes, economy, lpCapPerRound, bossOvertimeAft
 | `bb`, `bbStr` | `{"atk":1,"base_attack_time":-0.3,"attack@trigger_time":14}` | kit input (DESIGN §5.6) |
 | `rangeId`, `rangeGrid` | `null` | skill range override |
 | `prefabId`, `overrideTokenKey` | | |
-| `trigger` | `{"rule":"DEFAULT","rawRule":"DEFAULT","customRangeGrid":null}` | auto-cast rule (the official 技能策略, PRTS 卫戍协议/帮助 §作战阶段 技能操作; §2.2). `rule` ∈ `DEFAULT` (basic strategy), `SKILL_RANGE` (a MANUAL skill with a 技能范围 of its own: `customRangeGrid` = its `rangeGrid`, `rawRule` `DEFAULT` — no official row), `ACTIVE_RANGE` (the owner's deliberate deviation of 2026-10-05: a MANUAL skill on the basic strategy — 深巡 S2's deviation included — or on the `SEARCH` row whose attack range while it runs strictly contains the operator's own range: `customRangeGrid` = that running range, `rawRule` the official row, `DEFAULT` / `SEARCH` / 深巡's `TAKE_DAMAGE`), `TAKE_DAMAGE` (every MANUAL 重装 skill but seven: 深巡 / 雷蛇 S2, 号角 S2 / S3 and 灰毫 S1 / S2 are `DEFAULT` with `rawRule` `TAKE_DAMAGE` — a deliberate deviation, `tools/build-data.mjs TRIGGER_DEVIATIONS`, DESIGN §21.29; 深巡 S2 then `ACTIVE_RANGE` on its 3-2 — and 余 S2 is `SKILL_RANGE` with `rawRule` `TAKE_DAMAGE` and `customRangeGrid` its x-1, DESIGN §22.10), `SP_FULL` (official `ALWAYS`: 执旗手 / 战术家 / 吟游者 MANUAL skills), `CUSTOM_RANGE` (official `CUSTOM_RANGE_SEARCH_ENEMY`, uses `customRangeGrid`), `SEARCH` (解放者 / 阵法术师 MANUAL skills, 安洁莉娜 S2/S3 — but those whose running range is larger, `ACTIVE_RANGE`: 薄绿 S1, 蜜蜡 S1, 卡涅利安 S3, 玛恩纳 S2, 安洁莉娜 S3), `MLYSS_WTRMAN` (缪尔赛思), `GDGLOW_SKILL_2` (荒芜拉普兰德, 纯烬艾雅法拉 S3: "全场存在可选目标时释放技能"). `allies: true` (only then present): an ally row the engine plays as one of its rules on an injured, healable ally of `customRangeGrid` — 黍 S3 (data/backups.json): official `TRY_SEARCH_ALLY_SKILL` ("技能范围内存在可治疗的我方单位时释放技能") → `SKILL_RANGE` on its x-2 (`tools/build-data.mjs TRIGGER_ALLY_RULES`). |
+| `trigger` | `{"rule":"DEFAULT","rawRule":"DEFAULT","customRangeGrid":null}` | auto-cast rule (the official 技能策略, PRTS 卫戍协议/帮助 §作战阶段 技能操作; §2.2). `rule` ∈ `DEFAULT` (basic strategy), `SKILL_RANGE` (a MANUAL skill with a 技能范围 of its own: `customRangeGrid` = its `rangeGrid`, `rawRule` `DEFAULT` — no official row), `ACTIVE_RANGE` (the owner's deliberate deviation of 2026-10-05: a MANUAL skill on the basic strategy — 深巡 S2's deviation included — or on the `SEARCH` row whose attack range while it runs strictly contains the operator's own range: `customRangeGrid` = that running range, `rawRule` the official row, `DEFAULT` / `SEARCH` / 深巡's `TAKE_DAMAGE`), `TAKE_DAMAGE` (every MANUAL 重装 skill but nine: 深巡 / 雷蛇 S2, 号角 S2 / S3, 灰毫 S1 / S2, 黍 S2 and 暴躁铁皮 S1 are `DEFAULT` with `rawRule` `TAKE_DAMAGE` — a deliberate deviation, `tools/build-data.mjs TRIGGER_DEVIATIONS`, DESIGN §21.29; 深巡 S2 then `ACTIVE_RANGE` on its 3-2 — and 余 S2 is `SKILL_RANGE` with `rawRule` `TAKE_DAMAGE` and `customRangeGrid` its x-1, DESIGN §22.10), `SP_FULL` (official `ALWAYS`: 执旗手 / 战术家 / 吟游者 MANUAL skills), `CUSTOM_RANGE` (official `CUSTOM_RANGE_SEARCH_ENEMY`, uses `customRangeGrid`), `SEARCH` (解放者 / 阵法术师 MANUAL skills, 安洁莉娜 S2/S3 — but those whose running range is larger, `ACTIVE_RANGE`: 薄绿 S1, 蜜蜡 S1, 卡涅利安 S3, 玛恩纳 S2, 安洁莉娜 S3), `MLYSS_WTRMAN` (缪尔赛思), `GDGLOW_SKILL_2` (荒芜拉普兰德, 纯烬艾雅法拉 S3: "全场存在可选目标时释放技能"). `allies: true` (only then present): an ally row the engine plays as one of its rules on an injured, healable ally of `customRangeGrid` — 黍 S3 (data/backups.json): official `TRY_SEARCH_ALLY_SKILL` ("技能范围内存在可治疗的我方单位时释放技能") → `SKILL_RANGE` on its x-2 (`tools/build-data.mjs TRIGGER_ALLY_RULES`). |
 
 ### 2.1 Combat classification heuristic (`dmgType` / `attackKind` / `projectile` / `canHitFly`)
 - `dmgType`: MEDIC (except `incantationmedic`) and `bard` → `heal`; trait text containing 法术伤害 or profession CASTER → `arts` — but a trait whose 法术伤害 comes only with a running skill ("技能开启时普通攻击会造成法术伤害": 驭法铁卫, 斩业星熊) keeps the normal attack's `phys` (display / the bot; the kit switches to arts while a skill runs; 0.2.0); else `phys`.
@@ -291,7 +294,7 @@ full-rank build from the others; the build fails unless `atRank` rebuilds every 
 | `countMode` | `"BOARD"` | `BOARD` (distinct base chess on board), `BOARD_AND_DECK` (+hand: 远见/奇迹/投资人), `BOARD_ALL_CHESS` (绝技: every golden chess on board, duplicates count) |
 | `countsHand`, `countsGoldenOnly` | `false`, `false` | convenience flags |
 | `activeType`, `isActiveInDeck`, `noStack`, `weight`, `maxInactiveBondCount` | `"BATTLE"`, `false`, `false`, `10`, `-1` | `weight` 0 ⇒ never drawn for per-match bans |
-| `layerMilestones[]` | `[{"layer":25,"mode":"every","effect":"bond_layer_added_reward_equip"}]` | layer-based powers: `reach` (while L ≥ layer), `every` (each multiple), `first` (latched once) |
+| `layerMilestones[]` | `[{"layer":25,"mode":"every","effect":"bond_layer_added_reward_equip"}]` | layer-based powers: `reach` (while L ≥ layer), `every` (each multiple), `first` (latched once). 奇迹's act3 `bond_layer_shop_same_tier` is the `first`-at-100 example; 远见's `bond_multi_layer_char_goods_price_bond_discount` contributes two `first` entries (80 / 150) |
 | `desc`, `descRaw` | | bond panel text |
 | `effectId`, `effectName`, `effectDesc`, `effectDescRaw` | `"bondeffect_deput"`, …, `"所有干员防御力+{0:0%}（受层数影响）…"` | in-battle text with **positional** placeholders |
 | `effectDescParams[]` | `[{"index":0,"format":"0%","base":"base_def","perStack":"def_per_stack"}]` | `{i:fmt}` = `bb[base] + bb[perStack] × layers` — layers never exceed 999 (the official `MAX_GARRISON_STACK`, not in any table: shared/constants.js `BOND_LAYER_CAP`, research 11); a **chance** (`*prob*` base / perStack: 迅捷 / 不屈 / 奇迹) is clamped to 1 and, for an integer-percent format, floored rather than rounded, so a chance below 1 never reads 100 % (不屈 204 layers = 99.6 % reads 99 %, 205 = 100 %; richText.js `formatBondEffect`, owner report 2026-10-30) |
@@ -314,7 +317,12 @@ full-rank build from the others; the build fails unless `atRank` rebuilds every 
 | `bb`, `bbStr` | `{"multi":1}`, `{"add_method":"shoplv","bond":"yanShip"}` | |
 | `owners[]` | `["chess_char_1_03_a"]` | chess carrying it (includes garrisons referenced by other garrisons, which may have no owner) |
 
-## 5. `items.json` — `{ [itemChessId]: Item }` (115 = 56 EQUIP × 2 + 3 MAGIC)
+## 5. `items.json` — `{ [itemChessId]: Item }` (173 = 94 普通 EQUIP + 76 精锐 EQUIP + 3 MAGIC)
+
+94 普通件（72 件有精锐件 = 144 条 + 22 件没有）+ 76 精锐件 + 3 法术。76 件精锐里有 **5 件只有精锐形态**——act3 的
+合成成品（`isGolden: true`、id 以 `_a` 结尾、`goldenId: null`：天马之耀 / 驱逐者防暴装备 / 不退者卫护系统 /
+动能轰击弩 / 汲取者之镰）。94 普通件里 11 件是本作自制（`chess_item_9_*`，协议源石），27 件是 act3（V3_1）
+新增的（`tools/act3-items.mjs`，见下），其余来自官方 act2 表。
 
 | Field | Example (`chess_item_1_01_e_a`) | Meaning |
 |---|---|---|
@@ -326,6 +334,7 @@ full-rank build from the others; the build fails unless `atRank` rebuilds every 
 | `tier`, `price`, `hideInShop` | `1`, `1`, `false` | golden price 5 (never sold in shop) |
 | `shopExcluded`, `shopExcludedBy` | `false`, `null` / `true`, `"维多利亚盟约每25层 / 洛洛的定制品"` | effect-only items the shop never sells although the official table does not hide them (`tools/build-data.mjs SHOP_EXCLUDED_ITEMS`, sourced: the 4 special 维式重锤 — 战栗 / 坚固 / 加速 / 灼燃 — and 突变细胞; user playtest #4 item 5), normal and golden. `sim/simdata.js isShopItem` (non-golden EQUIP, not `hideInShop`, not `shopExcluded`) is the one predicate of every shop-item draw (the shop's item slot, 道具补给 / 机密商店 cards, `pool_equip_normal` / `_shop_1` / `_kathe` / `_narant`, `Match.rollItemId`): 51 of the 56 normal items; the item card shows `shopExcludedBy` as the source |
 | `mergeable`, `upgradeNum`, `upgradeChessId` | `true`, `2`, `"chess_item_1_01_e_b"` | 2 copies → golden; `upgradeNum` 100 = never merges |
+| `canFuse`, `fuseWith`, `fuseResult` | `true`, `"chess_item_5_12_e_a"`, `"chess_item_6_16_e_a"` | **异名融合**（act3 的新规则，与同名合流是两条独立规则）：这一件与 `fuseWith` 那件同时持有时合成 `fuseResult`。五对，双向声明；成品 `canFuse: false` + `mergeable: false`。判据只有一份：`shared/itemMerge.js itemFusionRecipe`（`itemMergeRecipe` 是同名那条） |
 | `duration` | `-1` | trapDuration |
 | `giveBondId`, `givePowerId`, `canGiveBond` | `"victoriaShip"`, `null`, `false` | 变形同构体 (`canGiveBond`) grants the `giveBondId` of the *other* equipped item |
 | `requiresBondId` | `null` / `"yanShip"` | VI-tier bond signature items (research 04) |
@@ -336,7 +345,7 @@ full-rank build from the others; the build fails unless `atRank` rebuilds every 
 | `rangeGrid` | `[[0,0]]` | Arts area (画卷 `[[0,0],[0,1]]`) |
 | `flavor` | | |
 
-## 6. `bands.json` — `{ [bandId]: Band }` (43: the 40 official + 管理员 / 管理员2 / 管理员3)
+## 6. `bands.json` — `{ [bandId]: Band }` (74: 40 act2 + 管理员 / 管理员2 / 管理员3 + act3 的 31 张新增；被同名替换的 30 张不增数)
 
 | Field | Example | Meaning |
 |---|---|---|
@@ -346,17 +355,46 @@ full-rank build from the others; the build fails unless `atRank` rebuilds every 
 | `effectId`, `effectName`, `desc`, `descRaw` | `"aceffect_band_21"`, `"重点监护"`, `"【重点监护】开始作战时…"` | |
 | `buffs[]`, `params` | `[{"key":"prep_finish_char_bond_add_layer","bb":{"layer":2},"bbStr":{}}]` | |
 | `victorCount`, `rewardModulus`, `unlockDesc` | `3`, `1`, `null` | |
+| `inactiveModeIdList` | `[]` / `["mode_single_funny"]` / 21 个单人模式 | **act3 口径**：按**具体模式 id** 排除（官方表只有这一层，没有 `modeTypeList`）。引擎的 `GameData.bandAllowed` 先看它，命中本局 `modeId` 就不可用（`server/match/gamedata.js`）|
+| `bandType` | `"GENERAL"` / `"BONDRELEVANT"` | act3 的「泛用型策略」/「盟约型策略」，只用于界面分组 |
+| `skillInfo` / `relatedSkills` | 见下 | **策略指令**的技能链（act3 起；act2 保留的 13 张没有这两个字段）|
 | `bondIds` | `["lateranoShip"]` (潘格尼尼) / `[]` | the bonds the strategy is built around (`shared/bandBonds.js`: the bond names in <…> of its text — the official note "在<X>部分干员缺席时体验可能不完整" among them — and the bond ids / bond pools of its blackboards, `pool` → choices.json `pools[pool].bond`); 9 bands are tied. The bot never picks, and the strategy draft marks 本局禁用, a band whose bond the mode switches off (DESIGN §21.26) |
 
-**管理员 / 管理员2 / 管理员3** (业主 2026-10-26, 2026-10-25) are the three hand-authored strategies: they have no `bandDataListDict` row, so `tools/build-data.mjs` writes them from `CUSTOM_BANDS` + their effects `aceffect_band_admin*` (`CUSTOM_BAND_EFFECTS`) instead of copying one. Everything textual lives on the effect, so the two tables cannot drift; the three share one portrait — `band_admin.png` ships in the tree and `tools/assets/plan.mjs HAND_BAND_ICON_ALIASES` points `band_admin2` / `band_admin3` at the same manifest URL (`node tools/asset-aliases.mjs` applies it to `data/assets.json` without a full `fetch-assets` rebuild, 业主 2026-10-31「把管理员2，3策略图像加上，用管理员策略的图像」), so `iconId: "icon_admin*"` is a name only and `ui/gameComponents.js BandIcon` draws 管理员's picture instead of the name's first character. Their buffs are match-side code, not `bands/meta.js` handlers, because each is a 协议源石 GAIN and only the match may grant one:
+**管理员 / 管理员2 / 管理员3 / 普瑞赛斯** (业主 2026-10-26, 2026-10-25, 2026-11-16) are the four hand-authored strategies: they have no `bandDataListDict` row, so `tools/build-data.mjs` writes them from `CUSTOM_BANDS` + their effects `aceffect_band_admin*` (`CUSTOM_BAND_EFFECTS`) instead of copying one. Everything textual lives on the effect, so the two tables cannot drift; the three share one portrait — `band_admin.png` ships in the tree and `tools/assets/plan.mjs HAND_BAND_ICON_ALIASES` points `band_admin2` / `band_admin3` at the same manifest URL (`node tools/asset-aliases.mjs` applies it to `data/assets.json` without a full `fetch-assets` rebuild, 业主 2026-10-31「把管理员2，3策略图像加上，用管理员策略的图像」), so `iconId: "icon_admin*"` is a name only and `ui/gameComponents.js BandIcon` draws 管理员's picture instead of the name's first character. Their buffs are match-side code, not `bands/meta.js` handlers, because each is a 协议源石 GAIN and only the match may grant one:
 
 | Band | Buff | Mechanic (match code) |
 |---|---|---|
 | 管理员 | `band_hex_extra_pick_r1 { count: 1 }` | 「第一回合的协议源石可以多选一次」 — the R1 draft deals a second three-card offer (`hexDraft.js _hexExtraPicksFor` / `_applyHex`) |
 | 管理员2 | `band_hex_grant_rounds { roundA: 1, roundB: 3 }` | 第 1、3 回合开始时**随机**获得一枚（同一次抽卡池 `hexPoolFor`，排除已拥有；`hexDraft.js applyBandRoundHexes` + `_rollBandHex`）|
 | 管理员3 | `band_hex_grant_rounds { roundA: 5 }` + `bbStr.hexId: "hex_pandora"` | 第 5 回合开始时获得【潘多拉魔盒】（`bbStr.hexId` 钉住卡片；单回合只写 `roundA`，缺的 `roundB` 被 `bandHexGrants` 的整数过滤丢掉；走 `grantHex`，onPick 全套照跑）|
+| 普瑞赛斯 | `band_hex_offer_count { count: 5 }` | 协议源石抽卡从三选一变**五选一**（`hexDraft.js _hexOfferFor` 逐座位读它；池子 / 权重 / 刷新 / 敌方那一张都不动，业主 2026-11-16）|
 
-So all three are bands with neither a prep handler nor a battle part (the others: 鸭爵, 歌利亚). (`band_hex_copy_once` / `applyBandHexCopy` still exist as the seam a workshop pack may call, but no shipped strategy carries that buff since the owner moved the copy into the 2阶 hex card 「复制」 on 2026-10-25.)
+So all four are bands with neither a prep handler nor a battle part (the others: 鸭爵, 歌利亚). 普瑞赛斯 ships its own portrait (`band_priestess.png`, the owner's art, listed in `tools/assets/plan.mjs HAND_BAND_ICONS` — a leaf with no URL, so `fetch-assets` publishes the file on disk). (`band_hex_copy_once` / `applyBandHexCopy` still exist as the seam a workshop pack may call, but no shipped strategy carries that buff since the owner moved the copy into the 2阶 hex card 「复制」 on 2026-10-25.)
+
+### 策略指令（act3 起）
+
+act3 的 61 张策略每张都带一条**技能链**：`skillInfo` 是链首（本局开局就能用的那一环），`relatedSkills` 收整条链，
+链上每一环都是一个 `BAND_SKILL` 效果记录（它的 `skillInfo` 与本表同构）。字段逐字来自官方 `skillInfoDataDict`：
+
+| 字段 | 取值 | 含义 |
+|---|---|---|
+| `skillType` | `PASSIVE` / `ACTIVE` / `NONE` | 被动（不可主动使用）/ 可点或可拖拽使用 / 占位（还没解锁） |
+| `skillCost` | 整数 | 施放消耗的资金 |
+| `skillAvailType` | `ROUND_RESET` / `ALL_LIMIT` / `COOLDOWN` / `DEFAULT` | 每回合 N 次 / 本场共 N 次 / 用后冷却 N 回合 / 无限 |
+| `skillAvailCount` | 整数 | 上面那个 N |
+| `unlockType` + `unlockParam` | `band_skill_load` / `_by_round` / `_by_shop_lv` / `_by_coin_cost` / `_by_bond_act_count` | 开局即有 / 第 N 回合 / 调度中心 N 级 / 累计花费 N / 某盟约激活 N 人 |
+| `unlockEffectId` | effectId | null | 满足条件后链上的**下一环**（次数与效果一起升级） |
+| `targetType` + `targetFilterType` | `NO_TARGET` / `COMMON_CHESS` / `SHOP_SLOT` / `MAP_TILE` | 直接生效 / 选一名我方干员 / 选调度中心一格 / 选一块己方战场地块 |
+
+读取与执行：`server/match/regimenCommands.js`（备战侧：`current` 解析当前那一环，`commandView` 给界面，
+`useRegimenCommand` 受理 `g.command`）+ `server/sim/content/regimenCommands.js`（战斗侧：读
+`battleInput.regimenCommands.marks` 把标记装成战斗钩子）。
+
+**同名替换与 id 冲突。** act3 的 61 张里有 30 张与 act2 同名 —— 按业主口径「同名的用新的替换旧的」，它们**写回 act2 的
+`bandId`**（那个 id 是 `bandDraft.timeoutBandId`、机器人、测试与工坊都在用的稳定标识），内容整份换成 act3 的，并带一个
+`act3BandId` 记明它来自哪一行。另外 12 个 act3 效果 id 在 act2 已被占用，其中 **2 个在保留的 act2 策略里还有活用户**
+（`aceffect_band_32` → 潘格尼尼、`aceffect_band_38` → 休谟斯）：这两个改名成 `*_act3`，否则旧策略会静默读到 act3 的效果
+（`tools/build-data.mjs prepareAct3EffectRename`）。
 
 ## 7. `effects.json` — `{ [effectId]: Effect }` (362: every effect of the season)
 
@@ -669,6 +707,8 @@ Glyph legend (`rows`):
 | `I` / `O` | tile_telin / tile_telout | LOW | NONE | yes | teleport in / out (boss field) |
 | `m` `g` `i` | tile_mire / tile_smog / tile_infection | LOW | ALL | yes | special terrain (see `special`) |
 | `d` | tile_deepsea | LOW | NONE (level: ALL) | yes | 深水区 (see `special.deepsea`): enemies wade through it; no unit may be deployed on it (PRTS 深水区 地形信息 "拒绝部署（待补充）") — 战场#08's pool at board (10–12, 6), (10–12, 14), boss (3–5, 6) / (3–5, 14) |
+| `v` | tile_speedup | LOW | ALL | yes | **加速地板** (act3, 战场#12): the tile's own blackboard (`bb.attack_speed` 25 / `bb.move_speed` 1.5) gives an operator on it ASPD +25 and a ground enemy move speed ×1.5; the official child buffs are independent and infinite, so a unit keeps them after walking off (until it leaves the battlefield). Air units ignore it. See DESIGN §3 |
+| `B` | tile_acbag | HIGH | NONE | no (fly yes) | 战备包高台 (act3): the raised supply-bag plate beside the boss gate; not deployable, ground units walk around it |
 
 ## 13. `bosses.json` — `{ [bossId]: Boss }` (14 = 10 official + the fork's hand-added boss_11 黑蛇 / boss_12 梅菲斯特 / boss_13 伤心的大锁 / boss_14 曼弗雷德; boss_8–10 hidden)
 
@@ -719,13 +759,24 @@ by `tools/build-data.mjs` (no official `bossInfoDict` row exists for them).
    `tokenKey` is remapped to the default skill's token (S2 → `…_eagle2`, `containerTokenKey` keeps the official id).
    `…_eagle1/3` stay listed (`sources:["display"]`, belong to S1/S3). With another skill selected (DESIGN §16) the
    talent follows that skill's eagle (`simdata loadoutRecord`; `variants[o].bySkill[i].sources`).
-2. **DIY chess** (`chess_char_5_diy1/2`, `chess_char_6_diy1/2`, `_a` and `_b` = 8 records): no `charId`, no stats/skill; `visible:false`,
-   name placeholder `甄选干员`, not in the shop. Their picks and bond rule are in `backups.json diy` (§18); a slot fights
-   only as a 自选 piece — a PlayerBattleInput entry with its `diy` pick (docs/SIM.md §12; shared/diy.js) — and a slot
-   without a legal pick fields nothing. Played since 0.2.0: the player fills the slots on the 自选编队 tab (`room.diy`)
-   and its own shop sells them (server/match/player/diy.js; §18).
-3. **Module-less chess**: 蒂比 (`chess_char_2_13`) and 凛御银灰 (`chess_char_5_14`) have no module; their golden
-   record has `module:{id:null,active:false}` and no module stat bonus.
+2. **DIY chess** — 24 records: `chess_char_5_diy1..6` and `chess_char_6_diy1..6`, `_a` and `_b` each. 盟约 (the four
+   `act1`/`act2` sub-versions) uses the first two per tier (4 slots); 规程·序列Ⅰ lists six at each tier (12 slots), per
+   `diyChessDict` and the 11-08 tutorial `guide_auto_chess_mode_training_2_diy`. No `charId`, no stats/skill;
+   `visible:false`, name placeholder `甄选干员`, not in the shop. Their picks and bond rule are in `backups.json diy`
+   (§18); a slot fights only as a 自选 piece — a PlayerBattleInput entry with its `diy` pick (docs/SIM.md §12;
+   shared/diy.js) — and a slot without a legal pick fields nothing. Played since 0.2.0: the player fills the slots on
+   the 自选编队 tab (`room.diy`) and its own shop sells them (server/match/player/diy.js; §18). Since 0.4.0 规程 adds the
+   **选择自编** step (`config.timers.enterSteps` `CUSTOM_CHECK` + `config.diyBringLimits {5:2,6:2}`): at the start of a
+   simulation the player brings 0–2 operators per tier and only those are stocked (shared/diyBring.js;
+   `PHASE.CUSTOM_CHECK`). 规程赛季的**灰卡**按核心盟约判（`server/match/gamedata.js bondsExclude`：一条核心被禁
+   就整只被禁；没有核心的才看附加盟约），另有**点名豁免表** `shared/bondDrawExempt.js`
+   （`BOND_DRAW_EXEMPT`，键是 chessId 前缀）：被灰的那几条**整批**列在表里时放行 —— 目前只有 空弦 `chess_char_3_21`
+   列了 `lateranoShip`（业主 2026-11-21「让空弦在拉特兰被禁时不会被禁」；拉特兰是她唯一的核心盟约）。
+3. **Module-less chess**: 蒂比 (`chess_char_2_13`) has no module at all; her golden record has
+   `module:{id:null,active:false}` and no module stat bonus. 凛御银灰 (`chess_char_5_14`) is the other case since act3:
+   her golden record **lists** one module (CSR-X 邀约, `uniequip_002_svash2`) but no default one is selected —
+   `module:{id:null,active:false}`, `modules[0].isDefault` false, `statsBase === stats` (no bonus), and her summons carry
+   no `byModule` variant (the build only writes one when a default module exists; owner's ruling of 2026-11-12).
 4. **Hidden chess (17)** are kept with `visible:false`; several operators exist in two tiers with one hidden
    (锡人, 耶拉, 录武官, 白面鸮, 百炼嘉维尔, 魔王, 华法琳, 妮芙).
 5. **Every non-DIY chess (258 records: 129 normal + 129 golden) has a resolvable default skill, stats and range** — no

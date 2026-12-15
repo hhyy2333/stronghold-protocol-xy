@@ -189,6 +189,14 @@ export class BattlePlayers {
       if (extra.length) u.extraBonds = Object.freeze(extra);
     }
     u.carry = inp.carryState ?? null;
+    // 战斗输入的 `redeployMul`：把「这一场再部署时间 ×mul」写进 unit 的 `persist.redeployMul`。
+    //
+    // 写进 `persist`（units.js:110 `persist.redeployMul`，battle/lifecycle.js:66
+    // `respawnAt = deathAt + respawnTime × persist.redeployMul × s.redeployMul`）：`persist` 跨死亡 / 再部署
+    // 保留。乘进 `s.redeployMul` 而不是覆盖它，是为了让干员自带的天赋 / 模组 / 盟约仍然叠得上。
+    if (Number.isFinite(inp.redeployMul) && inp.redeployMul >= 0) {
+      u.persist.redeployMul *= Math.min(1, inp.redeployMul);
+    }
     // 练度 (自持有, 0.2.2): the owned operator's ×ATK / ×DEF / ×max HP (units.js Πmul) — never a 补位 stand-in's nor a
     // prototype 自选 pick's (another character than the one the player owns)
     if (isCultivate(inp.cultivate) && !def.standInFor && !def.raw?.diyProto) {
@@ -266,10 +274,39 @@ export class BattlePlayers {
       u._profInstalled = true;
       this._safe(() => u.profile.install(this, u), 'profile.install', u);
     }
-    for (const t of u.kit.talents || []) {
-      if (t && typeof t.install === 'function') this._safe(() => t.install(this, u), 'talent.install', u, pack);
+    // ⚠ 位置：talent / kit 的 install 必须在**单位活着**的时候跑过一次。
+    //
+    // `_setupUnit` 在构造期就会被调用（content/index.js installContent → Battle 构造），那时 `u.alive` 还是 false；
+    // 而 `addBuff` 的第一行是 `if (!unit || (!unit.alive && !b.allowDead)) return null` —— 所以任何在 install 里
+    // addBuff 的**常驻属性天赋**（暴躁铁皮的酋长之威：阻挡+1 / 攻击距离+1，以及别的「部署即生效」的词条）都会
+    // 被静默丢掉，之后 deploy.js 因为 `u.skill` 已建好而不再调用本函数，于是永远补不上。
+    //
+    // kit 在 install 里挂**常驻属性 buff** 时用的入口：单位还没活（构造期）就先记下来，部署时补挂；
+    // 已经活着就直接挂。别的 kit 想加「部署即生效」的属性也走这个，不必自己判断 alive。
+    u.addInstallBuff = (b) => {
+      if (u.alive) return this.addBuff(u, b);
+      (u._kitDeferredBuffs || (u._kitDeferredBuffs = [])).push(b);
+      return null;
+    };
+    const runInstalls = () => {
+      for (const t of u.kit.talents || []) {
+        if (t && typeof t.install === 'function') this._safe(() => t.install(this, u), 'talent.install', u, pack);
+      }
+      if (typeof u.kit.install === 'function') this._safe(() => u.kit.install(this, u), 'kit.install', u, pack);
+    };
+    // 立刻跑一遍：钩子注册、状态查询、非 buff 天赋全靠这一遍（预备干员的「攻击提升 +8%」等测试就是在
+    // 构造后立刻读的）。
+    //
+    // ⚠ 不能在部署时把整段 install 再跑一遍 —— 那会把 `battle.on(...)` 的钩子注册第二次（同一发伤害算两回，
+    // 测试里表现为 12 !== 6）。构造期唯一丢掉的只有 **addBuff**（status.js 对 !alive 直接 return null），
+    // 所以延后的那一遍只补 buff：kit 自己把要补的 buff 登记进 `u._kitDeferredBuffs`。
+    runInstalls();
+    if (!u.alive && Array.isArray(u._kitDeferredBuffs) && u._kitDeferredBuffs.length) {
+      u._pendingKitInstalls = () => {
+        for (const b of u._kitDeferredBuffs.splice(0)) this.addBuff(u, b);
+        this._refreshRange(u);
+      };
     }
-    if (typeof u.kit.install === 'function') this._safe(() => u.kit.install(this, u), 'kit.install', u, pack);
     // trait lines the ENGINE owns for every operator (content/traitMods.js: the module attack-speed riders whose
     // condition is a pure function of the field — 「攻击范围内存在N名及以上敌人时攻击速度+X」). Runs after kit.install:
     // a kit that implements its own line for this trait is never double-counted — traitMods.js refuses every condition
@@ -278,5 +315,25 @@ export class BattlePlayers {
     // this rule both land on the same unit.
     this._safe(() => installTraitAttackSpeed(this, u), 'traitMods.attackSpeed', u);
     return u.kit;
+  }
+
+  /**
+   * 补跑构造期没能执行的 talent / kit install（_setupUnit 在 u.alive === false 时把它们挂在这里）。
+   *
+   * 谁调：battle/deploy.js 在置 alive / deployed 之后、第一次真正部署时调一次。
+   * 为什么必须延后：addBuff 对「不活着」的单位直接返回 null（status.js 第 14 行），于是 install 里那类
+   * **常驻属性天赋**（暴躁铁皮的酋长之威：阻挡+1 / 攻击距离+1）会被静默丢掉，且 deploy 那条路因为
+   * u.skill 已建好而不会再调 _setupUnit，永远补不上。
+   * 幂等：跑完即清空；addBuff 本身也按 key 去重。
+   * @param {object} u
+   * @returns {boolean} whether anything ran
+   */
+  _runDeferredKitInstalls(u) {
+    const fn = u && u._pendingKitInstalls;
+    if (typeof fn !== 'function') return false;
+    u._pendingKitInstalls = null;
+    u._kitInstalled = true;
+    this._safe(fn, 'kit.install.deferred', u);
+    return true;
   }
 }

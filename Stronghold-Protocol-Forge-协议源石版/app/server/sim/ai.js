@@ -215,11 +215,16 @@ export function acquireTargets(b, u, prof) {
     }
     prof._fortressMelee = false;
   }
-  const cands = b.enemiesInKeys(u.rangeKeys, u, prof);
+  // 有 `attackRangeRadius` 的单位（目前只有莱塔尼亚召唤物）按**严格半径**索敌，而不是格子列表：
+  // 它们的射程来自敌人记录的 rangeRadius，没有 rangeGrid 可言（盘面切比雪夫圆会多打 4 个斜角）。
+  const cands = Number.isFinite(prof.attackRangeRadius)
+    ? b.foesInColliderRadius(u.x, u.y, prof.attackRangeRadius).filter((e) => canTargetEnemy(u, e, prof))
+    : b.enemiesInKeys(u.rangeKeys, u, prof);
   // "可以选择且优先选择阻挡单位" (PRTS 选择器): the enemies a unit blocks are always selectable by it — the block radius
   // (0.7071) reaches past its own tile, so a blocked enemy may stand outside a short range or behind its facing (user
-  // playtest #5 item 4); a ranged operator on a melee tile too (user playtest #6: "阻挡了就一定要能打到")
-  if (u.blocking.length) for (const e of b.blockedTargets(u, prof)) if (!cands.includes(e)) cands.push(e);
+  // playtest #5 item 4); a ranged operator on a melee tile too (user playtest #6: "阻挡了就一定要能打到").
+  // `strictAttackRange` 例外（同 B 的 ai.js）：射程严格按半径算的单位不吃这条，否则乐部会隔着阻挡位打到半径外。
+  if (u.blocking.length && !prof.strictAttackRange) for (const e of b.blockedTargets(u, prof)) if (!cands.includes(e)) cands.push(e);
   // an ally target (Battle.setAllyTarget: 白铁's 铁钳号·原型机, an enemy-camp summon with 嘲讽等级 −2) after every enemy
   const extra = b._allyTargets && b._allyTargets.size ? b.allyTargetsInKeys(u.rangeKeys, u) : null;
   // Fortress has an extra melee tile even against enemies it cannot block (PRTS branch / 号角). Its ordinary

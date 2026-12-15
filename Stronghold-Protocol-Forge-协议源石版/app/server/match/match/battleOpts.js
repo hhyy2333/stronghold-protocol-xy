@@ -58,7 +58,7 @@ export function battleOptsFromMatch(owner, opts = {}) {
   if (owner.bossHitLimit !== undefined && full.bossHitLimit === undefined) full.bossHitLimit = owner.bossHitLimit;
   // 行为开关 `morphPairing`（DESIGN §28.43.1）：只在**非缺省档**才写这个键 —— 缺省档（`official`）一个键都不多，
   // 于是没声明这一格的战斗与从前逐字节相同（KEY DISCIPLINE）。战斗里 `Battle` 把它压进 `withMorphPairing`。
-  // 协议源石敌方 **verb** 卡 (DESIGN §29.10) — the ONE place the flag is attached for the paths that come through
+  // 协议源石敌方 **verb** 卡 (docs/META.md 协议源石) — the ONE place the flag is attached for the paths that come through
   // here (真跑 newBattle and 复算 _specBattle). The THIRD path, 客户端 `_ccField`, builds its own BattleSpec and does
   // not come through this helper, so it calls `withEnemyHexes` directly — the same function, so the two can never
   // disagree about which verbs a field fights with.
@@ -68,7 +68,7 @@ export function battleOptsFromMatch(owner, opts = {}) {
 
 /**
  * Attach the enemy side's 协议源石 **verb** cards to a set of Battle options, as `flags.enemyHexIds`
- * (DESIGN §29.10). The sim's install (`server/sim/content/hextech.js` `installEnemyVerbs`) reads that flag and wires
+ * (docs/META.md 协议源石). The sim's install (`server/sim/content/hextech.js` `installEnemyVerbs`) reads that flag and wires
  * each id to its battle events; the `mods` half needs no flag because `applyEnemyHexes` already folded it into the
  * spawn list where the wave was built.
  *

@@ -7,6 +7,7 @@
 
 import { pieceDir, parseDir, mergeTile } from '../board.js';
 import { matchSlotPolicy } from '../../../shared/morph.js';
+import { itemMergeRecipe, itemFusionRecipe } from '../../../shared/itemMerge.js';
 import { MAX_OFFER_SLOTS } from './common.js';
 import { onMerge } from '../botEmotes.js';
 
@@ -117,7 +118,7 @@ export class PlayerAcquire {
       // 「还放得下吗」由这一局的装备位策略回答（第 7 段）：缺省档逐字就是 `elite.items.length < equipPerChess`，
       // `plus` 档下变形同构体不占位、且每名干员最多一件（`shared/morph.js`）。
       const policy = matchSlotPolicy(this.m);
-      if (where && policy.canHold(elite.items, this.gd.item(it.id), this.equipCap(), (id) => this.gd.item(id))) { elite.items.push(it); continue; }
+      if (where && policy.canHold(elite.items, this.gd.item(it.id), this.equipCap(elite), (id) => this.gd.item(id))) { elite.items.push(it); continue; }
       this.m.log.warn?.(`[match ${this.m.roomCode}] ${this.playerId}: returned item ${it.id} destroyed (no space)`);
     }
     // the returned equipment follows the auto-merge rule like any other gain ("已拥有2件同一初始装备时…自动合并")
@@ -186,7 +187,7 @@ export class PlayerAcquire {
     for (const it of left) {
       if (this.stow(it, { allowTemp: true })) continue;
       const policy = matchSlotPolicy(this.m);
-      if (np && this.find(np.uid) && policy.canHold(np.items, this.gd.item(it.id), this.equipCap(), (id) => this.gd.item(id))) { np.items.push(it); continue; }
+      if (np && this.find(np.uid) && policy.canHold(np.items, this.gd.item(it.id), this.equipCap(np), (id) => this.gd.item(id))) { np.items.push(it); continue; }
       this.m.log.warn?.(`[match ${this.m.roomCode}] ${this.playerId}: returned item ${it.id} destroyed (no space)`);
     }
     if (left.length) this.checkItemMerges();
@@ -218,7 +219,7 @@ export class PlayerAcquire {
    * reached tier. 0.2.0 had [ASSUMED] the shop-level gate on this refresh too (DESIGN §25); §32.23 reverses that.
    * An offer built from explicit `ids` does not roll.
    */
-  pushRewardOffer(source = 'merge', { tier = null, ids = null, label = null } = {}) {
+  pushRewardOffer(source = 'merge', { tier = null, ids = null, label = null, picks = null } = {}) {
     const ro = this.gd.rewardOffer();
     const t = Number.isInteger(tier) ? tier : Math.min(this.shop.level + ro.tierOffset, ro.maxTier);
     // an offer never shows one operator twice, whoever built the list (user playtest #6 item 19)
@@ -234,6 +235,9 @@ export class PlayerAcquire {
     }
     if (!list.length) return null;
     const offer = { tier: t, source, label: typeof label === 'string' && label ? label : null, slots: list.slice(0, MAX_OFFER_SLOTS).map((id) => ({ kind: 'chess', id, price: ro.price, sold: false })) };
+    // 0.4.0（业主 2026-11-17「把寻呼模块改成4.0的」）：一份 offer 可以命中多格。
+    // 缺省（无 picks / picks ≤ 1）是历来的一选即关；picks > 1 时取满这么多格或取空才关（prep.js 的 multi 分支）。
+    if (Number.isInteger(picks) && picks > 1) offer.picks = Math.min(picks, offer.slots.length);
     this.offers.push(offer);
     this.dirty();
     return offer;
@@ -243,38 +247,74 @@ export class PlayerAcquire {
    * Queue a free pick-one offer of items (凯瑟琳 定向投放, 娜仁图亚 见者有份); shown as shop.rewardOffer with slots of kind
    * 'item' under its `label` (the effect's name; player report #6 after 0.1.0).
    */
-  pushItemOffer(ids, { source = 'effect', tier = null, label = null } = {}) {
+  pushItemOffer(ids, { source = 'effect', tier = null, label = null, picks = null } = {}) {
     const list = [...new Set(Array.isArray(ids) ? ids : [])].filter((id) => this.gd.item(id) && this.m.itemPool.canGain(id)).slice(0, MAX_OFFER_SLOTS);
     if (!list.length) return null;
     const offer = { tier: Number.isInteger(tier) ? tier : null, source, label: typeof label === 'string' && label ? label : null, slots: list.map((id) => ({ kind: 'item', id, price: 0, sold: false })) };
+    if (Number.isInteger(picks) && picks > 1) offer.picks = Math.min(picks, offer.slots.length);
     this.offers.push(offer);
     this.dirty();
     return offer;
   }
 
-  /** Item merge candidates: normal, mergeable, with a golden version. */
+  /** 同名合流的候选：普通件、`mergeable`、有精锐件。判据在 shared/itemMerge.js（与融合共用一份）。 */
   _itemMergeable(id) {
-    const rec = this.gd.item(id);
-    if (!rec || rec.isGolden || rec.itemType !== 'EQUIP' || !rec.mergeable) return false;
-    const n = Number.isInteger(rec.upgradeNum) ? rec.upgradeNum : this.gd.itemMergeCount;
-    if (!(n > 1 && n < 100)) return false;
-    const gid = rec.upgradeChessId || rec.goldenId;
-    return !!(gid && this.gd.item(gid));
+    return !!itemMergeRecipe(id, (x) => this.gd.item(x), this.gd.itemMergeCount);
   }
 
+  /**
+   * 这一件（含已装备的）现在在场的所有位置 —— 同名合流会把干员身上的也算进来（research 04 §2）。
+   * act3 之后未装备的装备只住在【装备专用整备区】（itemBench + itemTemp，业主 2026-11-11），hand / temp 里
+   * 不再有装备；两处都扫着是为了让旧状态（迁移前的存档 / 测试里的直塞）也能被合掉。
+   */
   _itemLocations(id) {
     const out = [];
+    for (let i = 0; i < this.itemTemp.length; i++) if (this.itemTemp[i] && this.itemTemp[i].id === id) out.push({ piece: this.itemTemp[i], area: 'itemtemp', idx: i });
+    for (let i = 0; i < this.itemBench.length; i++) if (this.itemBench[i] && this.itemBench[i].id === id) out.push({ piece: this.itemBench[i], area: 'itembench', idx: i });
     for (let i = 0; i < this.temp.length; i++) if (this.temp[i] && this.temp[i].kind === 'item' && this.temp[i].id === id) out.push({ piece: this.temp[i], area: 'temp', idx: i });
     for (let i = 0; i < this.hand.length; i++) if (this.hand[i] && this.hand[i].kind === 'item' && this.hand[i].id === id) out.push({ piece: this.hand[i], area: 'hand', idx: i });
     for (const holder of this.allChess()) for (const it of holder.items || []) if (it.id === id) out.push({ piece: it, area: 'equipped', holder });
     return out;
   }
 
-  completesItemMerge(id) {
+  /**
+   * 融合（异名合成）能取用的位置：**只有手牌与整备区**。官方的融合不会把干员身上的一件扒下来去凑另一件，
+   * 「同一名干员身上两件」那一种由 checkItemMerges 单独处理（_fuseItem 的 equipped 参数）。
+   */
+  _fuseLocations(id) {
+    const out = [];
+    for (let i = 0; i < this.itemBench.length; i++) if (this.itemBench[i] && this.itemBench[i].id === id) out.push({ piece: this.itemBench[i], area: 'itembench', idx: i });
+    for (let i = 0; i < this.itemTemp.length; i++) if (this.itemTemp[i] && this.itemTemp[i].id === id) out.push({ piece: this.itemTemp[i], area: 'itemtemp', idx: i });
+    for (let i = 0; i < this.temp.length; i++) if (this.temp[i] && this.temp[i].kind === 'item' && this.temp[i].id === id) out.push({ piece: this.temp[i], area: 'temp', idx: i });
+    for (let i = 0; i < this.hand.length; i++) if (this.hand[i] && this.hand[i].kind === 'item' && this.hand[i].id === id) out.push({ piece: this.hand[i], area: 'hand', idx: i });
+    return out;
+  }
+
+  /** 这一件的融合配方（没有就是 null）。 */
+  _fusionOf(id) {
+    return itemFusionRecipe(id, (x) => this.gd.item(x));
+  }
+
+  /**
+   * 再拿到一件 `id` 会不会当场合成？—— **融合先判**（异名两件 → 成品），再判同名合流。
+   * 融合优先于「装上去」：官方 equip 也是先看搭档（player/items.js）。
+   */
+  completesItemMerge(id, { ignoreDeferred = false, wornOnly = false } = {}) {
+    const fusion = this._fusionOf(id);
+    if (fusion && this._fuseLocations(fusion.partnerId).length) return true;
     if (!this._itemMergeable(id)) return false;
-    const rec = this.gd.item(id);
-    const n = Number.isInteger(rec.upgradeNum) ? rec.upgradeNum : this.gd.itemMergeCount;
-    return this._itemLocations(id).length + 1 >= n;
+    const recipe = itemMergeRecipe(id, (x) => this.gd.item(x), this.gd.itemMergeCount);
+    const locs = this._itemLocations(id);
+    // `ignoreDeferred`（equip 用）：`deferMerge` 标记的件是「休整期结束时刚到手、这一场先别合」的那一种
+    // （acquireItem deferMerge；业主 2026-10-04 关于维多利亚发锤的决定）—— 装上另一件同名件时不能因为它而
+    // 把这次装备吞成一次合流，那会让干员空手进场。它照旧在下个休整期开始时由 checkItemMerges 合掉。
+    // `wornOnly`（equip 用）：只认**穿在干员身上**（以及旧兼容的 hand/temp）的同一件。整备区里的孪生件不算 ——
+    // 官方「两个同名道具会自动合并」是**到手那一刻**就合的（acquireItem 的 completesItemMerge），真到不了「整备区一件 +
+    // 手里一件」这个状态；把它算进来只会让一次装备被静默改写成一次合流，干员空手进场（feedback3-prep-end-item ①）。
+    const keep = (l) => (!ignoreDeferred || !l.piece.deferMerge)
+      && (!wornOnly || l.area === 'equipped' || l.area === 'hand' || l.area === 'temp');
+    const n = locs.filter(keep).length;
+    return n + 1 >= recipe.count;
   }
 
   /**
@@ -305,7 +345,10 @@ export class PlayerAcquire {
     // A prep-end grant may sit beside an identical copy until the next prep. The invariant counts only copies
     // without this mark, so the fight that is about to start is not reported as a missed merge.
     if (deferMerge) piece.deferMerge = true;
-    if (!deferMerge && this.completesItemMerge(itemId)) {
+    // 融合（异名合成，act3）先于同名合流：拿到「另一半」时当场变成成品，成品进手牌（或由干员的装备位接管）
+    const fused = deferMerge ? null : this._fuseItem(itemId, piece);
+    if (fused) piece = fused;
+    else if (!deferMerge && this.completesItemMerge(itemId)) {
       piece = this._mergeItem(itemId, piece);
       if (!piece) return null;
     } else {
@@ -318,6 +361,56 @@ export class PlayerAcquire {
     this.recompute();
     if (!silent) this.m.dispatch(this, 'onGain', { piece, kind: 'item', source });
     return piece;
+  }
+
+  /**
+   * 融合（异名合成，act3 官方 itemFusionRecipe 的 prep 侧）：把 `itemId` 与它的搭档变成一件成品。
+   *
+   * 组合的两半从哪来（与官方同一套次序）：
+   *   - `equipped` 给了就是「同一名干员身上的两件」—— 成品**留在这个装备位**（slot = 两件里较小的下标），
+   *     这不是扒别人的装备，是那名干员自己穿戴的两件合成一件；
+   *   - 否则另一半只能来自**手牌 / 整备区**（`_fuseLocations`），成品进手牌；
+   *   - `incoming` 是「刚拿到、还没归宿」的那一件（acquireItem 的路）。
+   * 失败（没有配方 / 另一半不在可取的池子里 / 成品拿不到库存 / 手牌与整备区都满）一律 **不吞件**：
+   * 已经把两半摘下来的，按原下标、原 deadline 放回去。
+   *
+   * @param {string} itemId @param {any|null} incoming @param {{ piece: any, area: 'equipped', holder: any }|null} equipped
+   * @returns {any|null} 成品 piece
+   */
+  _fuseItem(itemId, incoming = null, equipped = null) {
+    const recipe = this._fusionOf(itemId);
+    if (!recipe) return null;
+    // `equipped` 是**位置**({ piece, area, holder })，不是那件装备本身
+    const partner = (equipped && equipped.piece) ? equipped : this._fuseLocations(recipe.partnerId)[0];
+    if (!partner || partner.piece.id !== recipe.partnerId) return null;
+    const holder = (partner && partner.holder) || null;
+    const ownEquipped = !incoming && holder && Array.isArray(holder.items) ? holder.items.find((p) => p.id === itemId) : null;
+    const own = incoming ? { piece: incoming, area: 'new' }
+      : ownEquipped ? { piece: ownEquipped, area: 'equipped', holder }
+        : this._fuseLocations(itemId)[0];
+    if (!own || own.piece.uid === partner.piece.uid) return null;
+    if (!this.m.itemPool.canGain(recipe.resultId)) return null;
+    const consumed = [own, partner];
+    for (const loc of consumed) {
+      if (loc.area === 'equipped') loc.idx = loc.holder.items.indexOf(loc.piece);
+      if (loc.area === 'temp' && this._tempDue.has(loc.piece.uid)) loc.tempDue = this._tempDue.get(loc.piece.uid);
+    }
+    const slot = holder ? Math.min(...consumed.filter((l) => l.holder === holder).map((l) => l.idx)) : -1;
+    for (const loc of consumed) if (loc.area !== 'new') this._detach(loc);
+    const fused = this.newPiece('item', recipe.resultId);
+    if (holder) holder.items.splice(Math.max(0, slot), 0, fused);
+    else if (!this.stow(fused, { allowTemp: true })) {
+      for (const loc of consumed.filter((l) => l.area !== 'new').sort((a, b) => a.idx - b.idx)) {
+        if (loc.area === 'equipped') loc.holder.items.splice(Math.max(0, loc.idx), 0, loc.piece);
+        else if (loc.area === 'itemtemp') this.itemTemp.splice(Math.max(0, Math.min(loc.idx, this.itemTemp.length)), 0, loc.piece);
+        else this[loc.area][loc.idx] = loc.piece;
+        if (loc.tempDue !== undefined) this._tempDue.set(loc.piece.uid, loc.tempDue);
+      }
+      return null;
+    }
+    this.stats.itemMerges++;
+    this.m.dispatch(this, 'onMerge', { kind: 'item', fusion: true, piece: fused, itemId, consumed: consumed.map((l) => l.piece.uid), holderUid: holder ? holder.uid : null });
+    return fused;
   }
 
   _mergeItem(itemId, incoming = null) {
@@ -335,14 +428,39 @@ export class PlayerAcquire {
     return golden;
   }
 
-  /** Merge every identical normal item pair currently owned (after equips / returns). */
+  /**
+   * 每次装备位 / 手牌 / 整备区变动之后跑一遍合成。三条规则按**官方次序**各跑一轮：
+   *   1. 手牌与整备区里的两件**异名**装备（融合）—— 取件只在这两个区里，不扒干员身上的；
+   *   2. 同一名干员**自己穿戴**的两件（融合）—— 成品留在那个装备位；
+   *   3. 同名合流（含干员身上与手牌/整备区合计件数的那条旧规则）。
+   * 每轮只做一件事，做成之后从头再来，这样一轮里出现「A+B 合成 C，C 又和 D 合成 E」的链也能走到底。
+   */
   checkItemMerges() {
     // Bound the work by the actual inventory, including hidden overflow and equipped items.
     // A fixed twenty-merge limit left large batches of deferred prep-end rewards unmerged.
-    const limit = this.hand.length + this.temp.length + this.allChess().reduce((n, p) => n + (p.items || []).length, 0);
+    const limit = this.hand.length + this.temp.length + this.allChess().reduce((n, p) => n + (p.items || []).length, 0) + 1;
     for (let guard = 0; guard < limit; guard++) {
+      let fused = false;
+      // 装备住在【装备专用整备区】（itemBench 可见格 + itemTemp 队列）；hand / temp 只在旧状态/测试直塞里出现
+      for (const p of [...this.itemBench, ...this.itemTemp, ...this.temp, ...this.hand]) {
+        if (p && p.kind === 'item' && this._fuseItem(p.id)) { fused = true; break; }
+      }
+      if (fused) continue;
+      for (const holder of this.allChess()) {
+        const worn = holder.items || [];
+        for (const it of worn) {
+          const recipe = this._fusionOf(it.id);
+          if (!recipe) continue;
+          const partner = worn.find((x) => x.id === recipe.partnerId);
+          if (partner && this._fuseItem(it.id, null, { piece: partner, area: 'equipped', holder })) { fused = true; break; }
+        }
+        if (fused) break;
+      }
+      if (fused) continue;
       const counts = new Map();
       const scan = (p) => { if (p && p.kind === 'item' && this._itemMergeable(p.id)) counts.set(p.id, (counts.get(p.id) || 0) + 1); };
+      for (const p of this.itemBench) scan(p);
+      for (const p of this.itemTemp) scan(p);
       for (const p of this.hand) scan(p);
       for (const p of this.temp) scan(p);
       for (const holder of this.allChess()) for (const it of holder.items || []) scan(it);

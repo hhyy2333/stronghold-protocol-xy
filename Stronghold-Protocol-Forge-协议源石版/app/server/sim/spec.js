@@ -184,6 +184,9 @@ export function sanitizeUnitLoadout(u) {
   if ('potential' in u && !isPotential(u.potential)) delete u.potential;
   if ('cultivate' in u && !isCultivate(u.cultivate)) delete u.cultivate;
   if ('moduleLevel' in u && u.moduleLevel !== 3) delete u.moduleLevel;
+  // 下一场战斗的再部署时间倍率（0..1）。必须是有限数且落在 [0,1] —— 大于 1 会**拉长**再部署时间。超界的值当成
+  // 没有，而不是钳到 1：钳住会让一个坏记录悄悄变成一个合法但无意义的值。
+  if ('redeployMul' in u && !(Number.isFinite(u.redeployMul) && u.redeployMul >= 0 && u.redeployMul <= 1)) delete u.redeployMul;
   if (u.standIn === true) { delete u.potential; delete u.cultivate; delete u.moduleLevel; }
   if (u.kind === 'token') { delete u.skillIndex; delete u.moduleId; delete u.standIn; delete u.diy; delete u.potential; delete u.cultivate; delete u.moduleLevel; }
   return u;
@@ -544,6 +547,13 @@ export function compactResult(res) {
     // coinsHex (a client's and the server's digests must not split over a number no outcome reads).
     const sn = fnum(p.hexSnipeDamage);
     if (sn > 0) perPlayer[pid].hexSnipeDamage = Math.max(0, Math.round(sn));
+    // 【圣佑】的「累计子弹量」(业主 2026-11-06「每回合都要重新叠」): the snipe's 累计子弹量 is MATCH-LONG — the battle
+    // started from the banked value (battleInput `hexAmmoTotal`) and hands the new total back here, where the match banks
+    // it again (player/round.js _addCumStats → bankSanctuaryAmmo). Unlike hexSnipeDamage this one settles a rule (the
+    // damage IS 累计 × 325), so it must ride the result; it still stays out of resultDigest: a client's and the server's
+    // re-simulation both start from the same input and run the same deterministic path, so no digest depends on it.
+    const ammoTotal = fnum(p.hexAmmoTotal);
+    if (ammoTotal > 0) perPlayer[pid].hexAmmoTotal = Math.max(0, Math.trunc(ammoTotal));
   }
   const out = {
     reason: ['cleared', 'timeout', 'forced'].includes(r.reason) ? r.reason : 'forced',

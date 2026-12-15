@@ -40,7 +40,8 @@ export class PlayerPrep {
     if (slot.kind === 'item') {
       if (!this.gd.item(slot.id)) return fail(ERR.BAD_TARGET);
       // Already displayed equipment rewards survive stock exhaustion (#624, maintainer 2026-10-14).
-      if (handFull) return fail(ERR.HAND_FULL);
+      // act3（业主 2026-11-11）：装备住**装备整备区**（itemBench 5 格 + 无界 itemTemp），不再与干员共用存放区 ⇒
+      // 干员手牌满**不拦**装备奖励。
     } else if (slot.kind === 'chess') {
       const rec = this.gd.chess(slot.id);
       if (!rec || (rec.isDiy && !rec.diyFor)) return fail(ERR.BAD_TARGET);
@@ -51,7 +52,15 @@ export class PlayerPrep {
     const price = Number.isFinite(slot.price) && slot.price > 0 ? Math.trunc(slot.price) : 0;
     if (price > this.funds) return fail(ERR.NO_FUNDS);
     slot.sold = true;
-    this.offers.shift();
+    // 0.4.0（业主 2026-11-17「把寻呼模块改成4.0的」）：一份 offer 可以取多格。
+    // 历来的一选即关（每个既有调用点）不变；picks > 1 时留到取满这么多格或取空为止。
+    const multi = Number.isInteger(offer.picks) && offer.picks > 1;
+    if (multi) {
+      offer.taken = (offer.taken || 0) + 1;
+      if (offer.taken >= offer.picks || offer.slots.every((s) => s.sold)) this.offers.shift();
+    } else {
+      this.offers.shift();
+    }
     if (price > 0) this.spend(price);
     if (slot.kind === 'item') {
       const gained = this.acquireItem(slot.id, { source: 'reward', displayed: true });

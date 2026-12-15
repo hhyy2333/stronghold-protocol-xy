@@ -8,6 +8,7 @@ import { genericKit } from '../../server/sim/content/generic.js';
 import { spawnYanyou, spawnMapChar, TOKEN_IDS, wolfShadows, wolfShadowInterval, wolfTacticalPoint, tileFree, findSummonTile, summonToken } from '../../server/sim/content/tokens.js';
 import { startColdWind, kjeragColdWind, activateTurrets, terrainAt, deviceOverridesOf } from '../../server/sim/content/devices.js';
 import { HUSK_REBIRTH } from '../../server/sim/content/enemies.js';
+import { COLS } from '../../server/sim/constants.js';
 
 const REAL = { skip: !hasGeneratedData() };
 const ds = getDefaultSource();
@@ -432,6 +433,33 @@ test('爬行号·防护单元: shield = 凯瑟琳 max HP × max_shield_ratio on 
   const dev2 = spawnOn(h, cathy, TOKEN_IDS.catShield, 11, 5);
   assert.ok(dev2.alive);
   assert.equal(dev2.mem.target ?? null, null);
+  checkInvariants(h.b);
+});
+
+test('幻影 token_10003_cgbird_bird（夜莺）: 走 tokens.js 的 kit、面板来自数据、deployLimit 3 有效（最老的被顶掉）', REAL, () => {
+  const def = ds.getToken('token_10003_cgbird_bird');
+  assert.ok(def, 'data/tokens.json 里有幻影');
+  const h = makeBattle({
+    defs: { chess: { test_owner: summoner() }, enemies: { enemy_dummy: dummy() } },
+    units: [{ chessId: 'test_owner', row: 12, col: 3 }],
+    enemies: [{ key: 'enemy_dummy', pos: [10, 7] }],
+    autoFinish: false, timeLimit: 60,
+  });
+  h.step();
+  const owner = h.unit('test_owner');
+  const birds = [[9, 4], [9, 5], [10, 4], [10, 5]].map(([r, c]) => spawnOn(h, owner, 'token_10003_cgbird_bird', r, c));
+  for (const b of birds) {
+    assert.ok(b.kit && b.kit.fromTokens, `${b.defId}: 走 tokens.js 的 token kit`);
+    assert.equal(b.s.maxHp, def.stats.maxHp, '生命来自数据');
+    assert.equal(b.s.res, 75, 'RES 75（数据）');
+    assert.equal(b.s.blockCnt, 0, '不阻挡（数据）');
+    assert.equal(b.profile.noAttack, true, '不攻击（数据 atk 0）');
+  }
+  // 幻影是玩家自己摆的召唤物：data 的 deployLimit 3 是有效语义 —— 第 4 个落地时最老的被撤走
+  assert.equal(birds[0].alive, false, '最老的那个被撤走');
+  assert.equal(h.b.allyUnits.filter((u) => u.defId === 'token_10003_cgbird_bird' && u.alive).length, 3, '同时最多 3 个');
+  h.run(10);
+  assert.deepEqual(h.b.errors.filter((e) => /tokens\.js|devices\.js/.test(String(e.stack))), [], '10 秒内没有 content error');
   checkInvariants(h.b);
 });
 
@@ -1223,7 +1251,8 @@ test('tactical point: without a board piece the 援军 (狼群) stands on an ene
   const onPath = new Set();
   for (const rt of h.b.routes.filter((x) => x.motion === 'WALK')) for (const [r, c] of h.b.grid.findPath(rt.start[0], rt.start[1], rt.end[0], rt.end[1]) || []) onPath.add(`${r},${c}`);
   assert.ok(onPath.has(`${w.tileR},${w.tileC}`), `on a path (${w.tileR},${w.tileC})`);
-  assert.ok(vigil.baseRangeKeys.includes(w.tileR * 21 + w.tileC), 'inside the initial range');
+  // 格子键是 r * COLS + c：COLS 已经随场地变宽（本 checkout 是 33），这条断言原本写死旧的 21 ⇒ 永远落空
+  assert.ok(vigil.baseRangeKeys.includes(w.tileR * COLS + w.tileC), 'inside the initial range');
   // official smoothed lanes (grid.js flow field): the upper gate's route (12,10) → (9,2) runs one straight diagonal
   // through (10,4), so the nearest path tile — same row first — is right beside 伺夜
   assert.deepEqual([w.tileR, w.tileC], [10, 4], 'the path tile nearest to 伺夜 (same row first)');

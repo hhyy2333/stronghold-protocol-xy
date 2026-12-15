@@ -32,6 +32,7 @@ import { FIELD, canPlace, placeClass, positionClass, parseKey } from './board.js
 import { computeBonds } from './bondsMeta.js';
 // 装备位语义（第 7 段）：不变量里「占几格 / 最多几件 / 最多一件变形同构体」读这一局的策略（缺省档 = 官方那条算术）。
 import { matchSlotPolicy } from '../../shared/morph.js';
+import { itemFusionRecipe } from '../../shared/itemMerge.js';
 import { equipCapCeiling, bondLayerCapOf, ownsHex } from './hextech.js';
 import { canStandOnGoalPoint, goalPointKeys, MODE_MODULES_HEX_ID } from '../../shared/goalPoint.js';
 import { loadoutRecord, resolveRecordLoadout, selectedModuleOf } from '../../shared/loadoutRecord.js';
@@ -107,7 +108,8 @@ export function collectViolations(m, { limit = 25 } = {}) {
     }
 
     // pieces
-    const all = [...ps.board.values(), ...ps.hand.filter(Boolean), ...ps.temp.filter(Boolean)];
+    const all = [...ps.board.values(), ...ps.hand.filter(Boolean), ...ps.temp.filter(Boolean),
+      ...(ps.itemBench || []).filter(Boolean), ...(ps.itemTemp || []).filter(Boolean)];
     const boardChessUids = new Set();
     for (const p of ps.board.values()) if (p.kind === 'chess') boardChessUids.add(p.uid);
     const itemCounts = new Map();
@@ -132,7 +134,10 @@ export function collectViolations(m, { limit = 25 } = {}) {
           // line reads it defensively (`typeof ps.equipCap === 'function' ? ps.equipCap() : gd.equipPerChess`) — that
           // guard is exactly this file before the accessor was wired into PlayerState; keep it so a tree without the
           // accessor still checks against the data cap instead of throwing.
-          const cap = typeof ps.equipCap === 'function' ? ps.equipCap() : gd.equipPerChess;
+          // 业主 2026-11-19「精锐大丑怎么只能装备4个装备」：这里从前读的是**玩家级**上限（equipCap() 不带棋子
+          // ⇒ 2 / 整装待发 3），而暴躁铁皮自己的 equipSlotNum 是 4（精锐 6）。于是合法状态被判成损坏。
+          // 现在按**这名棋子自己**的上限读（equipCap(p) → hextech.equipSlotsFor），签名缺省参数向后兼容。
+          const cap = typeof ps.equipCap === 'function' ? ps.equipCap(p) : gd.equipPerChess;
           // 上限可以**变小**：潘多拉魔盒（`hex_pandora`）把玩家的所有协议源石换成随机 3 阶，于是「整装待发」+1 格可能
           // 在干员已经装上那第 3 件之后才消失，而装备不会被强制卸下（`PlayerState._attach` 只在下次装备时才修剪）。
           // 合法上界因此是「数据里任何一张卡能给的最高格数」，不是玩家此刻的实时上限 —— 后者会把这种合法状态判成
@@ -216,6 +221,16 @@ export function collectViolations(m, { limit = 25 } = {}) {
       const gid = rec.upgradeChessId || rec.goldenId;
       if (need > 1 && need < 100 && gid && gd.item(gid) && n >= need) fail(`${id}: owns ${n} copies of item ${itemId} (merges at ${need})`);
     }
+    // 融合（异名合成，act3）与同名合流一样是**即时**的：手牌 / 整备区里两半都躺着就是漏合成。
+    // 干员身上的那一半不算（两个不同的干员各戴一半是合法状态，官方只在同一名干员身上才合成）。
+    let fusiblePair = null;
+    const loose = [...(ps.itemBench || []), ...(ps.itemTemp || []), ...ps.hand, ...ps.temp].filter((p) => p && p.kind === 'item' && !p.deferMerge);
+    for (const p of loose) {
+      const f = itemFusionRecipe(p.id, (x) => gd.item(x));
+      const mate = f ? loose.find((q) => q !== p && q.id === f.partnerId) : null;
+      if (mate) { fusiblePair = `${p.id} + ${mate.id}`; break; }
+    }
+    if (fusiblePair) fail(`${id}: holds a fusable pair (${fusiblePair}) — fusions are immediate`);
     // bonds are up to date
     try {
       const fresh = computeBonds(pgd, ps);

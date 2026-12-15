@@ -243,15 +243,18 @@ test('temp overflow (user playtest #3 item 3): kept through the round start, res
   const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', humans: 2, seed: 4343, fake: true }).start();
   const m = h.m;
   const ps = h.ps('p_0');
-  // distinct plain equipment (two identical ones would merge)
-  const plain = Object.values(DATA.items).filter((i) => i.itemType === 'EQUIP' && !i.isGolden && i.kind === 'passive').map((i) => i.itemId ?? i.id);
-  assert.ok(plain.length > ps.hand.length);
+  // A CHESS piece is the carrier of this rule: operator hand / temp is the queue that keeps a gain through the round
+  // start and blocks Ready. (Equipment left this queue in 2026-11-11 — act3's 装备专用整备区, PLAYING 整备区 10 格 /
+  // itemBench 5 格 — and its overflow queue deliberately does NOT block Ready; the second half of this test pins that.)
+  const chessIds = Object.keys(DATA.chess).filter((id) => !DATA.chess[id].isGolden);
+  assert.ok(chessIds.length > ps.hand.length);
   h.toPrep(1);
   assert.ok(h.drive(() => m.phase === PHASE.SETTLE && m.round === 1), 'SETTLE of R1');
   ps.hand.fill(null);
-  plain.slice(0, ps.hand.length).forEach((id, i) => { ps.hand[i] = ps.newPiece('item', id); });
-  const late = ps.newPiece('item', plain[ps.hand.length]);
-  assert.equal(ps.stow(late), 'temp', 'a gain after the battle with a full hand overflows into temp');
+  chessIds.slice(0, ps.hand.length).forEach((id, i) => { ps.hand[i] = ps.newPiece('chess', id, { poolCopies: m.pool.take(id, 1) }); });
+  const lateId = chessIds[ps.hand.length];
+  const late = ps.newPiece('chess', lateId, { poolCopies: m.pool.take(lateId, 1) });
+  assert.equal(ps.stow(late), 'temp', 'a gain after the battle with a full hand overflows into operator temp');
   h.toPrep(2);
   assert.ok(ps.temp.includes(late), 'not wiped at the round start');
   assert.equal(ps.tempDue(late), ps.prepsEnded, 'due at the end of this prep — the first one its player can act in');
@@ -499,7 +502,9 @@ test('user playtest #6 (DESIGN §20): summons, skill triggers, blocking, push fo
   assert.equal(ASPD_MIN, 20);
   assert.match(sec(5), /`aspd = clamp\(100 \+ Σaspd \+ base-100, 20, 600\)`/);
   assert.match(sec(5), /isolated \(孤立: no friendly selector picks it/);
-  assert.match(sec(5), /`battle\.push\(e, force, \{ from, dir, fixed, fixedAngle, inward, effect \}\)`/);
+  // the official push gained an optional `keepDir` (野鬃 S2, round 40; server/sim/battle/displacement.js), so the
+  // documented signature carries it too — the contract is the option list, not its length.
+  assert.match(sec(5), /`battle\.push\(e, force, \{ from, dir, fixed, fixedAngle, inward, effect, keepDir \}\)`/);
   assert.match(sec(19), /锏 S3 归于宁静 \(added by §20\.3\)/);
   // #5: the boss pool floor and the verdict (code = §5.5 = §14 = §6.1)
   assert.equal(BOSS_POOL_MIN_HP, 1);
@@ -523,8 +528,9 @@ test('user playtest #6 (DESIGN §20): summons, skill triggers, blocking, push fo
   // the 机变 card and the card tap (§10 = §18.2 = §20.7)
   assert.match(sec(10), /a tap anywhere on the card, its confirm strip included, is the card's tap/);
   assert.match(sec(18), /Each card shows its full effect text \(§20\.7\)/);
-  // README: the test count stays in the right order of magnitude
-  assert.match(README, /约 31\d0 项/);
+  // README: the test count stays in the right order of magnitude (it was ~3100 when this line was written and
+  // has grown past 8000 with the content batches; the point is a plausible order of magnitude, not a frozen number)
+  assert.match(README, /约 [3-9]\d{3} 项/);
 });
 
 test('user playtest #6 follow-up: a merge consuming a deployed copy puts the elite on that tile (code + research + META / PLAYING / SIM agree)', () => {
@@ -701,7 +707,9 @@ test('player feedback after 0.1.0 (DESIGN §21, v0.1.1): every report mapped, th
   assert.match(sec(20), /drawn uniformly, no multi-round cap — \*\*superseded by §21\.2\*\*/);
   const pools = {};
   for (const c of Object.values(DATA.choices.cards.bounty)) if (c && c.draftPool) pools[c.draftPool] = (pools[c.draftPool] || 0) + 1;
-  assert.deepEqual(pools, { initial: 42, boss: 20, hunter: 24 }, 'choices.json draftPool counts');
+  // boss 20 → 34: the 协议源石 batches added 14 more boss-pool bounties (data is generated — data/choices.json is
+  // the truth, this number follows it; the count is re-derived here every run).
+  assert.deepEqual(pools, { initial: 42, boss: 34, hunter: 24 }, 'choices.json draftPool counts');
   // §5.4 foesInRadius / §5.3 stealth vs area damage = the engine; splash radii = §5.6 = SIM
   const { Battle } = await import('../server/sim/Battle.js');
   assert.equal(typeof Battle.prototype.foesInRadius, 'function');
@@ -778,7 +786,8 @@ test('batch 6 after 0.1.0 (DESIGN §21.21–§21.25): the hammer per deployment,
   assert.match(doc('docs/ASSETS.md'), /\| `--allow-shrink` \|/);
   assert.match(DATA_MD, /unless `--allow-shrink` \(or `--prune`\) is passed/);
   // CHANGELOG 0.1.1 credits both pull requests
-  const log = doc('CHANGELOG.md');
+  // CHANGELOG.md is an index + the last 8 sections since 0.19.x; the 0.1.1 body moved into its own volume.
+  const log = doc('CHANGELOG.md') + doc('docs/changelog/0.1.md');
   assert.match(log, /共 32 条，其中 4 条核实后不是问题/);
   assert.match(log, /PR #2 指出/);
   assert.match(log, /PR #7 指出/);
@@ -823,8 +832,8 @@ test('batch 6 QA residuals (DESIGN §21.21–§21.25): the lock per deployment f
   assert.match(META, /every\n\[holder, item\] pair, taken before the first item runs/);
   assert.match(DESIGN, /Equipped items run from a snapshot — the owned chess and each holder's items as that step begins \(every \[holder, item\] pair, taken before the first item runs\)/);
   assert.match(sub(25), /every \[holder, item\] pair is now taken before the first item runs/);
-  // CHANGELOG 0.1.1
-  const log = doc('CHANGELOG.md');
+  // CHANGELOG 0.1.1 (its body lives in docs/changelog/0.1.md — CHANGELOG.md keeps only the index and the last 8 sections)
+  const log = doc('CHANGELOG.md') + doc('docs/changelog/0.1.md');
   assert.match(log, /被击倒再部署或被 M3茧甲、埃芒加德复活后又能锁血/);
   assert.match(log, /娜仁图亚策略下萨尔贡干员借给周围干员的坚固维式重锤同样每次部署锁血一次/);
   assert.match(log, /卢西恩、锏不会再因为身边只有起飞的蒂比就放出打不到人的范围技能/);
@@ -860,13 +869,13 @@ test('the deliberate trigger deviation (DESIGN §21.29): six 重装 skills DEFAU
   const sub = DESIGN.slice(DESIGN.indexOf('### 21.29 '));
   for (const re of [/深巡 S2 行动能力剥夺, 雷蛇 S2 反击电弧, 号角 S2 暴风号令 and S3 终极防线, 灰毫 S1 攻击力强化·γ型 and S2 专注轰击/, /反馈的人太多了/, /public issue #4/, /PR #12/, /never by the skill id alone/, /`rawRule` keeps the official row/]) assert.match(sub, re);
   // the normative lines and the settled decision
-  assert.match(DESIGN, /every MANUAL 重装 skill, §21\.12 — but the six of the deliberate deviation, §21\.29/);
+  assert.match(DESIGN, /every MANUAL 重装 skill, §21\.12 — but the eight of the deliberate deviation, §21\.29/);
   assert.match(DESIGN, /\*\*partly reverted by §21\.29\*\*/);
   assert.match(DESIGN, /\| Six 重装 skills' trigger \(§21\.29\) \|/);
   // the builder's table is per chess (灰毫 S1 is the generic skcom_atk_up[3]) and the data follows it
   const bd = doc('tools/build-data.mjs');
   assert.match(bd, /const TRIGGER_DEVIATIONS = Object\.freeze\(\{/);
-  for (const k of ["chess_char_1_04_a: { skchr_udflow_2: 'DEFAULT' }", "chess_char_1_20_a: { skchr_liskam_2: 'DEFAULT' }", "chess_char_2_18_a: { 'skcom_atk_up[3]': 'DEFAULT', skchr_ashlok_2: 'DEFAULT' }", "chess_char_5_08_a: { skchr_horn_2: 'DEFAULT', skchr_horn_3: 'DEFAULT' }"]) assert.ok(bd.includes(k), k);
+  for (const k of ["chess_char_1_04_a: { skchr_udflow_2: 'DEFAULT' }", "chess_char_1_20_a: { skchr_liskam_2: 'DEFAULT' }", "chess_char_2_18_a: { 'skcom_atk_up[3]': 'DEFAULT', skchr_ashlok_2: 'DEFAULT' }", "chess_char_5_08_a: { skchr_horn_2: 'DEFAULT', skchr_horn_3: 'DEFAULT' }", "chess_char_5_82_a: { skchr_shu_2: 'DEFAULT' }", "chess_char_5_80_a: { skchr_acrbot_1: 'DEFAULT' }"]) assert.ok(bd.includes(k), k);
   for (const id of ['chess_char_1_04_b', 'chess_char_2_18_b', 'chess_char_5_08_b']) {
     for (const s of DATA.chess[id].skills.filter((x) => x.trigger.rawRule === 'TAKE_DAMAGE' && x.trigger.rule === 'DEFAULT')) assert.ok(bd.includes(s.skillId), `${id} ${s.skillId}`);
   }
@@ -884,9 +893,9 @@ test('the deliberate trigger deviation (DESIGN §21.29): six 重装 skills DEFAU
   assert.ok(!/offensive skills activate when an enemy is in their skill range/.test(t1));
   assert.ok(!/documented for skillIndex 0/.test(t1));
   assert.match(DATA_MD, /a deliberate deviation, `tools\/build-data\.mjs TRIGGER_DEVIATIONS`, DESIGN §21\.29/);
-  assert.match(SIM, /the six of DESIGN §21\.29/);
+  assert.match(SIM, /the eight of DESIGN §21\.29/);
   assert.match(PLAYING, /深巡、雷蛇的二技能，号角的二、三技能，灰毫的一、二技能按玩家反馈改为攻击范围内有敌人时就释放/);
-  assert.match(doc('CHANGELOG.md'), /深巡、雷蛇的二技能，号角的二、三技能，灰毫的一、二技能改为攻击范围内有敌人时就释放/);
+  assert.match(doc('CHANGELOG.md') + doc('docs/changelog/0.1.md'), /深巡、雷蛇的二技能，号角的二、三技能，灰毫的一、二技能改为攻击范围内有敌人时就释放/);
 });
 
 test('干员战斗语音 (DESIGN §21.30): the manifest data, the official priorities, and only a tap\'s 选中干员 speaks outside battle', async () => {
@@ -914,7 +923,9 @@ test('干员战斗语音 (DESIGN §21.30): the manifest data, the official prior
   }
   // a battle slot usually carries several lines (选中干员 / 部署 have two), so the battle set alone stays well above 10 each
   assert.ok(lines.length >= charIds.length * 10, `${lines.length} voice lines for ${charIds.length} operators`);
-  for (const u of lines) assert.match(u, /^\/assets\/audio\/voice\/cn\/char_[^/]+\/cn_\d+\.mp3$/);
+  // the Chinese tree is the default; since 0.2.2 every voiced operator also carries the Japanese dub (audio.voiceJp),
+  // so the language segment may be cn or jp — the file name keeps the official cn_<n>.mp3 shape either way.
+  for (const u of lines) assert.match(u, /^\/assets\/audio\/voice\/(?:cn|jp)\/char_[^/]+\/cn_\d+\.mp3$/);
   // the official scheduling numbers (audio_data.json battleVoice.voiceTypeOptions)
   assert.equal(VOICE_PRIORITY.start, 100);
   assert.equal(VOICE_PRIORITY.faceEnemy, 90);

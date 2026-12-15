@@ -12,7 +12,7 @@
 // Damage-dealt stats (the source's `stats.dmg`, the player's `damageDealt`) count only HP removed from the other side:
 // self and friendly damage (a 源石溶剂 drain, an operator's own 流失) is the target's `taken` and keeps the kill credit.
 // Phys: max(A − max(0, D − defIgnoreFlat)×(1−defIgnorePct), 5 %·A); Arts: max(A×(1 − R′/100), 5 %·A) with
-// R′ = max(0, R − resIgnoreFlat)×(1−resIgnorePct) — the FIXED penetration comes off first (official 0.3.2 §37.30 / PR #798);
+// R′ = max(0, R − resIgnoreFlat)×(1−resIgnorePct) — the FIXED penetration comes off first (upstream 0.3.2 §37.30 / PR #798);
 // True: A; Elemental (元素伤害): max(A×(1 − 元素抗性/100), 5 %·A)
 // (PRTS 游戏数据基础 DMG_e; 元素抗性 = the target's data `epDamageResistance`: 0 on every enemy in data/enemies.json).
 // Element damage ('element' type + element, 元素损伤) fills a gauge instead of HP (1000; enemy leaders 2000):
@@ -236,7 +236,7 @@ function liftoffEvades(target, source, dmg) {
 export function mitigate(amount, type, target, ign = {}) {
   if (type === 'phys') {
     const D = target.def ?? 0;
-    // PRTS damage formula (official 0.3.2, DESIGN §37.30 / PR #798): subtract the FIXED penetration first (floored at 0),
+    // PRTS damage formula (official 0.3.2, §37.30 / PR #798): subtract the FIXED penetration first (floored at 0),
     // then multiply by the percentage. The old order (percentage first, then flat) over-penetrated when both were present.
     const eff = Math.max(0, D - (ign.defIgnoreFlat ?? 0)) * (1 - clamp01(ign.defIgnorePct ?? 0));
     return Math.max(amount - eff, MIN_DAMAGE_RATIO * amount);
@@ -382,7 +382,7 @@ function peekStats(unit) {
  * physical attack became 63 instances / 26,920 damage). A nested instance now carries `dmg.chained`, and content that
  * means 「干员的攻击」 skips it via `isChained(dmg)`.
  */
-export function dealDamage(battle, source, target, dmgIn) {
+export function dealDamage(battle, source, target, dmgIn, opts = null) {
   if (!target || !target.alive || target.removed || target.hidden || !target.deployed) return 0;
   const dmg = dmgIn && dmgIn._norm ? dmgIn : makeDamageInfo(dmgIn);
   const depth = battle._dmgDepth || 0;
@@ -395,6 +395,11 @@ export function dealDamage(battle, source, target, dmgIn) {
   // tag, 伤害提升 items / bonds / modules, reflect, "受到来自…的伤害") can recognise it; `credit` names the unit that still
   // gets the stats and the kill (PRTS 伤害分类 无来源 ③)
   const hs = dmg.sourceless ? null : source;
+  // 4.0 的 `legacyDamage` 逐字：`credit = opts.credit ?? source`（attack/legacy.js）。
+  // 「谁记战果」与「钩子看得见谁」是**两件事**：`sourceless` 的伤害钩子看见 null，但 credit 仍可归属某人。
+  // 源石溶剂（items/battle.js periodic_damage）就是靠这一格把「携带者承受的伤害」与「算谁击杀」分开 ——
+  // 业主 2026-11-19「源石溶剂造成的伤害不算自己杀自己，官方算的」。
+  const credit = opts && opts.credit !== undefined ? opts.credit : source;
   let ts = target.s;
   if (ts.flags.invulnerable || sleepBlocks(target, hs, dmg) || liftoffEvades(target, hs, dmg)) return 0;
   if (battle._hooks.hit) {
@@ -429,7 +434,7 @@ export function dealDamage(battle, source, target, dmgIn) {
     const mark = officialDamageMark(instance, officialExpectedAmount(dmg, type, ts, target));
     const passed = absorbShields(battle, target, instance, type);
     if (instance > passed && source && source.stats && source.side !== target.side) source.stats.absorbed += instance - passed;
-    return applyHpLoss(battle, source, target, passed, dmg, mark);
+    return applyHpLoss(battle, source, target, passed, dmg, mark, credit);
   }
   // 无来源 damage (element bursts) takes nothing from its source's stats; the source still gets the credit below
   const ss = source && source.s && !dmg.sourceless ? source.s : null;
@@ -451,7 +456,7 @@ export function dealDamage(battle, source, target, dmgIn) {
     battle.emit('hpDamage', hctx);
     if (Number.isFinite(hctx.amount)) final = Math.max(0, Math.min(final, hctx.amount));
   }
-    return applyHpLoss(battle, source, target, final, dmg, mark);
+    return applyHpLoss(battle, source, target, final, dmg, mark, credit);
   } finally {
     battle._dmgDepth = depth;
   }
@@ -469,7 +474,7 @@ export function isChained(dmg) {
 /**
  * Remove HP (after mitigation) and run damaged/fatal/kill bookkeeping. Also used by `battle.loseHp` (流失).
  */
-export function applyHpLoss(battle, source, target, amount, dmg, mark) {
+export function applyHpLoss(battle, source, target, amount, dmg, mark, credit = source) {
   if (!target.alive) return 0;
   // 幽魂 (the remake's own equipment, `items.battle.js chess_item_9_90_e`): every instance of damage taken is capped,
   // 流失 included — the cap sits HERE, after mitigation, so the capped number is what HP, the stats and the damage
@@ -529,7 +534,7 @@ export function applyHpLoss(battle, source, target, amount, dmg, mark) {
   if (battle._hooks.damaged) battle.emit('damaged', { source: hs, target, amount, type: dmg ? dmg.type : 'true', dmg, credit: source });
   if (target.side === 'ally' && target.skill && dmg && !dmg.noSp && dmg.type !== 'element') battle._skills.onDamaged(target);
   const dead = target.bossPool ? target.bossPool.hp <= 0 : target.hp <= 0;
-  if (dead && target.alive) battle.kill(target, source);
+  if (dead && target.alive) battle.kill(target, credit);
   return dealt;
 }
 

@@ -29,7 +29,9 @@
 //                 ≥ 1 perfect player; helpers = unite.js helperOrder (PRTS: units > active bond > layers > standing
 //                 units > seat, research 08 §5); leakers = players with counted leaks
 //   settle        no unite ⇒ loss = min(cap, counted leaks); after 联防 a leaker loses ≤ cap (its leaked enemies'
-//                 offspring count too), everybody else ≤ min(cap, own counted leaks); LP ≤ 0 ⇔ eliminated
+//                 offspring count too), everybody else ≤ min(cap, own counted leaks); LP ≤ 0 ⇔ eliminated — except in a
+//                 round the engine locks: 木桩演练 (gd.dummyRound) and 背水一战's 锁血 window (hextech.js lpLockedIn,
+//                 settle.js), where the charge must be exactly 0
 //   final assault fields follow the saved per-match pairs, team LP = Σ alive LP, boss pool = bossPoolHp(); hidden core only
 //                 after a win when hiddenEligible() holds
 //   result        each title ≤ once, ≤ 1 title per player, onlyOnWin titles only on a win, roundsPassed per player,
@@ -49,7 +51,7 @@ import { hiddenEligible } from './finalAssault.js';
 // 引擎侧唯一入口是 `bossPoolHpFor`（hextech.js：`bossPoolHp` 的 `hexTierMul` 由它算），它的注释就写着「audit.js 重新推导也
 // 走它」—— 但这次移植时 audit 还留着旧的 `bossPoolHp`，于是审计把每场 boss 战都报成「boss pool X != Y」
 // （业主 2026-10-21「查」）。
-import { bossPoolHpFor } from './hextech.js';
+import { bossPoolHpFor, lpLockedIn } from './hextech.js';
 import { helperOrder } from './unite.js';
 import { squadMembersOf, SQUAD_SIZE } from './unite100.mjs';
 import { BAND_TURN_SECONDS } from './Match.js';
@@ -475,14 +477,19 @@ export function attachAudit(m, { invariants = true, limit = 200 } = {}) {
         // 第16回合「木桩演练」(owner 2026-11-05): the settlement charges NO LP there (settle.js `dummyRound`), so the
         // expected charge is 0 — not min(cap, counted) — and nobody can be eliminated by that round.
         const dummyRound = gd.dummyRound != null && m.round === gd.dummyRound;
+        // 背水一战 (协议源石「锁血」, hextech.js lpLockedIn): the pick stamps a window on ps.effects and settle.js charges 0
+        // for every round inside it — the auditor has to read the same rule, else a locked round reads as a lost-LP bug.
+        const lockedById = lpLockedIn(ps, m.round);
         if (ps.alive) {
           const loss = lp0 - ps.lp;
           if (loss < 0) fail(`${ps.playerId}: LP rose in settle ${lp0} → ${ps.lp}`);
           if (loss > max) fail(`${ps.playerId}: lost ${loss} LP with ${counted} counted leaks (cap ${cap})`);
-          if (!uniteRan && loss !== (dummyRound ? 0 : max)) fail(`${ps.playerId}: lost ${loss} LP, expected ${dummyRound ? '0 (the dummy round locks LP)' : `min(${cap}, ${counted})`}`);
+          if (lockedById && loss !== 0) fail(`${ps.playerId}: lost ${loss} LP in a 锁血 round (背水一战 window until R${lockedById})`);
+          if (!uniteRan && !lockedById && loss !== (dummyRound ? 0 : max)) fail(`${ps.playerId}: lost ${loss} LP, expected ${dummyRound ? '0 (the dummy round locks LP)' : `min(${cap}, ${counted})`}`);
           if (ps.lp <= 0) fail(`${ps.playerId}: alive with LP ${ps.lp}`);
         } else {
           if (dummyRound) fail(`${ps.playerId}: eliminated in the dummy round (its LP loss is locked to 0)`);
+          if (lockedById && lp0 > 0) fail(`${ps.playerId}: eliminated in a 锁血 round (背水一战 window until R${lockedById})`);
           // eliminated: LP is clamped to 0, so the loss was ≥ lp0 and still ≤ min(cap, counted)
           if (lp0 > max) fail(`${ps.playerId}: eliminated from ${lp0} LP with only ${counted} counted leaks`);
           if (ps.eliminatedRound !== m.round) fail(`${ps.playerId}: eliminated round ${ps.eliminatedRound} != ${m.round}`);

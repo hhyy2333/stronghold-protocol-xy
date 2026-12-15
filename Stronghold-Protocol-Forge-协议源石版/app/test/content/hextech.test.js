@@ -29,7 +29,7 @@ test('data/hextech.json is what tools/build-hextech.mjs generates (run: node too
   assert.equal(fs.readFileSync(OUT_FILE, 'utf8'), hextechText(buildHextech()));
 });
 
-test('roster: 124 player + 43 enemy hexes, unique ids, known rarities and an effect each (no art named)', () => {
+test('roster: 124 player + 42 enemy hexes, unique ids, known rarities and an effect each (no art named)', () => {
   assert.deepEqual(validateHextech(buildHextech()), []);
   // tenth batch (the owner's list of 2026-10-15): 11 more player cards (79 -> 90) — 反击装甲 and 紧急拨款 are
   // REBALANCES of existing records, not additions, so they do not move the count.
@@ -48,9 +48,10 @@ test('roster: 124 player + 43 enemy hexes, unique ids, known rarities and an eff
   assert.equal(PLAYER.length, 138);
   // ninth batch (the same list): 14 more enemy cards. 24 -> 38.
   // fourteenth batch (业主 2026-10-19): 5 more enemy cards. 38 -> 43.
-  assert.equal(ENEMY.length, 43);
+  // 0.19.55 (业主 2026-11-16「删除协议源石情报部抑制」): 情报部抑制 ehex_mosaic is gone. 43 -> 42.
+  assert.equal(ENEMY.length, 42);
   const ids = new Set([...PLAYER, ...ENEMY].map((h) => h.id));
-  assert.equal(ids.size, 181);
+  assert.equal(ids.size, 180);
   const rarities = new Set(HEXTECH.rarities.map((r) => r.id));
   assert.deepEqual([...rarities], [...RARITY_ORDER]);
   for (const h of PLAYER) {
@@ -63,7 +64,7 @@ test('roster: 124 player + 43 enemy hexes, unique ids, known rarities and an eff
   }
   for (const h of ENEMY) {
     assert.ok(rarities.has(h.rarity), h.id);
-    // an enemy hex is EITHER a wave-scale `mods` card OR a `verb` script (DESIGN §29.10) — the third batch added verbs,
+    // an enemy hex is EITHER a wave-scale `mods` card OR a `verb` script (docs/META.md 协议源石) — the third batch added verbs,
     // so `mods` alone is no longer required (and a verb card needs no `mods` at all)
     const verb = typeof h.verb === 'string' ? h.verb : '';
     assert.ok(verb || Object.keys(h.mods || {}).length, `${h.id} needs mods or a verb`);
@@ -379,11 +380,15 @@ test('远见透支: a 远见-discounted purchase costs 1 life', () => {
   assert.equal(other.lp, 12, 'tier 1 only discounts 远见 operators: someone else pays nothing');
 });
 
-test('孤注一掷: the data declares a four-round battle passive (the ref carries the expiry)', () => {
+// 业主 2026-11-22「协议源石孤注一掷增加效果获得4块钱」：卡面多了一笔「获得时」的钱（`effect.onPick.funds`，
+// 与战备津贴同一种写法，走 ctx.addFunds 的 'hex' 通道 ⇒ 不占 n19 的一回合获得上限），战斗半段一字未动。
+test('孤注一掷: the data declares a four-round battle passive (the ref carries the expiry) and a 4-fund pick', () => {
   const reg = getDefaultRegistry();
   assert.equal(typeof reg.get(hexEffectKey('hex_allin')).onHexPick, 'function');
   const rec = HEXTECH.playerHexes.hex_allin;
   assert.deepEqual(rec.effect.battleForRounds, { rounds: 4, battle: { atkPct: 200 } });
+  assert.deepEqual(rec.effect.onPick, { funds: 4 }, '获得时立即得到 4 资金');
+  assert.ok(rec.desc.startsWith('获得时立即得到 4 资金；'), '卡面先写钱，再写 4 回合的加成');
 });
 
 test('chess grants: `tier: \'level\'` draws the current 调度中心 level tier (量产线 / 精锐预兆)', () => {
@@ -460,7 +465,7 @@ test('enemy draws: one hex of the picked rarity, never a repeat, adjacent rarity
 });
 
 test('sumEnemyMods multiplies the owned hexes, with the cumulative bound kept sane', () => {
-  // a verb card carries no `mods` at all (DESIGN §29.10), so the HP sweep only looks at the multiplier cards
+  // a verb card carries no `mods` at all (docs/META.md 协议源石), so the HP sweep only looks at the multiplier cards
   const hp = ENEMY.filter((h) => h.mods && h.mods.hpMul).sort((a, b) => b.mods.hpMul - a.mods.hpMul);
   const merged = sumEnemyMods(hp.slice(0, 3));
   // The worst three draws. The history of this number, so the next data change cannot move it silently:
@@ -1430,13 +1435,13 @@ test('第十九批：7 张盟约专属协议 —— 名称/阶位/requiresBond/�
   assert.equal(badge.shopExcluded, true);
   assert.ok(DATA.effects[badge.effectId], '骑士徽章 的 effect 记录能解析');
   assert.deepEqual(badge.params, { transferPct: 100, trueMul: 2, indomLayers: 5, lockSec: 5 });
-  // 锻炉：获得时给薄绿 + 洛洛
-  assert.deepEqual(HEXTECH.playerHexes.hex_forge.effect.onPick.chess.ids, ['chess_char_3_08_a', 'chess_char_2_10_a']);
+  // 锻炉：获得时给涤火杰西卡（业主 2026-11-22 改动，原来给薄绿 + 洛洛）
+  assert.deepEqual(HEXTECH.playerHexes.hex_forge.effect.onPick.chess.ids, ['chess_char_4_84_a']);
   // 绿洲 / 冰雪消融 的备战侧 spec 挂在会被注册的钩子名下
   assert.equal(HEXTECH.playerHexes.hex_sargon_oasis.effect.onLayers.layerGift.runOnPick, true);
   assert.equal(HEXTECH.playerHexes.hex_kjerag_thaw.effect.onPrice.bondPriceDiscount.delta, -1);
   // 指定干员/装备的 id 都存在
-  for (const id of ['chess_char_3_08_a', 'chess_char_2_10_a', 'chess_char_3_20_a', 'chess_char_5_20_a', 'chess_char_5_02_a', 'chess_item_6_07_e_a']) {
+  for (const id of ['chess_char_4_84_a', 'chess_char_3_08_a', 'chess_char_2_10_a', 'chess_char_3_20_a', 'chess_char_5_20_a', 'chess_char_5_02_a', 'chess_item_6_07_e_a']) {
     assert.ok(DATA.chess[id] || DATA.items[id], `${id} 能在 data 里解析`);
   }
 });

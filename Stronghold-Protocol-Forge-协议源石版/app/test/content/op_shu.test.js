@@ -1,30 +1,38 @@
-// test/content/op_shu.test.js — the 自选 operator kit of 黍 (char_2025_shu, 6★ 守护者; kit
-// server/sim/content/kits/ops/op-shu.js), fielded the production way (a DIY slot + its `diy` pick, simdata getDiy) in
-// every form: tiers 5 / 6, normal (E2 Lv1, skill rank 4, no module) and elite (E2 Lv60, rank 7) with no module or GUA-X
-// “钦天司时” at stage 1 (tier 5) / 3 (tier 6). Every number is read back from data/backups.json (the form of that slot
-// status); the fidelity checklist of kits/README.md item by item.
+// test/content/op_shu.test.js — the operator kit of 黍 (char_2025_shu, 5★ 守护者; kit
+// server/sim/content/kits/ops/op-shu.js), fielded the production way through her own shop chess rows
+// (chess_char_5_82_a / _b, tools/act3-bonds.mjs 的 ACT3_ALIGN_NEW_CHESS, 转发 kit chess_char_5_82-shu.js)。
+//
+// Route note (2026-11-14，业主「把逻各斯、黍按 act3 的加入」): 黍 现在是**店铺棋子** —— build-data 的 legal6 把每个有
+// charShopChessDatas 行的干员挡在 `diy.ownedPool` 之外，所以 data/backups.json 不再有 `units[ID]`，原来的
+// 「自选槽 + diy pick」路线（simdata getDiy）已经不成立。与 op_heyak.test.js 同一条改法：
+//   普通行 chess_char_5_82_a = E2 Lv1 / 技能 4 级 / equipLevel 0（无模组）；
+//   精锐行 chess_char_5_82_b = E2 Lv60 / 7 级 / equipLevel **1** ⇒ 模组数据只有**第 1 阶**。
+// 官方 act3 把她放在 5 阶（chess_char_5_05_a，chessLevel 5），所以「tier 5 / tier 6 两种槽位」这一层消失了。
+// 逐项对 kits/README.md 的保真清单。
 // Run: node --test test/content/op_shu.test.js
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, chessRec, checkInvariants } from '../helpers/battleHarness.js';
-import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { KITTED_CHARS, FORWARDED_KITS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
+import { diyPool } from '../../shared/diy.js';
 import { COLS } from '../../server/sim/constants.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
 const SHU = 'char_2025_shu';
-const FORMS = BACKUPS.units[SHU].forms;
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
-const GUAX = 'uniequip_002_shu';
+const A = 'chess_char_5_82_a', B = 'chess_char_5_82_b';   // her shop rows: normal / elite
+const GUAX = 'uniequip_002_shu', GUAY = 'uniequip_003_shu';
 const S1 = 'skchr_shu_1', S2 = 'skchr_shu_2', S3 = 'skchr_shu_3';
 const FARM = 'talent:shu:farm';
-const formOf = (tier, elite) => FORMS[elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0'];
+/** The shop row of a form: `_a` normal (E2 Lv1 rank 4, no module) / `_b` elite (E2 Lv60 rank 7, equipLevel 1). */
+const rowOf = (tier, elite) => CHESS[elite ? B : A];
+/** The row as the old "form" (it carries stats / talents / modules of that status). */
+const formOf = (tier, elite) => ({ ...rowOf(tier, elite), stats: rowOf(tier, elite).statsBase ?? rowOf(tier, elite).stats });
 const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
-const modOf = (tier, mod) => (mod ? formOf(tier, true).modules.find((m) => m.uniEquipId === mod) : null);
+const modOf = (tier, mod) => (mod ? (CHESS[B].modules ?? []).find((m) => m.uniEquipId === mod) : null);
 const approx = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${msg}: ${a} vs ${b}`);
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, ...o });
 const ENEMIES = {
@@ -39,8 +47,8 @@ const ALLIES = {
   t_sp: chessRec({ id: 't_sp', profession: 'WARRIOR', stats: { maxHp: 10000, atk: 0, def: 0, blockCnt: 0 },
     skill: { skillId: 'sk_t_sp', spType: 'INCREASE_WHEN_ATTACK', spCost: 99, initSp: 0, duration: 5 } }),
 };
-/** Every 自选 form: [tier, elite, module]. */
-const FORMS_ALL = [[5, false, null], [6, false, null], ...[5, 6].flatMap((t) => [null, GUAX].map((m) => [t, true, m]))];
+/** Every shop-row form: [tier, elite, module]. */
+const FORMS_ALL = [[5, false, null], [5, true, null], ...[GUAX, GUAY].map((m) => [5, true, m])];
 const label = ([tier, elite, mod]) => `T${tier} ${elite ? 'elite' : 'normal'} ${mod ?? 'none'}`;
 
 /** A battle with 黍 as uid 1 at (row, col) facing RIGHT, plus `others`. */
@@ -48,7 +56,7 @@ function field({ tier = 5, elite = false, mod = null, skill = 2, row = 10, col =
   const h = makeBattle({
     defs: { enemies: ENEMIES, chess: ALLIES }, timeLimit: 900, autoFinish: false, seed, enemies,
     flags: { dpPerSec: 0, dpMax: 999 }, hooks: ['damaged', 'heal', 'skillStart', 'skillEnd', 'statusApplied', 'attack'], captureNoisy: true,
-    units: [{ uid: 1, diy: { slot: SLOT[tier], charId: SHU, skillIndex: skill, uniEquipId: mod }, elite, row, col }, ...others],
+    units: [{ uid: 1, chessId: elite ? B : A, skillIndex: skill, ...(elite ? { moduleId: mod ?? 'none' } : {}), row, col }, ...others],
   });
   h.step();
   return { h, u: h.unit(1) };
@@ -63,18 +71,20 @@ function done(h) {
   assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0]));
 }
 
-test('黍 in every 自选 form: her operator kit (all three skills authored), the form\'s stats + module attributes, range 0-1, blocks 3, melee ground-only, 炎, no 特质; triggers (S3: TRY_SEARCH_ALLY_SKILL → SKILL_RANGE + allies on x-2)', () => {
+test('黍 in every shop-row form: her operator kit (all three skills authored), the row\'s stats + module attributes, range 0-1, blocks 3, melee ground-only, 炎 + 远见, the act3 特质; triggers (S3: TRY_SEARCH_ALLY_SKILL → SKILL_RANGE + allies on x-2)', () => {
   assert.equal(OPERATOR_KITS[SHU], KITS[SHU]);
+  assert.equal(KITS[A], KITS[A], 'the chess id resolves a kit');
   for (const f of FORMS_ALL) {
     const [tier, elite, mod] = f;
     for (const skill of [0, 1, 2]) {
       const { h, u } = field({ tier, elite, mod, skill });
       const form = formOf(tier, elite), m = elite ? modOf(tier, mod) : null;
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource], [SHU, SLOT[tier], form.skills[skill].skillId, false, 'skills'], label(f));
+      assert.deepEqual([u.def.charId, u.skill.id, !!u.kit.generic, u.kit.skillSource], [SHU, form.skills[skill].skillId, false, 'skills'], label(f));
       assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res], [form.stats.maxHp + (m?.attr.maxHp ?? 0), form.stats.atk + (m?.attr.atk ?? 0), form.stats.def + (m?.attr.def ?? 0), 10], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.dmgType, u.profile.canHitFly, u.base.bat], [3, 'melee', 'phys', false, 1.2], `${label(f)}: 守护者`);
       assert.deepEqual(u.liveRangeGrid, [[0, 0]], `${label(f)}: 0-1`);
-      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds], [['yanShip'], []], `${label(f)}: bonds / 特质`);
+      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds], [['yanShip', 'visiShip'],
+        (elite ? ['garrison_372_b', 'garrison_374_b'] : ['garrison_372_a', 'garrison_374_a'])], `${label(f)}: bonds / 特质`);
       assert.ok(!u.s.flags.liftoff && !u.s.flags.camou && !u.s.flags.stealth, `${label(f)}: ground enemies target her`);
       const sk = form.skills[skill];
       if (skill === 0) assert.deepEqual([u.skill.rule, sk.trigger.rawRule, sk.skillType, u.skill.triggerAllies, u.skill.triggerHpAtMost], ['DEFAULT', 'DEFAULT', 'AUTO', true, 0.5], `${label(f)}: S1`);
@@ -86,17 +96,20 @@ test('黍 in every 自选 form: her operator kit (all three skills authored), th
       done(h);
     }
   }
-  // zh_CN numbers: E2 Lv1 2513 / 417 / 493, E2 Lv60 3110 / 475 / 565; GUA-X +160/+30/+30 → +270/+50/+50
-  assert.deepEqual([FORMS['2/1/4/0'].stats.maxHp, FORMS['2/1/4/0'].stats.atk, FORMS['2/60/7/1'].stats.maxHp, FORMS['2/60/7/1'].stats.atk], [2513, 417, 3110, 475]);
-  assert.deepEqual([modOf(5, GUAX).attr, modOf(6, GUAX).attr], [{ maxHp: 160, atk: 30, def: 30 }, { maxHp: 270, atk: 50, def: 50 }]);
+  // zh_CN numbers: 普通行 E2 Lv1 2513 / 417，精锐行 E2 Lv60 3110 / 475；
+  // 精锐行 equipLevel 1 ⇒ GUA-X / GUA-Y 各只有**第 1 阶**（第 3 阶在店铺行上不存在）。
+  assert.deepEqual([formOf(5, false).stats.maxHp, formOf(5, false).stats.atk, formOf(5, true).stats.maxHp, formOf(5, true).stats.atk], [2513, 417, 3110, 475]);
+  assert.deepEqual([modOf(5, GUAX).attr, modOf(5, GUAY).attr], [{ maxHp: 160, atk: 30, def: 30 }, { maxHp: 190, atk: 25, def: 40 }]);
+  assert.deepEqual([modOf(5, GUAX).level, modOf(5, GUAY).level], [1, 1], 'the elite row carries stage 1');
 });
 
-test('a 自选 pick: 黍 is offered at tiers 5 and 6 (she has a kit) and a roster with her passes validateDiyPicks', () => {
+test('a shop chess: 黍 has no 自选 pick any more (her charShopChessDatas row keeps her out of diy.ownedPool), her rows are act3\'s (tier 5, 炎 + 远见) and the forwarding kit keeps her implementation', () => {
   const data = { chess: CHESS, backups: BACKUPS };
-  assert.ok(KITTED_CHARS.includes(SHU));
-  for (const t of [5, 6]) assert.ok(diyPool(t, { data, kitted: KITTED_CHARS }).includes(SHU), `tier ${t}`);
-  assert.deepEqual(validateDiyPicks({ [SLOT[6]]: { charId: SHU, skillIndex: 2, uniEquipId: GUAX } }, { data, kitted: KITTED_CHARS }),
-    { ok: true, picks: { [SLOT[6]]: { charId: SHU, skillIndex: 2, uniEquipId: GUAX } } });
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(SHU), `tier ${t}`);
+  assert.deepEqual([CHESS[A].tier, CHESS[A].bonds, CHESS[A].chessType], [5, ['yanShip', 'visiShip'], 'PRESET']);
+  assert.equal(typeof FORWARDED_KITS[SHU], 'function', 'the charId key still has a kit (the forwarded file)');
+  assert.equal(typeof KITS[A], 'function', 'the chess id resolves a kit, not the generic fallback');
+  assert.equal(CHESS[B].baseId, A, 'the elite row resolves through its base row');
 });
 
 test('S1 化被草木 (AUTO, DEFAULT + an ally of x-4 at ≤ half HP): her attack heals the lowest such ally for 130 % / 150 % ATK instead (×1.15 GUA-X); 1 / 2 charges; nothing for allies above half or outside x-4', () => {

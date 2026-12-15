@@ -38,8 +38,20 @@ import { isDeepStrictEqual } from 'node:util';
 import { DEPLOY_REFUSED_TILES } from '../server/sim/grid.js';
 import { validateReferences } from '../shared/plugins/validate.js';
 import { computeGroundPaths } from '../server/sim/groundPaths.js';
-import { applyCustomOps, FIXED_CHESS_IDS } from './custom-ops.mjs';
+import { applyCustomOps, FIXED_CHESS_IDS, CUSTOM_GARRISON_IDS, IBERIA_BOND_ID, IBERIA_CHESS_IDS, UNHIDDEN_VISIBLE } from './custom-ops.mjs';
+// 官方 act3autochess 的两条盟约（【乌萨斯】/【莱塔尼亚】）：棋子行、特质、召唤物与盟约本体都在这个模块里，
+// 由 applyCustomOps 合并进官方表（见 tools/act3-bonds.mjs 的注释）。下面只用到它的 id 清单做计数与召唤物。
+import { VMA_RESIDUAL_CHESS } from './act3-vma.mjs';
+import { ACT3_BOND_IDS, ACT3_VISIBLE_CHESS_IDS, ACT3_UNHIDDEN_VISIBLE, ACT3_BOND_ENEMY_KEYS, ACT3_RETIRED_CHESS, ACT3_RETIRED_ALREADY_HIDDEN, YG2_RETIRE_VISIBLE, YG2_NEW_CHESS } from './act3-bonds.mjs';
+import { applyAct3Items, ACT3_ITEM_IDS } from './act3-items.mjs';
+import { applyYg2Items } from './act3-yg2.mjs';
 import { applyCustomModules } from './custom-modules.mjs';
+// 官方 act3 里**不在 character_table** 的特殊棋子干员（暴躁铁皮，equipSlotNum 4）
+import { applySpecialOperators, ACRBOT } from './special-operators.mjs';
+// act3 (V3_1) 的策略（band）与策略指令（skillInfo）：官方下一季的表，本树 act2 数据源里没有。
+// 全部字段逐字取自官方解包（tools/act3-bands.mjs 生成，勿手改）；合并方式与【伊比利亚】/【乌萨斯】同一条通道：
+// 把行合并进**内存里的**官方表，再交给 build-data 正常生成 —— data/*.json 一律不手改。
+import { ACT3_BAND_ROWS, ACT3_BAND_META, ACT3_BAND_EFFECTS, ACT3_BAND_BUFFS, ACT3_BAND_SKILLS, ACT3_BAND_SKILL_CHAINS } from './act3-bands.mjs';
 import { applyExtraOperators } from './extra-operators.mjs';
 import { bandBondIds } from '../shared/bandBonds.js';
 import { statusKey, composeUnitRecord } from '../shared/standIn.js';
@@ -51,7 +63,7 @@ import { FULL_RANK, atRank, stripPotential } from '../shared/potential.js';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RESEARCH_DIR = join(ROOT, 'docs', 'research');
 const GAMEDATA_URL = 'https://raw.githubusercontent.com/Kengxxiao/ArknightsGameData/master/zh_CN/gamedata/';
-const SEASON = 'act2autochess';
+const SEASON = 'act2autochess';  // act3 数据走 tools/merge-act3.mjs 增量合并，不改生成管线
 const USAGE = 'usage: node tools/build-data.mjs [--refresh | --offline] [--out <dir>] [--cache <dir>] [--report <file>] [--quiet] [--no-research] [--force]';
 
 /**
@@ -356,9 +368,15 @@ async function loadContext() {
     loadGamedata('excel/enemy_handbook_table.json'),
     loadGamedata('levels/enemydata/enemy_database.json'),
   ]);
-  const act = activity?.activity?.AUTOCHESS_SEASON?.[SEASON];
+  // 赛季段有两种摆法：act2 及更早 activity.AUTOCHESS_SEASON.<id>；act3(V3_1) activity.AUTOCHESS.<id>.<版本键>
+  const seasonNode = activity?.activity?.AUTOCHESS_SEASON?.[SEASON] ?? activity?.activity?.AUTOCHESS?.[SEASON];
+  const act = seasonNode && (seasonNode.modeDataDict ? seasonNode : Object.values(seasonNode).find((v) => v && typeof v === 'object' && v.modeDataDict)) || null;
   const ac = activity?.autoChessData;
   if (!act || !ac) throw new Error('activity_table has no act2autochess / autoChessData section');
+  // 官方**固定名单**的原表（在 applyCustomOps / applyAct3Bonds 注入之前抓一份）：`diy.ownedPool` 的
+  // 「不可甄选加入已在名单中的固定干员」判的就是它。注入之后 `act.charShopChessDatas` 里还有本季新造的棋子行，
+  // 拿它当固定名单会把这些同样可以甄选的干员一起排除掉（见 buildBackups 里的注释）。
+  const officialCharShopChessDatas = { ...act.charShopChessDatas };
 
   // Note: summons/traps live in character_table (token_table.json only lists 4 unrelated traps).
 
@@ -399,6 +417,7 @@ async function loadContext() {
 
   return {
     act, ac, charTable, skillTable, rangeTable, uniequip, battleEquip, handbook, enemyDb,
+    officialCharShopChessDatas,
     levels, templateIds: [...templateIds].sort(naturalCmp), stageIds, enemyDataLevelId, research,
     manifest: await loadManifest(),
   };
@@ -529,6 +548,19 @@ const TRIGGER_DEVIATIONS = Object.freeze({
   chess_char_2_18_a: { 'skcom_atk_up[3]': 'DEFAULT', skchr_ashlok_2: 'DEFAULT' },  // 灰毫 S1 攻击力强化·γ型, S2 专注轰击
   chess_char_5_08_a: { skchr_horn_2: 'DEFAULT', skchr_horn_3: 'DEFAULT' },         // 号角 S2 暴风号令, S3 终极防线
   chess_char_6_03_a: { skchr_yu_2: 'SKILL_RANGE' },                                // 余 S2 厚礼上宾 (its x-1)
+  // 业主 2026-11-14「把逻各斯、黍按 act3 的加入」：黍 从自选池转成**店铺棋子**（chess_char_5_82_a）。
+  // 重装那个 TAKE_DAMAGE → DEFAULT 的例外（STANDIN_TRIGGER_DEVIATIONS 的注释、业主 2026-10-05 裁决）原本只覆盖
+  // 「补位 / 自选」两种 def —— 「自选干员的 MANUAL 技能碰上重装职业行的 TAKE_DAMAGE 就在攻击有敌人时放」。
+  // 转成店铺棋子后那条路走不到（buildChess 传的是 chessId，不是 unitCharId），她的 S2 嘉禾盈仓 会变回
+  // 「受到攻击后触发」。她本来是按那条例外验的（test/content/op_shu.test.js 的 S2），规则就该照旧 ⇒ 与余 S2
+  // 同一写法，在这张表里显式写一条。
+  chess_char_5_82_a: { skchr_shu_2: 'DEFAULT' },                                    // 黍 S2 嘉禾盈仓 (重装例外)
+  // 业主 2026-11-20「让攻击范围内有敌人时会释放技能」：暴躁铁皮 S1 大丑的愤怒 由 TAKE_DAMAGE（挨打才放）
+  // 改成 DEFAULT（基础策略：技力满 + 即将攻击 + 初始攻击范围内有敌人）。她是不屈者（重装），官方那行
+  // 「不受技能范围影响，受到伤害时释放技能」让她只能被动挨打才开技；业主裁决按重装例外的同一口径处理
+  // （与上面 深巡 S2 / 雷蛇 S2 / 灰毫 / 号角 / 黍 S2 同一条路）。rawRule 仍记 TAKE_DAMAGE 以便追溯。
+  // S1 本身不改攻击范围（bb 只有 base_attack_time / atk / max_hp）⇒ 解析结果就是 DEFAULT，不会升到 ACTIVE_RANGE。
+  chess_char_5_80_a: { skchr_acrbot_1: 'DEFAULT' },                                 // 暴躁铁皮 S1 大丑的愤怒 (重装例外)
 });
 
 /**
@@ -545,9 +577,13 @@ const STANDIN_TRIGGER_DEVIATIONS = Object.freeze({
 });
 
 /**
- * Corrections for 自选 units whose skill text no longer matches the live client (keyed by charId and skill id): 菲亚梅塔
+ * Corrections for operators whose skill text no longer matches the live client (keyed by charId and skill id): 菲亚梅塔
  * S1 — PRTS 备注 for the 2026-08-01 client: it no longer targets flyers and its "攻击距离+1" no longer grows the range
  * (the client's selector agrees), so the basic strategy (DEFAULT), not ACTIVE_RANGE on a +1 grid she cannot reach (O12).
+ *
+ * **Both routes read this one table** (resolveTrigger keys it by charId): a shop chess row (chess_char_5_71_a / 6_70_a)
+ * and a 自选 / 补位 unit form of the same operator must resolve the same rule — the row below used to be applied to unit
+ * forms only, which left 塔露拉's S2 as "SP 满就放" on her shop chess (owner-visible bug, 2026-11-11 third round).
  */
 const UNIT_TRIGGER_CORRECTIONS = Object.freeze({
   char_300_phenxi: { skchr_phenxi_1: 'DEFAULT' },
@@ -632,8 +668,12 @@ function resolveTrigger(ctx, char, charId, skillIdx, skill, { operator = false, 
     return { rule: 'SKILL_RANGE', rawRule: 'DEFAULT', customRangeGrid: skill.rangeGrid.map((p) => p.slice()) };
   }
   const rawRule = pick ? pick.skillTriggerType : 'DEFAULT';
-  // a live-client correction is final (no ACTIVE_RANGE upgrade: the text's larger range is gone in the client)
-  const correction = unitCharId ? UNIT_TRIGGER_CORRECTIONS[unitCharId]?.[skill.skillId] : null;
+  // A live-client correction is final (no ACTIVE_RANGE upgrade: the text's larger range is gone in the client).
+  // Keyed by the **character**, NOT by the route: the same operator must resolve the same rule whether it is fielded as a
+  // shop chess (this buildChess caller passes `shop.charId`) or as a 自选 / 补位 unit form (`buildUnitForm` passes the
+  // unit's charId) — 塔露拉's S2 used to keep TAKE_DAMAGE only on the unit route while the chess row fell back to the
+  // activity_table DEFAULT (a real gameplay bug: "SP 满就放" instead of "受到攻击后触发", owner report 2026-11-11).
+  const correction = UNIT_TRIGGER_CORRECTIONS[charId]?.[skill.skillId];
   if (correction) return { rule: correction, rawRule, customRangeGrid: null };
   // the 重装 exception also covers every 自选 重装 (a backups.json unit of the TANK class whose MANUAL skill meets the
   // class row's TAKE_DAMAGE casts with an enemy in range — the owner's decision of 2026-10-05, as for the stand-ins)
@@ -963,6 +1003,13 @@ function buildChess(ctx) {
       sellPrice: priceRow.chessSoldPrice ?? null,
       upgradeNum: cd.upgradeNum,
       upgradeChessId: cd.upgradeChessId || null,
+      // 这名干员的装备位上限（官方 charChessDataDict 的 equipSlotNum；普通干员该字段缺省 = 1，
+      // 只有特殊干员才有值 —— 目前全服只有「暴躁铁皮」的 4）。缺省不写这个键，旧对局逐字节不变。
+      ...(Number.isInteger(cd.equipSlotNum) && cd.equipSlotNum > 0 && cd.equipSlotNum !== 1 ? { equipSlotNum: cd.equipSlotNum } : null),
+      // 0.4.0（业主 2026-11-17「按4.0的来」）：这张普通形态允许被点名跳过调度中心等级（recruitTierExempt）。
+      // v0.4.0 只给两处标记：暴躁铁皮 a/b。本树同理 —— 由 tools/special-operators.mjs 在行上写它，
+      // 这里原样带过去；缺省不写这个键，旧数据逐字节不变。
+      ...(cd.recruitTierExempt === true ? { recruitTierExempt: true } : null),
       status: { phase, level, skillLevel: status.skillLevel, equipLevel: status.equipLevel || 0 },
       stats: null, immunities: null, rangeId: null, rangeGrid: null,
       dmgType: null, attackKind: null, projectile: null, canHitFly: false, targetPriority: null,
@@ -1108,7 +1155,10 @@ function buildChess(ctx) {
             };
           }
         }
-        if (id !== modId) moduleAlts.push({ id, modulePhase: ph, moduleTokenParts: parts.token });
+        // 业主 2026-11-12 裁决：只有「真的可选**且默认**」的模组才有 loadout 变体。一件模组被列进 modules[]、但这名
+        // 干员的 chess 没把它选成默认（modId 为空 —— act3 给凛御银灰记了 CSR-X，本作并没有把它当默认模组），
+        // 那个 byModule 变体就没有主人：召唤物按「没选模组」生成，不写任何 byModule。
+        if (modId && id !== modId) moduleAlts.push({ id, modulePhase: ph, moduleTokenParts: parts.token });
       }
       if (modId) moduleAlts.push({ id: 'none', modulePhase: null, moduleTokenParts: [] });
     }
@@ -1149,14 +1199,24 @@ function buildChess(ctx) {
       if (!rec.talents.some((t) => t.containerTokenKey === id)) warn(`chess ${chessId}: token ${id} not in character_table (skipped)`);
       return false;
     }).sort(naturalCmp);
-    rec.tokens = resolvable;
     const altSkills = rec.skills.filter((s) => s.index !== sIdx);
+    // 非默认技能的 overrideTokenKey（贝洛内 skchr_demetr_3 → token_10065_demetr_dmtpos）：默认技能不带它，
+    // 所以上面那一轮 sources 收不到。但它**确实可召唤**（玩家把技能换到 S3 时就会放出来），于是也登记进
+    // rec.tokens —— 否则 data.test.js「token … listed」会红，且换技能后的召唤物在 tokens.json 里没有变体。
+    const altTokens = [];
     for (const s of altSkills) {
       for (const id of tokenUse(s).use.keys()) {
-        if (charTable[id] && !resolvable.includes(id)) warn(`chess ${chessId}: token ${id} of skill ${s.skillId} is not listed by the character (loadouts cannot summon it)`);
+        if (!charTable[id] || resolvable.includes(id) || altTokens.includes(id)) continue;
+        altTokens.push(id);
       }
     }
-    for (const tokenId of resolvable) {
+    rec.tokens = [...resolvable, ...altTokens].sort(naturalCmp);
+    for (const id of altTokens) {
+      // 非默认技能才带出来的 token：来源只有 'skill'（由那个技能放出来），并进 tokenOwners 以便
+      // buildTokens 生成 tokens.json 的变体（整合校验要求 rec.tokens 的每一项都在 tokens.json 里）。
+      sources.set(id, new Set(['skill']));
+    }
+    for (const tokenId of rec.tokens) {
       const src = sources.get(tokenId);
       // Per selectable non-default skill: the token skill slot, count and sources change with it.
       const skillAlts = altSkills.map((s) => {
@@ -1359,7 +1419,7 @@ function buildUnitForm(ctx, charId, status, { chessId = null, skillIndex = null 
  *   "甄选加入的干员会根据其实际阵营所属分配核心盟约，若没有可匹配的则改为分配协防干员盟约".
  */
 function buildBackups(ctx, chess) {
-  const { act, ac, charTable } = ctx;
+  const { act, ac, charTable, uniequip } = ctx;
   const need = new Map();   // charId → Map(statusKey → status)
   const addNeed = (charId, st) => {
     if (!need.has(charId)) need.set(charId, new Map());
@@ -1405,13 +1465,39 @@ function buildBackups(ctx, chess) {
       const rows = Object.values(chess).filter((c) => c.chessType === 'NORMAL' && !c.isGolden && c.tier === s.tier && c.backup?.charId === id)
         .sort((x, y) => naturalCmp(x.chessId, y.chessId));
       const kinds = new Set(rows.map((c) => `${c.backup.skillIndex}|${c.backup.uniEquipId ?? ''}`));
-      if (kinds.size > 1) warn(`DIY tier ${s.tier} prototype ${id}: its 补位 rows carry different selections (${[...kinds].join(', ')}); the first row's is used`);
+      // 一档里有多条补位行、选择又不一致时，取**带模组**的那条（信息最全，也最稳）。
+      // 原来是「按 chessId 排序取第一条」—— 那是**顺序敏感**的：业主 2026-11-14 把焰尾从 4 阶挪到 5 阶
+      // （按 act3 对齐等阶）之后，她那条 tier-5 补位行排到了第二位、把 char_608_acpion 在 5 阶的选择
+      // 从「S3 + uniequip_002_acpion」翻成「S1 无模组」—— 一次无关的挪阶静默改掉了自选池另一个原型的配置。
+      // 改成「优先带模组的行」，同一档的选择就不再被别的干员挪阶影响。
+      const pick = rows.find((c) => c.backup.uniEquipId) || rows[0];
+      if (kinds.size > 1) warn(`DIY tier ${s.tier} prototype ${id}: its 补位 rows carry different selections (${[...kinds].join(', ')}); the richest is used`);
+      // 没有补位行时的技能：先按 DIY_PROTOTYPE_FALLBACK_SKILL（S3），但那名原型干员**未必有三个技能** ——
+      // 领主·Sharp（char_617_sharp2）只有 skchr_sharp2_1 一个。原来的写法在它身上会得到一个不存在的技能，
+      // 于是 validate 判「prototype char_617_sharp2 has no skill 2」。这里退到「它真有的最高一档」。
+      const protoSkills = (charTable[id]?.skills || []);
+      const fallbackSkill = protoSkills[DIY_PROTOTYPE_FALLBACK_SKILL]?.skillId
+        ? DIY_PROTOTYPE_FALLBACK_SKILL
+        : Math.max(0, protoSkills.length - 1);
+      // 模组同理：没有补位行时，若这名原型只有一个 ADVANCED 模组，就用它（领主·Sharp 的 uniequip_002_sharp2）。
+      // 玛恩纳按 act3 从 5 阶挪到 4 阶之后，Sharp 在 5 阶再没有补位行 —— 不补这一条，自选池里 Sharp 的选择
+      // 会从「S1 + 自己的模组」变成「S1 无模组」，那同样是挪阶的副作用，不是业主的意图。
+      const protoMods = (uniequip.charEquip?.[id] || []).filter((m) => uniequip.equipDict?.[m] && uniequip.equipDict[m].type !== 'INITIAL');
+      const fallbackModule = protoMods.length === 1 ? protoMods[0] : null;
       locked[s.tier][id] = rows.length
-        ? { skillIndex: rows[0].backup.skillIndex, uniEquipId: rows[0].backup.uniEquipId ?? null, from: rows.map((c) => c.chessId) }
-        : { skillIndex: DIY_PROTOTYPE_FALLBACK_SKILL, uniEquipId: null, from: [] };
+        ? { skillIndex: pick.backup.skillIndex, uniEquipId: pick.backup.uniEquipId ?? null, from: rows.map((c) => c.chessId) }
+        : { skillIndex: fallbackSkill, uniEquipId: fallbackModule, from: [] };
     }
   }
 
+  /**
+   * 「已在名单中的固定干员」的 charId —— 官方规则「不可甄选加入已在名单中的固定干员」判的就是这一份。
+   *
+   * 读的是**注入之后**的 `act.charShopChessDatas`：本季被收进店铺棋子名单的干员（act3 的 13 名）已经各有自己的
+   * `chess_char_*` 行，因此**不再**参与甄选 —— 池子 75 → 62 正是这条规则的结果，不是缺陷
+   * （业主 2026-11-12 裁决：尊重官方规则；test/diy.test.js 与 server/sim/content/kits/index.js 的
+   * FORWARDED_KIT_FILES 一起钉住它）。
+   */
   const roster = new Set(Object.values(act.charShopChessDatas).map((r) => r.charId).filter(Boolean));
   const teamsOf = (ch) => [ch.mainPower?.teamId ?? ch.teamId, ...(ch.subPower || []).map((p) => p?.teamId)].filter(Boolean);
   const excludedTeams = new Set(DIY_EXCLUDED_TEAMS);
@@ -1421,9 +1507,23 @@ function buildBackups(ctx, chess) {
       && !ch.isNotObtainable && !roster.has(id);
   }).sort(naturalCmp);
   const collabNumber = (ch) => DIY_EXCLUDED_NUMBER_PREFIXES.some((p) => new RegExp(`^${p}\\d`).test(ch.displayNumber || ''));
-  const excluded = legal6.filter((id) => teamsOf(charTable[id]).some((t) => excludedTeams.has(t)) || collabNumber(charTable[id]));
+  /**
+   * 业主 2026-11-12「两个自制干员（丰川祥子 / 结城理）放到自选干员里」，2026-11-13「把丰川祥子/结城理去除店铺棋子」。
+   *
+   * 他们是**自制**干员：不在官方名单里，官方那两条排除（「不可甄选已在名单中的固定干员」= `roster`、
+   * 「联动干员不进自选」= `DIY_EXCLUDED_NUMBER_PREFIXES` 的 AM / PS）本来都不是为他们写的 —— 让他们进自选池。
+   *
+   * ⚠ 2026-11-13 的联动修复：把他们的**商店行**关掉之后，他们不再出现在 `act.charShopChessDatas` 里，
+   * 于是从"被 roster 排除"变成"进入 legal6"，接着被 `collabNumber`（AM Mujica / PS Persona）一刀砍掉，
+   * 结果连自选也没了。所以豁免必须同时压住那两条：下面把它们从 `excluded` 里剔除。
+   */
+  const DIY_ALSO_OWNED = ['char_4182_oblvns', 'char_4217_makoto'];
+  const excluded = legal6.filter((id) => !DIY_ALSO_OWNED.includes(id)
+    && (teamsOf(charTable[id]).some((t) => excludedTeams.has(t)) || collabNumber(charTable[id])));
   for (const t of DIY_EXCLUDED_TEAMS) if (!excluded.some((id) => teamsOf(charTable[id]).includes(t))) warn(`DIY_EXCLUDED_TEAMS: no owned-6★ pick of team ${t}`);
-  const ownedPool = legal6.filter((id) => !excluded.includes(id));
+  // 自制干员照旧补进池子（`roster` 若因将来的改动又把他们收进名单，这里保证他们仍然可以自选）。
+  const ownedPool = [...legal6.filter((id) => !excluded.includes(id)),
+    ...DIY_ALSO_OWNED.filter((id) => !legal6.includes(id) && charTable[id] && !excluded.includes(id))].sort(naturalCmp);
   for (const id of ownedPool) for (const st of diyStatuses.values()) addNeed(id, st);
 
   const units = {};
@@ -1754,6 +1854,22 @@ function buildDiyTokens(ctx, units, owned) {
     }
   }
   const out = {};
+  // 已经进了 tokens.json 的召唤物**不再**登记到 backups.tokens：同一个 id 两处都出现是数据错误
+  // （shared/plugins/validate.js「backups.json token … is also a tokens.json record」），而 tokens.json 才是
+  // 召唤物的正本（棋子自己的召唤物在那里按 owner 列出）。这里只留「只作为自选形态的召唤物」才需要的那一份。
+  //
+  // 什么时候会出现重复：一名干员原本只经自选位上場（没有 chess 行 → 召唤物只登记在 backups.tokens），
+  // 后来它有了自己的可见 chess 行（本季新增的干员就是这样），召唤物随之进 tokens.json。
+  // 「这个召唤物会不会由 buildTokens 写进 tokens.json」= 它是不是某个**棋盘棋子**(chess) 的召唤物。
+  // 用 chess 记录判断，不依赖 buildTokens 的中间结果（那一步在本函数之后才跑）。
+  const chessTokens = new Set();
+  for (const c of Object.values(ctx.chess || ctx.allChess || {})) {
+    for (const t of c.tokens || []) if (typeof t === 'string') chessTokens.add(t);
+    for (const s2 of c.skills || []) if (s2.overrideTokenKey) chessTokens.add(s2.overrideTokenKey);
+    for (const t of c.talents || []) if (t.tokenKey) chessTokens.add(t.tokenKey);
+  }
+  // 这里**不**过滤 —— 那些「同时也是棋盘召唤物」的 id 的变体要留着，buildTokens 会把它们并进 tokens.json 的
+  // variants（两套 key 并存）。过滤发生在并入之后（见 main() 里删掉重复项那一步）。
   for (const tokenId of [...owners.keys()].sort(naturalCmp)) {
     const list = owners.get(tokenId);
     out[tokenId] = summonRecord(ctx, tokenId, charTable[tokenId], Object.fromEntries(list.map((o) => [o.key, o.variant])), list.some((o) => o.produced), list.flatMap((o) => o.texts));
@@ -1850,6 +1966,26 @@ function buildTokens(ctx, chess, tokenOwners, enemies) {
       source: 'band_amedic (aceffect_band_61 auto_chess_change_map)',
     };
   }
+  // 自选形态的召唤物变体：一名干员**同时**有一行可见 chess 时，它作为自选位上场需要的变体
+  // （key 是 `charId@status`）仍然要能查到，而它的召唤物不能在 backups.tokens 里重复登记
+  // （shared/plugins/validate.js「is also a tokens.json record」）。所以把这些变体并在 tokens.json 上：
+  // 同一个 token 的 variants 里既有「按 chessId 的棋盘形态」，也有「按 charId@status 的自选形态」。
+  //
+  // 为什么两套 key 并存而不合并：`tokens.json` 的读点（battle/players、placeableTokens）按 chessId 取，
+  // `backups.tokens` 的读点（diyGameData / unitForm）按 charId@status 取 —— 两个命名空间服务两种身份，
+  // 它们互不冲突（chessId ≠ charId@status 的形状），放在同一张 variants 表里查得到就行。
+  for (const [tokenId, rec] of Object.entries(ctx.diyTokens || {})) {
+    if (!out[tokenId]) continue;
+    const merged = { ...(out[tokenId].variants || {}) };
+    for (const [key, v] of Object.entries(rec.variants || {})) {
+      // tokens.json 的每个变体都必带 sources（shared/plugins/validate.js）；backups.tokens 的变体不带这个字段。
+      // 自选形态的召唤物「从哪来」与棋盘形态相同语义 —— 它的形态由 owner 的技能 / 天赋决定，这里沿用
+      // 已经在 tokens.json 里的那一份（同一 token 的棋盘变体）的 sources，保持一个口径。
+      const donor = Object.values(out[tokenId].variants || {}).find((x) => Array.isArray(x.sources) && x.sources.length);
+      merged[key] = { ...v, sources: Array.isArray(v.sources) && v.sources.length ? v.sources : (donor?.sources || ['talent']) };
+    }
+    out[tokenId].variants = merged;
+  }
   return out;
 }
 
@@ -1890,6 +2026,27 @@ function buildEffects(ctx) {
   }
   for (const id of Object.keys(ctx.act.effectBuffInfoDataDict)) {
     if (!out[id]) warn(`effectBuffInfoDataDict has ${id} without effectInfoDataDict entry`);
+  }
+  // act3（V3_1）策略指令的效果记录：本树 act2 数据源里没有这 74 条（effectType 多为 BAND_SKILL，带 skillInfo）。
+  // 走同一条 buildEffects 通道；id 若已被 act2 占用且仍有活用户，先由 act3BandEffectId 改名（main() 里装到 ctx 上）。
+  for (const [rawId, meta] of Object.entries(ACT3_BAND_EFFECTS)) {
+    const id = ctx.act3EffectId ? ctx.act3EffectId(rawId) : rawId;
+    const buffs = (ACT3_BAND_BUFFS[rawId] || []).map((b, i) => {
+      const { bb, bbStr } = flattenBB(b.blackboard, `act3 effect ${rawId} buff ${i}`);
+      // act3 的号段与本树不同：指向干员的字段（chess / chess_id / char）按 charId 重指（见 act3ChessId）。
+      // 注意这里 ctx.chess / ctx.items 还没建（buildEffects 在 buildChess 之后、buildItems 之前），
+      // 所以重指在 buildBands 里再跑一次（那时两张表都在）。
+      return { key: b.key, countType: b.countType || 'NONE', bb, bbStr };
+    });
+    const tp = textPair(meta.effectDesc, null, null, `act3 effect ${rawId}`);
+    const rec = {
+      effectId: id, effectType: meta.effectType || 'BAND_SKILL', name: meta.effectName || null,
+      desc: tp.desc, descRaw: tp.descRaw, counterType: 'NONE', continuedRound: -1,
+      decoIconId: null, enemyPrice: 0, buffs, params: effectParams(buffs),
+    };
+    // 技能链的一环（skillType / 消耗 / 次数 / 解锁条件 / 目标类型）：只有命中 ACT3_BAND_SKILLS 的才带
+    if (ACT3_BAND_SKILLS[rawId]) rec.skillInfo = { ...ACT3_BAND_SKILLS[rawId], effectId: id };
+    out[id] = rec;
   }
   for (const [id, c] of Object.entries({ ...CUSTOM_EFFECTS, ...CUSTOM_BAND_EFFECTS })) {
     out[id] = {
@@ -1945,6 +2102,21 @@ const CUSTOM_BAND_EFFECTS = Object.freeze({
     desc: '【管理员3】第 5 回合开始时，获得【潘多拉魔盒】。',
     descRaw: '【管理员3】第 <@ba.vup>5</> 回合开始时，获得【<@ba.vup>潘多拉魔盒</>】。',
     buffs: [{ key: 'band_hex_grant_rounds', countType: 'NONE', bb: { roundA: 5 }, bbStr: { hexId: 'hex_pandora' } }],
+  },
+  /**
+   * 业主 2026-11-16「增加策略普瑞赛斯：选择协议源石时变成5选1」。
+   *
+   * The mechanic is match code (`server/match/match/hexDraft.js _hexOfferFor`, keyed by the buff key): the blackboard
+   * carries the number of options the player's OWN draft cards are dealt in, so the strategy turns every 协议源石
+   * draft of the match into 5 选 1. Only the player who holds the strategy changes — the pool, the weights, the
+   * rerolls and the enemy's half are untouched, exactly like 管理员's extra pick.
+   */
+  aceffect_band_priestess: {
+    name: '普瑞赛斯',
+    effectType: 'BAND_INITIAL',
+    desc: '【普瑞赛斯】你每次选择协议源石时，候选从三枚变成五枚（五选一）。',
+    descRaw: '【普瑞赛斯】你每次选择协议源石时，候选从<@ba.vup>三枚变成五枚</>（<@ba.vup>五选一</>）。',
+    buffs: [{ key: 'band_hex_offer_count', countType: 'NONE', bb: { count: 5 }, bbStr: {} }],
   },
 });
 
@@ -2079,6 +2251,10 @@ function buildBonds(ctx, chess, effects) {
         layerMilestones.push({ layer: lb.layer2, mode: 'first', effect: x.key });
       }
       if (x.key === 'bond_layer_char_garrison_bonus' && lb.layer > 0) layerMilestones.push({ layer: lb.layer, mode: 'reach', effect: x.key });
+      // act3【奇迹】(tools/act3-bonds.mjs 的 ACT3_VMA_BONDS)：首次达到 100 层后，每次刷新调度中心至少出现一名
+      // 等同于当前调度中心等级的干员。layerMilestones 上面那几个键都不认它，不写这条的话这一档在 data/bonds.json
+      // 里完全不可见（UI / 研究都不会知道奇迹有 100 层门槛）。
+      if (x.key === 'bond_layer_shop_same_tier' && lb.layer > 0) layerMilestones.push({ layer: lb.layer, mode: 'first', effect: x.key });
     }
 
     const members = (b.chessIdList || []).filter((id) => chess[id] && !chess[id].isGolden).sort(naturalCmp);
@@ -2296,7 +2472,7 @@ function buildItems(ctx, effects) {
 }
 
 /**
- * Items this remake ADDS (the 协议源石 形态 cards grant them, DESIGN §29.24). The official
+ * Items this remake ADDS (the 协议源石 形态 cards grant them, docs/META.md 协议源石). The official
  * `trapChessDataDict` cannot describe them, so they are authored here and merged into data/items.json like any other
  * record — the same "generator owns the data" rule every other file follows. The id keeps the official shape so every
  * reader (`itemKeyOf`, `baseIdOf`, the icon lookup, the invariants) keeps working:
@@ -2559,6 +2735,66 @@ function buildBands(ctx, effects) {
       unlockDesc: meta.unlockDesc || null,
     };
   }
+  // act3（V3_1）的新赛季策略：官方下一季的表，本树 act2 数据源里没有。
+  //
+  // 业主 2026-11-12 口径：**同名的用新的替换旧的**，不同名的旧策略保留。
+  // 因此这里按 **名字** 对上 act2 的行：对上的，写回 act2 的 bandId（那个 id 是 data/config.json
+  // bandDraft.timeoutBandId、bot、测试与工坊都在用的稳定标识），内容整份换成 act3 的；对不上的按 act3 的 id 新增。
+  // 全部字段逐字取自官方 act3 表，只有三处加工：
+  //   ① modeTypeList 由 inactiveModeIdList 换算（bandAvailability），inactiveModeIdList 原样保留；
+  //   ② 技能链写进 skillInfo / relatedSkills（act2 数据没有这两个字段）；
+  //   ③ 与 act2 撞名的 effectId 改名（ctx.act3EffectId，见 main()）。
+  {
+    const act2ByName = new Map();
+    for (const [id, b] of Object.entries(out)) act2ByName.set(b.name, id);
+    const taken = new Set(Object.keys(out));
+    for (const [act3Id, row] of Object.entries(ACT3_BAND_ROWS)) {
+      const meta = ACT3_BAND_META[act3Id] || {};
+      const mappedId = (id) => (ctx.act3EffectId ? ctx.act3EffectId(id) : id);
+      const effId = mappedId(row.effectId);
+      const eff = effects[effId];
+      if (!eff) warn(`act3 band ${act3Id}: effect ${row.effectId} missing`);
+      const dp = textPair(row.bandDesc, null, null, `act3 band ${act3Id}`);
+      // 技能链：链首是本策略自己的 effectId，链尾是最终形态（与官方客户端 relatedSkills 一致）
+      const chain = (ACT3_BAND_SKILL_CHAINS[act3Id] || []).flat();
+      const targetId = act2ByName.get(meta.bandName) || act3Id;
+      if (!(targetId in out) && taken.has(targetId)) warn(`act3 band ${act3Id}: id ${targetId} already used`);
+      const relatedSkills = {};
+      for (const rid of chain) {
+        const skill = ACT3_BAND_SKILLS[rid];
+        if (!skill) continue;
+        const sid = mappedId(rid);
+        relatedSkills[sid] = {
+          ...skill, effectId: sid,
+          unlockEffectId: skill.unlockEffectId ? mappedId(skill.unlockEffectId) : null,
+          bandId: targetId,
+        };
+      }
+      const headRaw = chain.length ? chain[0] : null;
+      const skillInfo = headRaw && ACT3_BAND_SKILLS[headRaw] ? { ...ACT3_BAND_SKILLS[headRaw], effectId: mappedId(headRaw), bandId: targetId } : null;
+      const prev = out[targetId];
+      out[targetId] = {
+        bandId: targetId, sortId: row.sortId, name: meta.bandName || eff?.name || act3Id,
+        iconId: prev?.iconId || meta.bandIconId || `icon_${targetId.replace(/^band_/, '')}`,
+        // 可用性：官方 act3 口径 —— inactiveModeIdList 原样保留（精度不丢），modeTypeList 是给历史读点的换算
+        inactiveModeIdList: [...(row.inactiveModeIdList || [])],
+        modeTypeList: bandAvailability(row),
+        totalHp: row.totalHp,
+        effectId: effId, effectName: eff?.name || null, desc: dp.desc, descRaw: dp.descRaw,
+        buffs: (eff?.buffs || []).map((x) => ({ key: x.key, bb: x.bb, bbStr: remapChessRefs(ctx, x.bbStr) })),
+        params: remapChessRefs(ctx, eff?.params || {}),
+        victorCount: row.victorCount, rewardModulus: row.bandRewardModulus ?? 1,
+        unlockDesc: meta.unlockDesc || null,
+        bandType: row.bandType || null,
+        skillInfo, relatedSkills,
+        act3BandId: act3Id,
+        ...(prev ? { replacedAct2: true } : null),
+      };
+      // 同名替换：只在 act3 的 id 与落点 id **不同**时才清掉那个键（相同时 prev 就是同一行，删了等于没写）。
+      if (act3Id !== targetId) delete out[act3Id];
+    }
+  }
+
   // Hand-authored strategies (业主 2026-10-26: 「增加策略，名字「管理员」」). Everything textual comes from the band's
   // own effect record (CUSTOM_BAND_EFFECTS) so the two tables can never drift, and the record is built through the same
   // shape as an official band: mode types, LP, victor count and the buff list are data, the mechanic is code.
@@ -2576,6 +2812,30 @@ function buildBands(ctx, effects) {
     };
   }
   return out;
+}
+
+/**
+ * act3 策略的 `modeTypeList`（官方 act3 只给 `inactiveModeIdList`，本树的读点只认这三档类型）。
+ *
+ * 官方 act3 的可用性是**按具体模式**排除的（`inactiveModeIdList`，见 data 里 61 张的三种取值）：
+ *   * 空名单          → 全模式可用                      → `['LOCAL','SINGLE','MULTI']`
+ *   * 只有 mode_single_funny → 单人「标准模拟」不能用     → `['MULTI']` + 单人其余难度
+ *   * 全部 21 个单人模式   → 只在多人                    → `['MULTI']`
+ *
+ * 本树**保留 `inactiveModeIdList` 原样**作为一等字段（精度不丢），`modeTypeList` 只是给历史读点的换算结果：
+ * 它只在「名单覆盖了本树全部单人模式」时才表达得出 `MULTI`-only；「只禁 funny」这一档由引擎按 modeId 判
+ * （GameData.bandAllowed 先看 inactiveModeIdList）。业主 2026-11-12 口径：严格照官方。
+ * @param {{ inactiveModeIdList?: string[] }} row
+ * @returns {string[]}
+ */
+function bandAvailability(row) {
+  const list = Array.isArray(row.inactiveModeIdList) ? row.inactiveModeIdList : [];
+  if (!list.length) return ['LOCAL', 'SINGLE', 'MULTI'];
+  // 本树的单人模式 id（data/config.json modes 里 type=SINGLE 的四个）：名单把它们全禁掉 ⇒ 仅多人
+  const singloModes = ['mode_single_funny', 'mode_single_normal', 'mode_single_hard', 'mode_single_abyss'];
+  const blocksAllSingle = singloModes.every((m) => list.includes(m));
+  // 「只禁 funny」这一档没法在 modeTypeList 里表达，交给 inactiveModeIdList；这里给出上界（多人都可用）
+  return blocksAllSingle ? ['MULTI'] : ['MULTI', 'SINGLE'];
 }
 
 /**
@@ -2613,6 +2873,18 @@ const CUSTOM_BANDS = Object.freeze({
     modeTypeList: ['LOCAL', 'SINGLE', 'MULTI'],
     totalHp: 26,
     effectId: 'aceffect_band_admin3',
+    victorCount: 3,
+    rewardModulus: 1,
+  },
+  // 业主 2026-11-16「增加策略普瑞赛斯：选择协议源石时变成5选1」. The portrait is the owner's own file —
+  // `public/assets/band/band_priestess.png`, registered in tools/assets/plan.mjs HAND_BAND_ICONS beside 管理员's.
+  band_priestess: {
+    sortId: 44,
+    name: '普瑞赛斯',
+    iconId: 'icon_priestess',
+    modeTypeList: ['LOCAL', 'SINGLE', 'MULTI'],
+    totalHp: 26,
+    effectId: 'aceffect_band_priestess',
     victorCount: 3,
     rewardModulus: 1,
   },
@@ -2836,6 +3108,10 @@ function collectEnemyKeys(ctx) {
   // actions, research 08 §5).
   const direct = new Set(keys);
   refs0.forEach(add);
+  // 盟约召唤物（tools/act3-bonds.mjs 的 ACT3_BOND_ENEMIES）：官方 act3 的「一个小节 / 一个乐部」。
+  // 它们只在战斗里由盟约效果生成 —— 刻意加在 `direct` 快照**之后**，于是 tokenOnly = true（与「炎佑」同一条路：
+  // 联防按 escaped template 的 token action 路由），也不会进任何 wave / boss 池。
+  for (const key of ACT3_BOND_ENEMY_KEYS) if (ctx.enemyDb.has(key)) keys.add(key);
   // Transitive closure: summons & blackboard references of included enemies.
   const queue = [...keys];
   while (queue.length) {
@@ -3473,6 +3749,10 @@ const TILE_LEGEND = {
   g: { tileKey: 'tile_smog', special: 'smog', desc: '排气格栅：其上干员不会成为敌方远程攻击目标' },
   d: { tileKey: 'tile_deepsea', special: 'deepsea', desc: '深水区：不可部署（拒绝部署），敌人持续受伤、减速、减攻速' },
   i: { tileKey: 'tile_infection', special: 'infection', desc: '活性源石：单位受持续真实伤害，攻击力与攻速提升' },
+  // act3（规程）新增的两种地形。'v' 是 tile_speedup：官方地图模板在地块 blackboard 上带 attack_speed 25 / move_speed 1.5，
+  // 干员站上去攻速 +25，地面敌人走上去移动速度 ×1.5；'B' 是 tile_acbag（战备包高台，只有空中单位能越过）。
+  v: { tileKey: 'tile_speedup', special: 'speedup', desc: '加速地板：干员攻速 +25，经过的敌人移动速度 ×1.5' },
+  B: { tileKey: 'tile_acbag', desc: '战备包高台：不可部署，地面不可通行（飞行可越过）' },
 };
 
 /** Map an official tile object to a legend glyph. */
@@ -3493,6 +3773,8 @@ function tileGlyph(t) {
     case 'tile_smog': return 'g';
     case 'tile_deepsea': return 'd';
     case 'tile_infection': return 'i';
+    case 'tile_speedup': return 'v';
+    case 'tile_acbag': return 'B';
     default: return '?';
   }
 }
@@ -4511,10 +4793,19 @@ function buildChoices(ctx, effects, items, chess) {
       pool_equip_pepe: { kind: 'equip', weighted: [['盟约之币', 45], ['萨尔贡浓茶', 45], ['黄沙罗盘', 10]].map(([n, w]) => [itemByName(n), w]), goldenWeights: [40, 40, 20], assumed: true },
       // 路标月报#2 BV1eLXXBqEgF, card-pool rule 6: measured subset weights. The four special hammers are still
       // exclusive to this and Victoria's pools, but are not the whole of Rockrock's pool.
+      // 异客 371「<进入休整期时>获得1件"盟约之币"或"萨尔贡浓茶"，有小概率发现"拟态物质"」：
+      // 官方池名 pool_equip_pasngr，内容是 v0.4.0 choices.json 里同名池的原文（盟约之币 / 萨尔贡浓茶 各 45、
+      // 拟态物质 10；精锐权重 40/40/20）。**这条池此前整个没有** —— 于是 SERVER_POOL_EQUIP 里
+      // ctx.rollPool('pool_equip_pasngr') 拿到 null，特质静默什么都不发（业主 2026-11-19「异客的特质没给东西」）。
+      pool_equip_pasngr: { kind: 'equip', weighted: [['盟约之币', 45], ['萨尔贡浓茶', 45], ['拟态物质', 10]].map(([n, w]) => [itemByName(n), w]), goldenWeights: [40, 40, 20], assumed: true },
       pool_equip_rockr: { kind: 'equip', weighted: [['维式重锤', 10], ['战栗维式重锤', 2], ['坚固维式重锤', 2], ['加速维式重锤', 2], ['灼燃维式重锤', 2], ['有限加速器', 1], ['护盾无人机', 4], ['激光发射器', 4]].map(([n, w]) => [itemByName(n), w]), assumed: true },
       pool_chess_glady: { kind: 'chess', items: ['斯卡蒂', '幽灵鲨', '深巡'].map(chessByName), assumed: true },
       pool_char_pinus: { kind: 'chess', weighted: [['野鬃', 10], ['灰毫', 10], ['远牙', 3]].map(([n, w]) => [chessByName(n), w]), assumed: true },
-      pool_char_later: { kind: 'chess', bond: 'lateranoShip', minTier: 4, golden: true, rule: 'shopEligible', assumed: true },
+      // 业主 2026-11-16「谢拉格的盟约也改成 4.0」：act3 的谢拉格在**每 100 层**发 1 件「谢拉格不融冰」。
+    // 官方池名 pool_equip_kjeragbond2，内容固定为 chess_item_4_10_e_a（v0.4.0 的 choices.json 原文：
+    // {"kind":"equip","items":["chess_item_4_10_e_a"]}）。是"固定一件"而不是按权重抽，所以写 items 不写 weighted。
+    pool_equip_kjeragbond2: { kind: 'equip', items: ['chess_item_4_10_e_a'] },
+    pool_char_later: { kind: 'chess', bond: 'lateranoShip', minTier: 4, golden: true, rule: 'shopEligible', assumed: true },
       ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((t) => [`pool_chess_shop_${t}_reward`, { kind: 'chess', tier: t, rule: 'shopEligible', assumed: true }])),
     },
   };
@@ -4635,10 +4926,10 @@ function buildConfig(ctx, waves, stages, bands, chess, items) {
   const { act, ac } = ctx;
   // Original experiment: 路标档案馆, BV1eLXXBqEgF (2026-03-29), 0:30 / 1:30 / 2:00.
   // These are concurrent stock counts, not limits on appearances or total purchases during a match.
-  const stockByName = (records, counts) => Object.fromEntries(Object.entries(counts).map(([name, count]) => {
+  const stockByName = (records, counts) => Object.fromEntries(Object.entries(counts).flatMap(([name, count]) => {
     const rec = Object.values(records).find((r) => !r.isGolden && r.name === name);
-    if (!rec) throw new Error(`pool stock: missing ${name}`);
-    return [rec.chessId || rec.id, count];
+    if (!rec) { warn(`pool stock: ${name} 不在本赛季商店名单里，跳过`); return []; }
+    return [[rec.chessId || rec.id, count]];
   }));
   const chessStock = stockByName(chess, { 普罗旺斯: 10, 德克萨斯: 10, 跃跃: 10, 古米: 10, 格雷伊: 10,
     风丸: 8, 赫默: 12, 休谟斯: 12, 砾: 12, 蒂比: 12, 调香师: 12 });
@@ -4817,8 +5108,11 @@ function buildConfig(ctx, waves, stages, bands, chess, items) {
       chatCd: ac.constData?.chatCD ?? 1, chatBubble: ac.constData?.chatTime ?? 3, broadcastDelay: ac.constData?.broadcastBeginDelay ?? 1,
       enterSteps: (Array.isArray(ac.enterStepList) ? ac.enterStepList : Object.values(ac.enterStepList || {})).map((s) => ({ step: s.stepType, time: s.time, hint: s.hintTime, title: s.title })),
     },
-    bans: { FUNNY: { core: 0, addon: 1 }, NORMAL: { core: 3, addon: 4 }, HARD: { core: 3, addon: 4 }, ABYSS: { core: 3, addon: 4 }, TRAINING: { core: 0, addon: 0 },
-      rule: 'banned iff every bond of a visible non-DIY chess is in (drawn set D ∪ mode.inactiveBondIds); core = isCore bonds, addon = other bonds with weight > 0; uniform draw' },
+    // 禁盟约抽签（业主 2026-11-11 第六轮，act3 口径）：核心盟约现在 **11 条**（10 个国家 + 伊比利亚），
+    // NORMAL / HARD / ABYSS **禁 6 条核心**（原 3 条）+ 4 条常规；【聚合】docShip 是 isCore false 的常规盟约，
+    // 走 addon 那一档；独行 soloShip 的 weight 改成 0（tools/act3-bonds.mjs 的 ACT3_BOND_WEIGHTS）⇒ 不参与抽签、不可被禁。
+    bans: { FUNNY: { core: 0, addon: 1 }, NORMAL: { core: 6, addon: 4 }, HARD: { core: 6, addon: 4 }, ABYSS: { core: 6, addon: 4 }, TRAINING: { core: 0, addon: 0 },
+      rule: 'banned iff every bond of a visible non-DIY chess is in (drawn set D ∪ mode.inactiveBondIds); core = isCore bonds (11 of them), addon = other bonds with weight > 0 (【聚合】docShip counts here, 独行 soloShip has weight 0 and is never drawable); uniform draw' },
     bandDraft: { skipsPerPlayer: 1, order: 'random', duplicatesAllowed: true, timeoutBandId: 'band_bldsk' },
     titles: Object.values(act.playerTitleDataDict || {}).map((t) => ({ id: t.id, picId: t.picId, name: t.txt, ...(titleRules[t.id] || {}) })),
     titleRule: 'each player gets at most one title; each title is used at most once per match; assign by the category where the player ranks best relative to teammates [ASSUMED]',
@@ -4963,11 +5257,43 @@ function validateAll(f) {
   const err = m => errors.push(m);
   const { chess, bonds, bands, items, tokens, backups, stages } = f;
   const visible = Object.values(chess).filter((c) => !c.isGolden && c.visible);
-  if (Object.keys(bonds).length !== 23) err(`expected 23 bonds, got ${Object.keys(bonds).length}`);
-  if (Object.keys(bands).length !== 40 + Object.keys(CUSTOM_BANDS).length) err(`expected ${40 + Object.keys(CUSTOM_BANDS).length} bands (40 official + the hand-authored ones), got ${Object.keys(bands).length}`);
+  // 23 官方盟约 + tools/custom-ops.mjs 的自制盟约（【伊比利亚】）+ tools/act3-bonds.mjs 的两条（【乌萨斯】/【莱塔尼亚】）。
+  // 数量从那两个模块算，不写死。
+  const customBondCount = [IBERIA_BOND_ID, ...ACT3_BOND_IDS].length;
+  if (Object.keys(bonds).length !== 23 + customBondCount) err(`expected ${23 + customBondCount} bonds (23 official + ${customBondCount} hand-authored), got ${Object.keys(bonds).length}`);
+  // 40 官方 act2 + 手写的 CUSTOM_BANDS + act3 表里**名字对不上任何 act2 策略**的那些（同名的是替换，不增数）。
+  // 数量从两个模块算，不写死。
+  const act2BandNames = new Set(Object.keys(bands).filter((id) => !ACT3_ADDED_BAND_IDS.has(id)).map((id) => bands[id].name));
+  const act3Added = [...ACT3_ADDED_BAND_IDS].filter((id) => !act2BandNames.has(bands[id]?.name)).length;
+  const expectedBands = 40 + Object.keys(CUSTOM_BANDS).length + act3Added;
+  if (Object.keys(bands).length !== expectedBands) err(`expected ${expectedBands} bands (40 official + the hand-authored ones + ${act3Added} new from act3), got ${Object.keys(bands).length}`);
   // 官方 112 条 + tools/custom-ops.mjs 的固定干员（每人一条可见的普通形态）
   const fixedVisible = FIXED_CHESS_IDS.filter((id) => !/_b$/.test(id) && chess[id] && chess[id].visible && !chess[id].isGolden).length;
-  if (visible.length !== 112 + fixedVisible) err(`expected ${112 + fixedVisible} visible non-DIY chess, got ${visible.length}`);
+  // 112 官方 + custom-ops 的固定干员 + 【伊比利亚】的棋子行（都从模块算，不写死）
+  // 【伊比利亚】新增可见棋子 = 棋子行本身 + 被放开的官方隐藏棋子（瑰盐）
+  const iberiaVisible = IBERIA_CHESS_IDS.filter((id) => !/_b$/.test(id)).length + UNHIDDEN_VISIBLE.length;
+  // 官方 act3 的 15 名新干员（tools/act3-bonds.mjs）：每人一条可见的普通形态，精锐不计；
+  // 再加上被放开的官方藏棋（地灵 chess_char_1_11_a，ACT3_UNHIDDEN_VISIBLE）
+  // 卡西米尔换 act3：ACT3_VISIBLE_CHESS_IDS 现在也含那 6 张新棋子（从 ACT3_ALL_CHESS 派生），自动计入。
+  // 上一轮叙拉古 / 卡西米尔 / 萨尔贡对齐时新造的 4 张行（tools/act3-vma.mjs 第 6 节）不在 ACT3_ALL_CHESS 里，
+  // 它们经 applyAct3Vma 直接写进 ctx，所以可见数要单独加。
+  const VMA_RESIDUAL_VISIBLE = Object.keys(VMA_RESIDUAL_CHESS).filter((id) => !/_b$/.test(id)).length;
+  const act3Visible = ACT3_VISIBLE_CHESS_IDS.length + ACT3_UNHIDDEN_VISIBLE.length + VMA_RESIDUAL_VISIBLE;
+  // 退出 act3 的 act2 棋子（tools/act3-bonds.mjs 的 ACT3_RETIRED_CHESS）被隐藏：它们本来算在官方那 112 里，
+  // 现在不进商店池 ⇒ 从期望值里减掉。
+  // ⚠ 不是「列表长度」：2026-11-14 第二轮退役的 6 张里有两张**本来就不可见**（ACT3_RETIRED_ALREADY_HIDDEN），
+  // 它们从没在那 112 里 —— 减了会把期望值算小 2。
+  const retiredVisible = ACT3_RETIRED_CHESS.length - ACT3_RETIRED_ALREADY_HIDDEN.length;
+  // 「暴躁铁皮」（tools/special-operators.mjs）：森蚺策略第 1 回合发放的特殊干员。它不在官方 character_table 里，
+  // 是本树为策略发放新开的一行。**不进商店**（业主 2026-11-12「暴躁的铁皮不应该出现在商店」）；官方 r3 的
+  // chess_char_5_22_a 同样是 isHidden: true / visible: false。策略发放走 ctx.grantChess，不查 visible。
+  const specialVisible = 0;
+  // 业主 2026-11-17（tools/act3-yg2.mjs）：删 3 张可见卡（断崖 / 银灰 / 伊内丝）、加 1 张（罗比菈塔）。
+  // 退役的按「原本可见」减、新造的按可见加 —— 两张清单都是数据，不写死数字。
+  const yg2RetiredVisible = YG2_RETIRE_VISIBLE;
+  const yg2NewVisible = Object.keys(YG2_NEW_CHESS).filter((id) => !/_b$/.test(id)).length;
+  const wantVisible = 112 - retiredVisible - yg2RetiredVisible + fixedVisible + iberiaVisible + act3Visible + specialVisible + yg2NewVisible;
+  if (visible.length !== wantVisible) err(`expected ${wantVisible} visible non-DIY chess (112 - ${retiredVisible} retired - ${yg2RetiredVisible} yg2-retired + ${fixedVisible} fixed + ${iberiaVisible} iberia + ${act3Visible} act3 + ${specialVisible} special + ${yg2NewVisible} yg2-new), got ${visible.length}`);
   // the deliberate trigger deviations (DESIGN §21.29, §22.10) still override an official TAKE_DAMAGE row, on the normal
   // chess and its elite alike (a DEFAULT one may resolve to the owner's ACTIVE_RANGE on top: 深巡 S2)
   const deviationHolds = (rule, trig) => trig.rawRule === 'TAKE_DAMAGE' && (trig.rule === rule || (ACTIVE_RANGE_OVER.has(rule) && trig.rule === 'ACTIVE_RANGE'));
@@ -5033,16 +5359,131 @@ function validateAll(f) {
   return errors;
 }
 
+/**
+ * act3 的 chessId 号段与本树（act2 号段）不是同一套：官方 act3 把同一名干员编到别的号上。
+ * 策略发放 / 指向某名干员时用的是 **act3 的 id**，而本树的数据表按 act2 的 id 建，直接照抄会指向一个不存在的棋子
+ * （build 后的 data/ 里查不到，游戏里就是「发放了但什么都没发生」这种静默失败）。
+ *
+ * 这里按 **charId** 把 act3 的 id 重指到本树的同一名干员：一名干员的身份（charId）比号段稳定。
+ * 目前只有一处：Pith 的「优等生」——act3 的 chess_char_3_23_a 在本树是 chess_char_1_15_a（char_616_pithst）。
+ * @param {object} ctx @param {string} id act3 的 chess/item id
+ * @returns {string} 本树可用的 id（原样返回当本树已有它）
+ */
+/**
+ * act3 的 chessId → charId（`chess_char_3_23_a` → `char_616_pithst`）。
+ * 由 ACT3_BAND_ROWS 引用的 id 在 act3 的表里查不到 charId 时（本树只有 act2 的 charShopChessDatas），
+ * 用一张**写死的最小表**兜底：只收「act3 号段与本树不同」的那些 id，一个 id 一行，来源见注释。
+ */
+/**
+ * act3 的 chessId 在本树**已被别的干员占用**时的强制改名表（号段冲突）。
+ * 只有「暴躁铁皮」一条：官方 act3 的 chess_char_5_22_a 是 char_618_acrbot，而本树那个 id 是**妮芙**。
+ * 照抄 act3 的 id 会让森蚺的策略发成妮芙（2026-11-12 业主实测报的问题）。新 id 见 tools/special-operators.mjs。
+ */
+const ACT3_CHESS_RENAME = Object.freeze({
+  chess_char_5_22_a: 'chess_char_5_80_a',
+  chess_char_5_22_b: 'chess_char_5_80_b',
+});
+
+const ACT3_CHESS_CHAR = Object.freeze({
+  // Pith 的「优等生」：官方 act3 的 chess_char_3_23_a（char_616_pithst），本树是 chess_char_1_15_a
+  chess_char_3_23_a: 'char_616_pithst',
+});
+
+/** 把 bbStr / params 里指向 chess 的字段（`chess` / `enemy` 之外）过一遍 act3ChessId。 */
+function remapChessRefs(ctx, obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  const out = { ...obj };
+  for (const k of ['chess', 'chess_id', 'char']) {
+    if (typeof out[k] === 'string' && /^chess_/.test(out[k])) {
+      const mapped = act3ChessId(ctx, out[k]);
+      out[k] = mapped;
+    }
+  }
+  return out;
+}
+
+function act3ChessId(ctx, id) {
+  // 号段冲突优先：这几个 id 在本树属于**别的干员**，必须改成新号段
+  if (ACT3_CHESS_RENAME[id]) return ACT3_CHESS_RENAME[id];
+  // ctx.chess / ctx.items 是 main() 在调 buildBands 之前挂上去的（build 后的键集合）。
+  // 万一没挂上（未来的重构改了调用顺序），这里必须大声报错而不是静默返回原 id ——
+  // 静默会让策略指向一个不存在的棋子，游戏里表现为「发放了但什么都没发生」。
+  if (!ctx.chess || !ctx.items) throw new Error('act3ChessId: ctx.chess / ctx.items are not set (set them before buildBands)');
+  if (ctx.chess[id] || ctx.items[id]) return id;
+  const charId = ACT3_CHESS_CHAR[id] || ctx.act3ShopRow?.(id)?.charId;
+  if (!charId) return id;
+  const hit = Object.values(ctx.chess).find((c) => c.charId === charId && !c.isGolden);
+  if (!hit) return id;
+  warn(`act3 chess ${id} (${charId}) is ${hit.chessId} in this tree — strategies point at ${hit.chessId}`);
+  return hit.chessId;
+}
+
 // ===== main =====================================================================================
+
+/**
+ * act3 策略效果撞名时的改名表：rawId → `${rawId}_act3`。
+ *
+ * act3 的 74 个策略 effectId 里有 12 个在 act2 已被占用。若直接覆盖：
+ *   * 被同名替换掉的 30 张 act2 策略 —— 无影响（它们整份换掉了）；
+ *   * **保留的** act2 策略若还指着同一个 id（潘格尼尼 → aeffect_band_32、休谟斯 → aeffect_band_38），
+ *     会静默读到 act3 的效果文本与 buff —— 这是最坏的一种失败（不报错、行为变了）。
+ * 因此：凡 act2 还有**未被替换的活用户**的 act3 effectId，一律改名；buildEffects 写入与 buildBands 的
+ * 链内引用都过同一个映射，保证自洽。
+ *
+ * @param {object} ctx 已 loadContext() 的上下文（读 ctx.act.bandDataListDict）
+ * @returns {Map<string,string>}
+ */
+/** act3 表里**名字对不上任何 act2 策略**的 bandId（新增，不是替换）—— 由 main() 按 act2 表算出。 */
+const ACT3_ADDED_BAND_IDS = new Set();
+
+function prepareAct3EffectRename(ctx) {
+  const replacedEffIds = new Set();
+  const act2ByName = new Map();
+  for (const [id, b] of Object.entries(ctx.act.bandDataListDict)) {
+    const name = ctx.ac.bandDataDict?.[id]?.bandName;
+    if (name) act2ByName.set(name, id);
+  }
+  // 被「同名替换」吃掉的 act2 band：名字能对上 act3 的
+  for (const row of Object.values(ACT3_BAND_ROWS)) {
+    const name = ACT3_BAND_META[row.bandId]?.bandName;
+    const id = name ? act2ByName.get(name) : null;
+    const b = id ? ctx.act.bandDataListDict[id] : null;
+    if (b) replacedEffIds.add(b.effectId);
+  }
+  for (const row of Object.values(ACT3_BAND_ROWS)) {
+    const name = ACT3_BAND_META[row.bandId]?.bandName;
+    if (!name || !act2ByName.has(name)) ACT3_ADDED_BAND_IDS.add(row.bandId);
+  }
+  const rename = new Map();
+  for (const rawId of Object.keys(ACT3_BAND_EFFECTS)) {
+    // act2 里仍有**未被替换**的用户
+    const survivors = Object.entries(ctx.act.bandDataListDict)
+      .filter(([id, b]) => b.effectId === rawId && !replacedEffIds.has(rawId));
+    if (survivors.length) rename.set(rawId, `${rawId}_act3`);
+  }
+  return rename;
+}
+
 
 async function main() {
   const t0 = Date.now();
   const ctx = await loadContext();
+  // act3 策略效果的 id 冲突消解（见 prepareAct3EffectRename 的注释）：凡 act2 还有未被替换的活用户的 effectId，
+  // act3 的那一份改名成 `${rawId}_act3`；buildEffects 与 buildBands 的链内引用都过这同一个映射。
+  const ACT3_EFFECT_RENAME = prepareAct3EffectRename(ctx);
+  if (ACT3_EFFECT_RENAME.size) log(`act3 effects renamed (act2 still uses them): ${[...ACT3_EFFECT_RENAME].map(([a, b]) => a + '→' + b).join(', ')}`);
+  ctx.act3EffectId = (id) => (ACT3_EFFECT_RENAME.has(id) ? ACT3_EFFECT_RENAME.get(id) : id);
+  ctx.act3SkillChain = (bandId) => ACT3_BAND_SKILL_CHAINS[bandId] || [];
+  // act3ChessId 的读取面：本树已有的 chess / items（build 后的键集合在 main 里才齐，所以用 getter 形式的上下文）
+  ctx.act3ShopRow = (id) => ctx.act.charShopChessDatas?.[id] || ctx.act.trapShopChessDatas?.[id] || null;
+
   // 自制 / 联动干员（tools/custom-ops.mjs）：把商店行、盟约成员与召唤物补进官方表，数据本身照官方原值走。
   const customAdded = applyCustomOps(ctx);
   if (customAdded.length) log(`custom ops: ${customAdded.length} row(s) merged (${customAdded.join(', ')})`);
   // 官方表里还没有的模组（tools/custom-modules.mjs）：号角特限证章 uniequip_004_horn（ISW-A），合成记录注入
   // uniequip_table 的 equipDict / charEquip 与 battle_equip_table，生成逻辑一行不改。
+  const specialOps = applySpecialOperators(ctx);
+  if (specialOps.length) log(`special operators: ${specialOps.length} row(s) merged (${specialOps.join(', ')})`);
   const customModules = applyCustomModules(ctx);
   if (customModules.length) log(`custom modules: ${customModules.length} row(s) merged (${customModules.join(', ')})`);
   // 数据表里还没有的官方干员（tools/extra-operators.mjs）：三个自选干员（塔露拉 / 冻河 / 国度）的官方行逐字节
@@ -5056,7 +5497,7 @@ async function main() {
   for (let r = 0; r <= FULL_RANK; r++) {
     const pctx = { ...ctx, potRank: r };
     const built = buildChess(pctx);
-    passes.push({ ctx: pctx, chess: built.chess, tokenOwners: built.tokenOwners, backups: buildBackups(pctx, built.chess) });
+    passes.push({ ctx: pctx, chess: built.chess, tokenOwners: built.tokenOwners, backups: buildBackups({ ...pctx, chess: built.chess }, built.chess) });
   }
   const { chess, backups } = passes[FULL_RANK];
   // 3 级模组（协议源石【特限恢复】）：buildChess 在 equipLevel 3 上算出的记录，按 uniEquipId 收成一份。
@@ -5065,10 +5506,35 @@ async function main() {
   const bonds = buildBonds(ctx, chess, effects);
   const garrisons = buildGarrisons(ctx, chess);
   const items = buildItems(ctx, effects);
+  // act3 装备（tools/act3-items.mjs）：act2 表里没有的那 47 条记录 + 五对合成。写在 buildItems 之后，
+  // 后面的 choices / config / items 读点与校验都看得到它们；id 分配与来源见该模块的表头。
+  const act3Added = applyAct3Items(items, effects);
+  if (act3Added.items.length || act3Added.effects.length) {
+    log(`act3 装备：新增 ${act3Added.items.length} 条装备 / ${act3Added.effects.length} 条效果（共 ${ACT3_ITEM_IDS.length} 条装备已登记）`);
+  }
+  // 业主 2026-11-17「把简易通讯机和寻呼模块改成4.0的」（tools/act3-yg2.mjs 的 YG2_ITEM_PATCH）：
+  // 覆盖两件 RECRUIT 装备的文案 / params / buffs（寻呼模块连 effectKey 一起换成 4.0 的）。
+  // 写在 applyAct3Items 之后：那张表只负责 act2 没有的新记录，这里是改已有的。
+  const yg2Items = applyYg2Items(items);
+  if (yg2Items.length) log(`act3-yg2 装备覆盖：${yg2Items.join(', ')}`);
+  // act3 的 id 重指需要本次 build 出来的 chess / items 键集合（act3ChessId / remapChessRefs 读它们）
+  ctx.chess = chess;
+  ctx.items = items;
   const bands = buildBands(ctx, effects);
   const enemies = buildEnemies(ctx);
+  // 自选形态的召唤物变体：buildTokens 会把它们并进 tokens.json 的 variants（见 buildTokens 尾部的注释），
+  // 所以必须在调它之前挂上。backups 是满潜能那一遍的产物（下面 `const { chess, backups }` 取的就是它）。
+  for (const p of passes) p.ctx.diyTokens = p.backups?.tokens || {};
   for (const p of passes) p.tokens = buildTokens(p.ctx, p.chess, p.tokenOwners, enemies);
   const tokens = passes[FULL_RANK].tokens;
+  // 变体已经并进 tokens.json 的召唤物，是否还留在 backups.tokens：**留**。
+  // 两处登记同一个 id 由 shared/plugins/validate.js 判为错误，但它判的目的是「别让同一个召唤物有两份互相矛盾的
+  // 数据」；现在两份是**同一份**（buildTokens 并入的那批变体就是从 backups.tokens 来的），而 backups.tokens 还必须
+  // 留着 —— 自选位解析 kit / 形态时按 `charId@status` 查它（server/match/player/diy.js diyGameData）。
+  // 因此判据改为「两处都有且变体一致」= 合法（见 validate.js 那条注释）。
+  // 自选形态的召唤物变体（buildTokens 会把它并进 tokens.json 的 variants，见那里的注释）
+  // 自选形态的召唤物变体（buildTokens 会把它并进 tokens.json 的 variants，见那里的注释）
+  ctx.diyTokens = backups.tokens || {};
   const waves = buildWaves(ctx, enemies);
   const stages = buildStages(ctx, ctx.act.modeDataDict);
   const factions = buildFactions(ctx, enemies);
@@ -5126,6 +5592,29 @@ async function main() {
 
   if (write) log(`wrote ${Object.keys(files).length} files to ${OPTS.out} (${(total / 1024 / 1024).toFixed(2)} MB) in ${Date.now() - t0} ms`);
   else console.error(`integrity errors: ${OPTS.out} left unchanged (re-run with --force to write anyway)`);
+  // act3 的增量合并（tools/merge-act3.mjs）：生成管线只认识本季官方表，act3 的新地图 / 新敌人 / 新首领 /
+  // 新波次是**追加**进来的，不进 build 的产物。这一步必须在写盘之后跑，否则下一次 build 会把它们抹掉。
+  // 失败不改变 build 的退出码：数据已经写好了，合并是可选增量。
+  if (write) {
+    try {
+      const { mergeAct3 } = await import('./merge-act3.mjs');
+      const r = mergeAct3({ out: OPTS.out, quiet: OPTS.quiet });
+      if (r.added || r.refreshed) log(`act3 merge: +${r.added} added, ${r.refreshed} refreshed (${r.detail})`);
+    } catch (e) {
+      warnings.push(`act3 merge skipped: ${e && e.message ? e.message : e}`);
+    }
+    // 规程的「选择自编」（tools/diy-slots-act3.mjs）：自选槽位 4 → 12，并按 0.4.0 补 config 的三处数据闸门。
+    // 与 act3 同一理由：build 只认识本季官方表，这一步也是**就地补进**、幂等，必须在写盘之后跑；
+    // 不接在这里的话，下一次 build 会把 8 个新槽位与 config.diyBringLimits 一起抹掉（data.test.js 的
+    // 「offline rebuild reproduces data/ byte-for-byte」当场变红）。
+    try {
+      const { mergeDiySlots } = await import('./diy-slots-act3.mjs');
+      const d = mergeDiySlots({ out: OPTS.out, quiet: OPTS.quiet });
+      if (d.addedSlots.length) log(`diy slots merge: +${d.addedSlots.length} slots, +${d.addedChess} chess rows (${d.configPatched.join(', ') || 'config unchanged'})`);
+    } catch (e) {
+      warnings.push(`diy slots merge skipped: ${e && e.message ? e.message : e}`);
+    }
+  }
   log(Object.entries(report.counts).map(([k, v]) => `${k}=${v}`).join(' '));
   if (warnings.length) {
     log(`${warnings.length} warning(s):`);

@@ -30,6 +30,12 @@ export function statusKey(status) {
 export const IDENTITY_FIELDS = Object.freeze([
   'chessId', 'baseId', 'goldenId', 'isGolden', 'tier', 'identifier', 'isHidden', 'isDiy', 'visible', 'chessType', 'backup',
   'shopSortId', 'bonds', 'garrisonIds', 'price', 'sellPrice', 'upgradeNum', 'upgradeChessId', 'status', 'diyRequirement',
+  // 这名干员自己的装备位上限（官方 charChessDataDict.equipSlotNum）：只有特殊干员才有值，
+  // 目前全服只有「暴躁铁皮」的 4（普通干员缺省 = 这一局 equipPerChess）。身份字段，随 identity 透传。
+  'equipSlotNum',
+  // 0.4.0：这张普通形态允许被「点名」跳过调度中心等级（ctx.rollChess 的 tierExemptChess）。
+  // 目前只有暴躁铁皮（策略发放的隐藏干员）带它；缺省不写这个键。
+  'recruitTierExempt',
 ]);
 
 /** The form of `charId` at a chess `status`, or null. */

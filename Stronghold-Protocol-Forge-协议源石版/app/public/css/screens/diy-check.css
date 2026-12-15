@@ -1,0 +1,70 @@
+/* 选择自编 — 一屏**一列**的名册列表（借用 briefing 的 chrome，布局不复用）。
+
+   为什么不用 briefing.css 的 .brief__main：那是「确认本局信息」的两栏网格（grid-template-columns: 6.2rem 1fr），
+   本屏只有一条列表，套上去会变成「说明文字占第 1 栏、5 阶挤进第 2 栏、6 阶落到第 2 行」，而 .screen 是
+   overflow: hidden —— 第 2 行整排被页脚压掉，玩家看到的就是「干员显示不全」。本屏于是用自己的 .diy-check__main：
+   单列、自己滚动、底部留出页脚的高度。 */
+
+.diy-check__main {
+  position: relative; z-index: 1;
+  flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: .14rem;
+  padding: .24rem .5rem .34rem .56rem;
+  scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .28) transparent;
+}
+.diy-check__main > * { flex: none; }
+
+.diy-check__lead, .diy-check__empty, .diy-check__hint {
+  margin: 0;
+  color: #c9d4d2;
+  font-size: calc(.28 * var(--t));
+  line-height: 1.45;
+}
+.diy-check__lead { margin: 0 0 .06rem; }
+.diy-check__empty { color: #8d9996; }
+.diy-check__tier { margin: 0; }
+.diy-check__tierhead {
+  display: flex; align-items: center; gap: .16rem;
+  margin: 0 0 .18rem; font-size: calc(.26 * var(--t)); color: #e6eaea;
+}
+/* 计数跟着「阶」走，不贴到整栏最右：卡片是按固定尺码左对齐的，auto 会把 2/2 甩到离卡片一整屏远的地方。 */
+.diy-check__count { margin-left: .2rem; color: var(--mint-400, #59f4ca); font-size: calc(.3 * var(--t)); }
+/* 卡片尺码：1.15rem 跟着设计根（2560×1440 时 1rem=133px → 153px），128px 是手机地板；
+   上限 1.9rem 封顶，别让 6 阶那两张卡被 1fr 拉成一屏宽。CSS Grid 规定 minmax 的 max < min 时退回 min，
+   所以 1280 宽的窗口里 track 就等于 128~153px 这一段。 */
+.diy-check__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(1.15rem, 128px), 1.9rem));
+  justify-content: start;
+  gap: max(.08rem, 8px);
+}
+.diy-check__card {
+  display: flex; flex-direction: column; align-items: flex-start; gap: .08rem;
+  min-width: 0; padding: .16rem; text-align: left;
+  background: rgba(8, 14, 14, .72);
+  border: 1px solid rgba(255, 255, 255, .14);
+  color: inherit; cursor: pointer;
+}
+.diy-check__card.is-on { outline: 2px solid var(--mint-400, #59f4ca); outline-offset: 1px; }
+.diy-check__card.is-banned {
+  filter: grayscale(1);
+  opacity: .45;
+  pointer-events: none;
+  cursor: default;
+}
+.diy-check__art { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; background: rgba(0, 0, 0, .35); }
+.diy-check__art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.diy-check__name {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: calc(.26 * var(--t));
+}
+.diy-check__bonds { display: flex; flex-wrap: wrap; gap: .06rem; min-height: .28rem; }
+.diy-check__why { color: #d7c27a; font-size: calc(.2 * var(--t)); line-height: 1.3; }
+.diy-check .brief__foot { flex-wrap: wrap; }
+.diy-check__hint { flex: 1 1 12rem; margin-right: auto; pointer-events: none; }
+
+/* 手机：页脚按钮各占一半，别把「确认编队」挤成一列字 */
+@media (max-width: 900px) {
+  .diy-check__main { padding: .2rem .3rem .3rem .36rem; }
+  .diy-check .brief__foot { gap: .16rem; }
+}

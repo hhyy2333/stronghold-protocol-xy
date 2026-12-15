@@ -26,6 +26,13 @@ import { bossPoolHp } from './finalAssault.js';
 export const BREAK_LIMIT_HEX_ID = 'hex_break_limit';
 
 /**
+ * 【圣佑】的卡 id (`data/hextech.json` 的 `hex_laterano_sanctuary`，效果 `effect.lateranoSanctuary`)。
+ * 战斗半边在 `server/sim/content/hexcards/stone_kjerag_laterano.js`；对局级累计的两处读写
+ * (`sanctuaryAmmoTotalOf` / `bankSanctuaryAmmo`) 读的是同一个 id。
+ */
+export const SANCTUARY_HEX_ID = 'hex_laterano_sanctuary';
+
+/**
  * 潘多拉魔盒 的卡 id（`data/hextech.json` 的 `hex_pandora`，效果 `effect.onPick = { pandora: true }`）。
  *
  * 替换逻辑本身在 `server/match/effectsMeta.js makeCtx().replaceHexes`（它要重入 applyHex，只能住在对局层），
@@ -164,6 +171,46 @@ export function bankIndomEmber(ps, pp) {
 }
 
 /**
+ * 【圣佑】(hex_laterano_sanctuary) 的「本场战斗累计统计【拉特兰】干员消耗的子弹量」—— 2026-11-06 业主裁定改成
+ * **对局级**累计（跨战斗不清零，照 不屈余烬 的 indomEmber 同一条通道：`battleInput` 带进战斗、战斗结束写回战报）。
+ *
+ * 卡面原文（2026-11-06 改口径后）："本局累计统计【拉特兰】干员消耗的子弹量，每 3 秒对场上随机一名敌人进行一次
+ * 狙击，造成累计子弹量 ×325 的物理伤害。"
+ *
+ * 计数器键（玩家 scope、持久 —— `ps.counters`，与灵魂炸弹的治疗量、圣佑的狙击伤害同一个位置）。
+ */
+const SANCTUARY_AMMO_COUNTER = 'hex:hex_laterano_sanctuary:ammo';
+
+/**
+ * 一个玩家本局累计消耗掉的子弹量（圣佑狙击的「累计子弹量」），没累计过就是 0。
+ * 由 `battleInput` 读、写进 `PlayerBattleInput.hexAmmoTotal`；战斗半边（hexcards/stone_kjerag_laterano.js）
+ * 从那里起算，并把打完之后的**新总数**写回 `perPlayer[pid].hexAmmoTotal`，`_addCumStats` 再 SET 回这里。
+ * @param {any} ps
+ * @returns {number}
+ */
+export function sanctuaryAmmoTotalOf(ps) {
+  if (!ps || !ps.counters || typeof ps.counters !== 'object') return 0;
+  const v = Number(ps.counters[SANCTUARY_AMMO_COUNTER]);
+  return Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0;
+}
+
+/**
+ * 记下这一场结束时该玩家的本局累计子弹量。SET 而不是加：战斗是从 `battleInput` 带来的那个数起算的，
+ * 所以同一份战报折两次也无害（`indomEmber` 的同一条理由）。只认拥有这张卡的玩家，且只认非负整数。
+ * @param {any} ps @param {{ hexAmmoTotal?: any } | null} pp the player's BattleResult.perPlayer entry
+ * @returns {boolean} whether anything was banked
+ */
+export function bankSanctuaryAmmo(ps, pp) {
+  if (!ps || !ps.counters || !pp || typeof pp !== 'object') return false;
+  if (!ownsHex(ps, SANCTUARY_HEX_ID)) return false;
+  const raw = Number(pp.hexAmmoTotal);
+  if (!Number.isFinite(raw) || raw < 0) return false;
+  ps.counters[SANCTUARY_AMMO_COUNTER] = Math.trunc(raw);
+  if (typeof ps.dirty === 'function') ps.dirty();
+  return true;
+}
+
+/**
  * Merge two item pieces' `state` maps (锻炉's 百变 keeps the effects — and the state — of both components). Same key on
  * both sides: numeric fields add up (万物归虚's layers accumulate), anything else takes the second one.
  * @param {object|null} a @param {object|null} b @returns {object|null}
@@ -210,6 +257,8 @@ export function applyForgeFusion(ps, piece = null) {
   const itemId = spec && typeof spec.itemId === 'string' && spec.itemId ? spec.itemId : FORGE_ITEM_ID;
   const list = piece ? [piece] : [
     ...(ps.board ? ps.board.values() : []), ...(ps.hand || []), ...(ps.temp || []),
+    // act3（业主 2026-11-11）：装备住 itemBench / itemTemp，百变的合成候选也要看那边
+    ...(typeof ps.itemPieces === 'function' ? ps.itemPieces() : []),
   ];
   // 业主 2026-10-31「如果百变里面的装备能被进阶就自动进阶」：the components inside a 百变 are advanced to their golden form
   // when one exists (维多利亚的锤子常在被合成时还没升级). Applied at fusion time AND retroactively to every 百变 already
@@ -378,7 +427,7 @@ export function applyHex(m, ps, hex, opts = {}) {
     if (p === ps) pickerRef = gainedRef;
     try { m.dispatcher.runKey(p, `hex:${hex.id}`, 'onHexPick', { kind: 'hex', hex }, ev); } catch (e) { m.reportError(`hex ${hex.id}`, e); }
     // `effect.onPick.lp` reaches EVERY target, not just the picker: a team hex's whole point is that each teammate gets
-    // the same thing (DESIGN §29.1 "each target runs the handler through its own ctx"). This used to be gated by
+    // the same thing (docs/META.md 协议源石 "each target runs the handler through its own ctx"). This used to be gated by
     // `p === ps`, which silently halved 战争机器 — the picker took +5 LP and the teammates none.
     applyHexLp(m, p, hex);
     // every other source observes the pick (the hex's own key already ran above)
@@ -1453,6 +1502,31 @@ export function equipSlotsOf(ps, base = 2) {
 }
 
 /**
+ * 这名干员自己的装备位上限：官方 chess 记录的 `equipSlotNum` 优先，缺省走这一局的档位策略
+ * （`equipSlotsOf`：基础 equipPerChess，【整装待发】再加）。
+ *
+ * 为什么需要它：官方 act3 里「暴躁铁皮」（char_618_acrbot）是 **equipSlotNum: 4** 的特殊干员 ——
+ * 森蚺的策略第 1 回合发它，卖点就是比普通干员多两格装备。全局 equipPerChess 是 2，不给这名单开小灶
+ * 就等于把它的唯一特征丢了（2026-11-12）。
+ *
+ * @param {any} ps
+ * @param {any} piece 棋子（chess 记录或 piece；读 `equipSlotNum`）
+ * @param {number} base 这一局的缺省档位
+ * @returns {number}
+ */
+export function equipSlotsFor(ps, piece, base = 2) {
+  const cap = equipSlotsOf(ps, base);
+  // piece 是对局里的棋子（只有 { uid, id … }），equipSlotNum 在 **chess 记录**上 —— 所以优先读 piece 自己带的，
+  // 读不到就按 id 去这一局的 GameData 查表（gd 从 ps 拿，调用方不必自己传）。
+  const own = Number(
+    (piece && piece.equipSlotNum)
+    ?? (piece && piece.id && ps && ps.gd && ps.gd.chess ? ps.gd.chess(piece.id)?.equipSlotNum : null)
+    ?? (piece && piece.chessId && ps && ps.gd && ps.gd.chess ? ps.gd.chess(piece.chessId)?.equipSlotNum : null),
+  );
+  return Number.isInteger(own) && own > 0 ? Math.max(cap, own) : cap;
+}
+
+/**
  * The HIGHEST equipment cap any hex of this dataset can grant — `max(gd.equipPerChess, 整装待发's equipSlots)`.
  *
  * The invariant checkers need it because the cap can SHRINK mid-match: 潘多拉魔盒 (`hex_pandora`) replaces every hex the
@@ -1589,7 +1663,7 @@ function ownedEnemyHexes(m) {
 }
 
 /**
- * The **verb** enemy hexes the enemy side owns, as ids (DESIGN §29.10). This is what `flags.enemyHexIds` carries into a
+ * The **verb** enemy hexes the enemy side owns, as ids (docs/META.md 协议源石). This is what `flags.enemyHexIds` carries into a
  * battle: a `verb` card is a script, not a multiplier, so it cannot ride on the spawn list the way `mods` does.
  *
  * The sim's `install` (server/sim/content/hextech.js) reads `battle.flags.enemyHexIds` and looks each id up in

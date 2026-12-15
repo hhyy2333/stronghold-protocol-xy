@@ -159,6 +159,18 @@ export function fillPlaceholders(src, values, formats = []) {
 /**
  * The bond's in-battle effect text with its layer-dependent numbers resolved (DATA.md §3:
  * `{i:fmt}` = `bb[base] + bb[perStack] × layers`).
+ *
+ * **Key-name agnostic by design**: the numbers come only from the record's own
+ * `effectDescParams` (`{index, format, base, perStack}`, built by tools/build-data.mjs from the
+ * official `descParamBaseList` / `descParamPerStackList`) and are looked up in that record's own
+ * `bb` — this file names no bond and no blackboard key. So a data-side blackboard swap (e.g. the
+ * 卡西米尔 act2 → act3 bond effect: `damage_interval` / `damage_atk_scale` / `stun` /
+ * `range_radius` / `pure_atk_scale` replaced by `ex_damage_duration` / `ex_atk_scale_base` /
+ * `ex_atk_scale_per_stack` / `ex_atk_scale_max`) needs **no client change**: with no
+ * `{i:fmt}` placeholder left in the new `effectDescRaw`, `fillPlaceholders` finds nothing to
+ * substitute and the text renders verbatim, rich-text tags (`<@ba.vup>…</>`) and all. Only a
+ * `{i:fmt}` whose `base`/`perStack` names a key the record no longer has would print 0 — that is a
+ * data problem (the params list is stale), not this formatter's.
  * @param {any} bond bonds.json record
  * @param {number} [layers]
  * @returns {string} rich text (markup kept)

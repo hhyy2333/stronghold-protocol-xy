@@ -115,7 +115,9 @@ test('源石溶剂 drain = 无来源 true damage each second (not 流失): hooks
     assert.equal(ticks.length, 1, `${item}: one tick per second`);
     const c = ticks[0];
     assert.equal(c.source, null, 'no source (无来源)');
-    assert.equal(c.credit, u, 'the carrier keeps the credit');
+    // 业主 2026-11-19「源石溶剂造成的伤害不算自己杀自己，官方算的」：credit 是 null（4.0 的 legacyDamage
+    // 把「钩子看得见谁」与「算谁击杀」分开，这里两者都是空）。伤害本身照常结算，见下面的断言。
+    assert.equal(c.credit, null, '无来源 ⇒ 也没有击杀归属（不算自己杀自己）');
     assert.equal(c.type, 'true');
     assert.ok(!hpLoss(c), 'a damage instance, not a 流失');
     assert.ok(h.hooksOf('hit').some((x) => x.target === u && x.source === null), "the 'hit' hook runs (伤判 effects apply)");
@@ -132,12 +134,15 @@ test('源石溶剂 drain = 无来源 true damage each second (not 流失): hooks
     const hp2 = u.hp;
     h.run(1);
     approx(hp2 - u.hp, DRAIN * 1.5, 1e-9, 'fragile ×1.5');
-    // lethal: the carrier's own kill (credit untouched)
+    // lethal: the carrier dies to its own drain — but that is NOT a kill of its own (业主 2026-11-19
+    // 「源石溶剂造成的伤害不算自己杀自己，官方算的」；4.0 的 legacyDamage 用 credit 而不是 source 记战果，
+    // 溶剂把 credit 显式设成 null)。伤害照常把人耗死，只是 killer 为空。
     u.hp = 10;
     h.run(1);
-    assert.ok(!u.alive);
+    assert.ok(!u.alive, 'the drain still kills');
     const k = h.hooksOf('kill').find((x) => x.victim === u);
-    assert.ok(k && k.killer === u, 'killed by the drain: credited to the carrier');
+    assert.ok(k, 'a kill event still fires');
+    assert.equal(k.killer, null, 'killed by its own drain: nobody gets the credit');
     checkInvariants(h.b);
   }
 });
@@ -396,7 +401,7 @@ test('a co-op field: a carrier drains the partner\'s 炎佑 too ("全场范围�
   assert.equal(h.hooksOf('damaged').filter((c) => c.target === y).length, 2);
 });
 
-test('self / friendly damage is not damage dealt: the 源石溶剂 carrier\'s own drain counts as taken, never as its dmg or the player\'s damageDealt; the kill stays its own', () => {
+test('self / friendly damage is not damage dealt: the 源石溶剂 carrier\'s own drain counts as taken, never as its dmg or the player\'s damageDealt; the kill is nobody\'s', () => {
   const h = makeBattle({ units: [{ chessId: YAK, row: 10, col: 4, items: [SOLVENT], skillIndex: 1 }], timeLimit: 60, hooks: ['kill'], autoFinish: false });
   h.step();
   const u = h.unit(YAK);
@@ -414,15 +419,16 @@ test('self / friendly damage is not damage dealt: the 源石溶剂 carrier\'s ow
   assert.equal(r.perPlayer.p1.damageDealt, 0, 'the results screen 造成伤害');
   const st = r.perPlayer.p1.unitStats.find((s) => s.defId === YAK);
   assert.equal(st.dmg, 0);
-  // the carrier finished off by its own drain is still its own kill (kill credit untouched)
+  // 业主 2026-11-19「源石溶剂造成的伤害不算自己杀自己，官方算的」：携带者被自己的溶剂耗死，
+  // kill 事件的 killer 是 **null**（4.0 的 legacyDamage 用 credit 记战果，溶剂把 credit 显式设成 null）。
   const g = makeBattle({ units: [{ chessId: YAK, row: 10, col: 4, items: [SOLVENT], skillIndex: 1 }], timeLimit: 60, hooks: ['kill'], autoFinish: false });
   g.step();
   const v = g.unit(YAK);
   v.skill.sp = 0;
   v.hp = 10;
   g.run(1.02);
-  assert.ok(!v.alive);
-  assert.equal(g.hooksOf('kill').find((c) => c.victim === v)?.killer, v);
+  assert.ok(!v.alive, 'the drain still kills');
+  assert.equal(g.hooksOf('kill').find((c) => c.victim === v)?.killer, null, 'nobody gets the credit');
 });
 
 test('enemy-side BUFF damage (PRTS 伤害分类 "深水区/涨潮水蚀", "弧光锋卫失衡状态下的自残伤害") is damage, not 流失: 码头水手 drowning, 弧光锋卫 失衡 bleed', () => {

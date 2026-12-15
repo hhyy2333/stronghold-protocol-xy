@@ -21,8 +21,10 @@ In this version one type loads: **`lang`**, a language for the interface (and, o
 }
 ```
 
-A language can also be one file, `public/i18n/<code>.json`, with the same fields in its `_meta` block — that is how
-English ships. Types `assets` (art, audio, fonts) and `data` (data patches) are planned; this version lists such a pack
-as not supported and does not load it.
+A language can also be one file, `public/i18n/<code>.json`, with the same fields in its `_meta` block — that is how the
+four shipped packs are laid out (`en`, `ja`, `ko`, `zh-TW`, all frozen since 2026-11-12). Types `assets` (art, audio,
+fonts) and `data` (data patches) are planned; this version lists such a pack as not supported and does not load it.
 
-The format, the rules and how later types plug in: [docs/PACKS.md](../docs/PACKS.md). Translating: [docs/I18N.md](../docs/I18N.md).
+The interface's own language is **Simplified Chinese only**: a UI string is written once, in Chinese, and a pack is
+optional — nobody owes it an entry. The format and the rules: [docs/PACKS.md](../docs/PACKS.md). Language packs:
+[docs/I18N.md](../docs/I18N.md) §5.

@@ -442,7 +442,7 @@ function skillTextNote(sk) {
   return note ? html`<p class="dhint dhint--rule" data-skill-note=${sk.skillId}><${Icon} name="info" />${t(note)}</p>` : null;
 }
 
-export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bonds, offBonds = null, loadout, onBond, live = null, hint = null, unitItems = null, standIn = null, diy = null, voiceSettings = null, cultOpts = null, onUnequip = null, equipCap = 2, moduleLevel = null }) {
+export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bonds, offBonds = null, loadout, onBond, live = null, hint = null, unitItems = null, standIn = null, diy = null, voiceSettings = null, cultOpts = null, onUnequip = null, equipCap: equipCapArg = 2, moduleLevel = null }) {
   const m = data.get('assets');
   const hp = hpOf(live, snapHp);
   // 0.2.0 自选编队: `chess` is then the composed 自选 record (the operator, the slot's tier / price); its skill and module are
@@ -582,6 +582,10 @@ export function ChessDetail({ chess, piece, unit, snapHp, editable, onSell, bond
   const slot = slotPolicy();
   const equipUsed = slot.slotsUsed(items, getItem);
   const carriedUsed = slot.slotsUsed(carried, getItem);
+  // 这名干员自己的装备位上限（暴躁铁皮 4）叠加在玩家级 equipCap（海克斯 整装待发）之上：
+  // 服务端把「按基棋 id 的上限」放在 priv.equipCaps，由 game.js 传到这里。
+  const capOwn = Number.isInteger(chess?.equipSlotNum) && chess.equipSlotNum > 0 ? chess.equipSlotNum : 0;
+  const equipCap = Math.max(Number.isInteger(equipCapArg) ? equipCapArg : 2, capOwn || 0);
   // 整装待发 (fix 2026-10-18): the denominator is the OWNER's cap as the server published it (`priv.equipCap`, passed down
   // by DetailPanel), not the data's 2 — the hex opens a third slot (server/match/hextech.js equipSlotsOf), and the card
   // used to read EQUIP n/2 and claim 「最多 2 件」 while the server already accepted the third item.

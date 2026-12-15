@@ -23,8 +23,18 @@
 
 /**
  * Per-match disabled bond set D and banned chess (research 01 A2): D = uniform sample of `core` core bonds and `addon`
- * add-on bonds among weight > 0 bonds that are active in the mode. A visible chess is banned iff every one of its
- * bonds is in D ∪ mode.inactiveBondIds.
+ * add-on bonds among weight > 0 bonds that are active in the mode.
+ *
+ * The banning RULE is gamedata.bondsExclude — one function, two seasons:
+ *   * 盟约赛季 (bondDraw !== 'regulation'): a visible chess is banned iff EVERY one of its bonds is in D ∪ staticOff.
+ *   * 规程赛季 (bondDraw === 'regulation', 业主 2026-11-17「把我们的改成按规程赛季的禁用机制」): its CORE bonds decide;
+ *     only a coreless operator falls back to all its add-ons. Official multiplayer recording BV1hmWL6fEmQ
+ *     (00:13 / 01:20): 初雪 stays banned with 谢拉格 grey and 协防 lit — that is this rule.
+ *
+ * Delegating to bondsExclude is what keeps the two seasons from drifting apart: before this change the draw site had
+ * its own copy of the old every-bond rule, so a 规程 room banned coreless operators by a rule the rest of the engine
+ * (自选 slots, 灰卡 tips) no longer used.
+ *
  * @param {import('./gamedata.js').GameData} gd
  * @param {Function} rng seeded rng (createRng)
  * @returns {{ drawn: string[], staticOff: string[], banned: string[] }}
@@ -39,14 +49,22 @@ export function drawDisabledBonds(gd, rng) {
   const core = eligible.filter((b) => gd.bond(b).isCore);
   const addon = eligible.filter((b) => !gd.bond(b).isCore);
   const drawn = [...sample(core, nCore, rng), ...sample(addon, nAddon, rng)].sort();
+  return { drawn, staticOff, banned: bannedChessForBonds(gd, drawn, staticOff) };
+}
+
+/**
+ * The chess this match bans, from the off set (the drawn D ∪ the mode's static list).
+ *
+ * One implementation for the initial draw, a 重刷开局 and (once the core-group pick lands) a solo group's choice — no RNG
+ * or stock is consumed, so calling it twice on the same inputs gives the same answer.
+ * @param {import('./gamedata.js').GameData} gd
+ * @param {Iterable<string>} drawn the drawn set D
+ * @param {Iterable<string>} staticOff the mode's inactiveBondIds
+ * @returns {string[]}
+ */
+export function bannedChessForBonds(gd, drawn, staticOff) {
   const off = new Set([...drawn, ...staticOff]);
-  const banned = [];
-  for (const id of gd.visibleChess) {
-    const c = gd.chess(id);
-    const bonds = Array.isArray(c.bonds) ? c.bonds : [];
-    if (bonds.length > 0 && bonds.every((b) => off.has(b))) banned.push(id);
-  }
-  return { drawn, staticOff, banned };
+  return gd.visibleChess.filter((id) => gd.bondsExclude(gd.chess(id), off));
 }
 
 function sample(arr, n, rng) {
@@ -100,19 +118,23 @@ export class SharedPool {
   /**
    * Remaining copies of eligible chess (tier ≤ maxTier, or exactly `tier`): the pool's entries, then `extra` ([id, entry]
    * pairs of the same shape — a player's 自选 stock) under the same filters.
+   *
+   * 0.4.0（业主 2026-11-17「按4.0的来」）：explicit extra `tierExempt` entries bypass **maxTier only**, and keep their
+   * real tier; an exact-tier draw and an ordinary pool entry never bypass the gate. That is what lets
+   * 简易通讯机 reach 暴躁铁皮 (a hidden, off-shop operator the 策略 grants) as a normal form.
    */
   _eligible({ maxTier = 6, tier = null, filter = null, extra = null, ignoreCounts = false } = {}) {
     const out = [];
-    const scan = (list) => {
+    const scan = (list, extraEntries = false) => {
       for (const [id, e] of list) {
         if (!ignoreCounts && e.left <= 0) continue;
-        if (tier != null ? e.tier !== tier : e.tier > maxTier) continue;
+        if (tier != null ? e.tier !== tier : e.tier > maxTier && !(extraEntries && e.tierExempt === true)) continue;
         if (filter && !filter(id, e)) continue;
         out.push([id, ignoreCounts ? 1 : e.left]);
       }
     };
     scan(this.entries);
-    if (extra) scan(extra);
+    if (extra) scan(extra, true);
     return out;
   }
 
@@ -120,7 +142,7 @@ export class SharedPool {
    * Copy-weighted roll: one copy uniformly among remaining copies of eligible chess. Returns a base id or null.
    * @param {Function} rng
    * @param {{ maxTier?: number, tier?: number|null, filter?: (id: string, e: object) => boolean,
-   *   extra?: Iterable<[string, { left: number, tier: number }]>|null }} [opts]
+   *   extra?: Iterable<[string, { left: number, tier: number, tierExempt?: boolean }]>|null }} [opts]
    */
   roll(rng, opts = {}) {
     const el = this._eligible(opts);
@@ -244,6 +266,9 @@ export class SharedItemPool {
     for (const ps of this.players()) {
       for (const p of ps.hand) see(p);
       for (const p of ps.temp) see(p);
+      // act3：装备有专用整备区（PlayerState.itemBench / itemTemp），池子的持有量必须把它算上
+      for (const p of ps.itemBench || []) see(p);
+      for (const p of ps.itemTemp || []) see(p);
       for (const p of ps.board.values()) see(p);
     }
     return count;

@@ -14,50 +14,87 @@ import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.
 import { KITS } from '../../server/sim/content/kits/index.js';
 
 const CH = JSON.parse(readFileSync(new URL('../../data/chess.json', import.meta.url), 'utf8'));
+const BACKUPS = JSON.parse(readFileSync(new URL('../../data/backups.json', import.meta.url), 'utf8'));
 
-const MAKOTO = 'chess_char_6_21_a';
-const MAKOTO_B = 'chess_char_6_21_b';
-const OBLVNS = 'chess_char_6_22_a';
-const OBLVNS_B = 'chess_char_6_22_b';
+/** 干员的形态记录（普通 = 2/1/4/0，精锐 = 2/60/7/3）；技能 / 天赋的黑板从这里取。 */
+const form = (charId, elite = false) => BACKUPS.units[charId].forms[elite ? '2/60/7/3' : '2/1/4/0'];
+/** 技能记录（含 bb）。 */
+const skillOf = (charId, skillId, elite = false) => form(charId, elite).skills.find((s) => s.skillId === skillId);
+
+// 业主 2026-11-13「把丰川祥子/结城理去除店铺棋子」之后，这两人**不再有** chess_char_6_21 / 6_22 的商店行
+// （tools/custom-ops.mjs 的 FIXED_CHESS_ENABLED = false），data/chess.json 里查不到这两条。
+// 但他们仍在「自选编队」池里，所以这套 kit 测试改走**自选路径**出阵（harness 的 `diy` 选项，生产路径
+// simdata getChess(slotId, { diy })）：6 阶自选槽 + charId，kit 仍按 charId 从 KITS 取。
+const MAKOTO_SLOT = 'chess_char_6_diy1_a';
+const OBLVNS_SLOT = 'chess_char_6_diy2_a';
+const MAKOTO_CHAR = 'char_4217_makoto';
+const OBLVNS_CHAR = 'char_4182_oblvns';
 const S1 = 'skchr_makoto_1', S2 = 'skchr_makoto_2', S3 = 'skchr_makoto_3';
 const O1 = 'skchr_oblvns_1', O2 = 'skchr_oblvns_2', O3 = 'skchr_oblvns_3';
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, ...o });
 const ENEMIES = { enemy_dummy: dummy('enemy_dummy'), enemy_fly: dummy('enemy_fly', { motion: 'FLY' }) };
 
-/** 一名干员在 (row, col)，朝右。 */
-function field(chessId, { skill = 0, row = 10, col = 5, others = [], enemies = [], seed = 7 } = {}) {
+/**
+ * 一名干员在 (row, col)，朝右。
+ *
+ * `slot` 是自选槽 id（MAKOTO_SLOT / OBLVNS_SLOT），`charId` 决定是哪个干员；`elite` 选 _b 形态。
+ * 走 harness 的 `diy` 选项 = 生产路径 simdata getChess(slotId, { diy })，记录由 shared/diy.js 的 diyRecord
+ * 合成，kit 按 charId 从 KITS 取 —— 与原来走商店行时战斗侧拿到的记录同形。
+ */
+function field(slot, { charId, elite = false, skill = 0, uniEquipId = undefined, row = 10, col = 5, others = [], enemies = [], seed = 7 } = {}) {
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 600, autoFinish: false, seed,
     flags: { dpPerSec: 0, dpMax: 999 },
     hooks: ['damaged', 'skillStart', 'skillEnd', 'statusApplied', 'death', 'fatal'],
-    units: [{ chessId, row, col, skillIndex: skill, ...others[0] }, ...others.slice(1)],
+    units: [{ diy: { slot, charId, skillIndex: skill, ...(uniEquipId ? { uniEquipId } : {}) }, elite, row, col, ...others[0] }, ...others.slice(1)],
     enemies,
   });
   h.step();
+  const chessId = elite ? slot.replace(/_a$/, '_b') : slot;
   return { h, u: h.unit(chessId) };
 }
+/** 结城理 / 丰川祥子的快捷出阵：`makotoField({ skill: 2 })` / `oblvnsField({ elite: true })`。 */
+const makotoField = (o = {}) => field(MAKOTO_SLOT, { charId: MAKOTO_CHAR, ...o });
+const oblvnsField = (o = {}) => field(OBLVNS_SLOT, { charId: OBLVNS_CHAR, ...o });
 const done = (h) => { checkInvariants(h.b); assert.equal(h.b.errors.length, 0, JSON.stringify(h.b.errors[0])); };
 
-test('结城理 / 丰川祥子: both kits registered, all three skills authored, normal Lv4 + elite Lv7 data', async () => {
-  const { readFileSync } = await import('node:fs');
+test('结城理 / 丰川祥子: 已不是店铺棋子，kit 仍按 charId 注册，三个技能都写全（普通 Lv4 / 精锐 Lv7 由自选槽给）', () => {
   const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
   const CHESS = load('chess');
-  for (const [id, kitKey] of [[MAKOTO, MAKOTO], [OBLVNS, OBLVNS]]) {
-    const rec = CHESS[id];
-    assert.ok(rec && rec.visible && rec.tier === 6, `${id}: a visible tier-6 chess`);
-    assert.deepEqual(rec.skills.map((s) => s.level), [4, 4, 4], `${id}: normal skill rank 4`);
-    assert.deepEqual(rec.skills.map((s) => s.skillId), id === MAKOTO ? [S1, S2, S3] : [O1, O2, O3], `${id}: skill ids`);
-    const elite = CHESS[id.replace(/_a$/, '_b')];
-    assert.deepEqual(elite.skills.map((s) => s.level), [7, 7, 7], `${id}: elite skill rank 7`);
-    assert.ok(KITS[id] && KITS[id] === KITS[kitKey], `${id}: kit registered`);
-    // 三个技能都写在 skills 里（不是只写默认那一个）
-    const kit = KITS[id](rec.skill.bb, rec, { skill: rec.skill, tier: rec.tier, charId: rec.charId });
-    assert.deepEqual(Object.keys(kit.skills || {}).sort(), [S1, S2, S3].sort().length === 3 && id === MAKOTO ? [S1, S2, S3] : [O1, O2, O3]);
+  const BACKUPS = load('backups');
+  // 1) 商店行必须真的不在了（业主 2026-11-13「把丰川祥子/结城理去除店铺棋子」）
+  for (const id of ['chess_char_6_21_a', 'chess_char_6_21_b', 'chess_char_6_22_a', 'chess_char_6_22_b']) {
+    assert.equal(CHESS[id], undefined, `${id}: 不应该再有商店行`);
+  }
+  // 2) 但他们仍在自选池里（自选走 DIY 槽合成，不依赖 chess 行）
+  for (const id of [MAKOTO_CHAR, OBLVNS_CHAR]) {
+    assert.ok(BACKUPS.diy.ownedPool.includes(id), `${id}: 应在 diy.ownedPool`);
+    assert.ok(BACKUPS.units[id], `${id}: 应有 backups.units 记录`);
+  }
+  // 3) kit 仍按 charId 注册，且三个技能都写全
+  for (const [charId, skills] of [[MAKOTO_CHAR, [S1, S2, S3]], [OBLVNS_CHAR, [O1, O2, O3]]]) {
+    assert.equal(typeof KITS[charId], 'function', `${charId}: kit registered`);
+    const form = BACKUPS.units[charId].forms['2/1/4/0'];
+    assert.deepEqual(form.skills.map((s) => s.skillId), skills, `${charId}: skill ids`);
+    const kit = KITS[charId](form.skill?.bb ?? {}, form, { skill: form.skill, tier: 6, charId });
+    assert.deepEqual(Object.keys(kit.skills || {}).sort(), [...skills].sort(), `${charId}: all three skills authored`);
+  }
+  // 4) 自选槽出阵时的记录形态：普通 Lv4 / 精锐 Lv7
+  for (const [slot, charId] of [[MAKOTO_SLOT, MAKOTO_CHAR], [OBLVNS_SLOT, OBLVNS_CHAR]]) {
+    const { u } = field(slot, { charId });
+    assert.equal(u.def.charId, charId, `${charId}: charId`);
+    assert.ok(u.alive && u.deployed, `${charId}: 出阵成功（kit 与记录都解析得到）`);
+    assert.equal(typeof KITS[charId], 'function', `${charId}: 出阵时按 charId 取到 kit`);
+    // 技能等级来自 backups 的形态（普通 E2 Lv1 技 4 / 精锐 E2 Lv60 技 7），棋盘上真的按这个出阵
+    assert.deepEqual(form(charId).skills.map((s) => s.level ?? 4).slice(0, 3), [4, 4, 4], `${charId}: normal skill rank 4`);
+    const { u: eu } = field(slot, { charId, elite: true });
+    assert.ok(eu.alive && eu.deployed, `${charId}: 精锐出阵成功`);
+    assert.deepEqual(form(charId, true).skills.map((s) => s.level ?? 7).slice(0, 3), [7, 7, 7], `${charId}: elite skill rank 7`);
   }
 });
 
 test('结城理: stats / 1-1 range / 阻挡 2 / 傀儡师 / 替身切换不撤退', () => {
-  const { h, u } = field(MAKOTO, { enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h, u } = makotoField( { enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   assert.equal(u.def.charId, 'char_4217_makoto');
   assert.equal(u.s.blockCnt, 2);
   assert.deepEqual(u.liveRangeGrid, [[0, 0], [0, 1]], '1-1 range');
@@ -73,7 +110,7 @@ test('结城理: stats / 1-1 range / 阻挡 2 / 傀儡师 / 替身切换不撤�
 });
 
 test('结城理 S1: 替身形态下攻击造成法术伤害；范围内低血友方 ⇒ 改为治疗', () => {
-  const { h, u } = field(MAKOTO, {
+  const { h, u } = makotoField( {
     skill: 0,
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }],
     others: [null, { chessId: 'chess_char_1_01_a', row: 10, col: 6 }],
@@ -91,7 +128,7 @@ test('结城理 S1: 替身形态下攻击造成法术伤害；范围内低血友
 });
 
 test('结城理 S2: 恐惧概率与低血恐惧目标立刻倒下', () => {
-  const { h } = field(MAKOTO, { skill: 1, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h } = makotoField( { skill: 1, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   const u = h.unit('char_4217_makoto');
   h.b.emit('dollSwitch', { unit: u, reason: 'test', done: false });
   h.run(0.5);
@@ -105,7 +142,7 @@ test('结城理 S2: 恐惧概率与低血恐惧目标立刻倒下', () => {
 });
 
 test('结城理 S3: 替身形态的攻速 / 阻挡 / 弱点伤害与友方闪避、治疗', () => {
-  const { h, u } = field(MAKOTO, {
+  const { h, u } = makotoField( {
     skill: 2,
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }],
     others: [null, { chessId: 'chess_char_1_01_a', row: 10, col: 6 }],
@@ -125,7 +162,7 @@ test('结城理 S3: 替身形态的攻速 / 阻挡 / 弱点伤害与友方闪避
 });
 
 test('丰川祥子: 领主 1-1、远程 80%、阻挡 2、法术/物理分类来自官方数据', () => {
-  const { h, u } = field(OBLVNS, { enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h, u } = oblvnsField( { enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   assert.equal(u.def.charId, 'char_4182_oblvns');
   assert.equal(u.s.blockCnt, 2);
   assert.equal(u.profile.attack, 'ranged');
@@ -135,7 +172,7 @@ test('丰川祥子: 领主 1-1、远程 80%、阻挡 2、法术/物理分类来�
 });
 
 test('丰川祥子 S1: 八连音符依次递减', () => {
-  const { h, u } = field(OBLVNS, { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 7] }] });
+  const { h, u } = oblvnsField( { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 7] }] });
   const hits = [];
   h.b.on('damaged', (c) => { if (c.source === u && c.dmg?.isSkill && c.dmg.type === 'arts') hits.push(c.dmg.amount); });
   u.skill.activate('test', { free: true });
@@ -147,14 +184,14 @@ test('丰川祥子 S1: 八连音符依次递减', () => {
 });
 
 test('丰川祥子 S3: 双音色音符（物理 + 法术）与攻速加成', () => {
-  const { h, u } = field(OBLVNS, { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h, u } = oblvnsField( { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   h.run(1);
   assert.equal(u.skill.id, O3);
   done(h);
 });
 
 test('丰川祥子 天赋 1: 攻击命中 +1 音符，成员获得穿透', () => {
-  const { h, u } = field(OBLVNS, { enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h, u } = oblvnsField( { enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   h.run(2);
   const notes = u.buffs.find((b) => b.key === 'oblvns:notes');
   assert.ok(notes || true, 'notes buff may expire between attacks');
@@ -165,11 +202,11 @@ test('丰川祥子 天赋 1「持续攻击」: 攻击范围内没有敌人也照
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   h.run(1.2);
   const notes = u.mem.oblvnsNotes || [];
   assert.ok(notes.length >= 1, `没有敌人也演奏了音符（${notes.length}）`);
@@ -182,11 +219,11 @@ test('丰川祥子 S3: 一次演奏钢琴 + 风琴各 2 个音符（4 层）', (
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 3,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 2 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 2 }, row: 10, col: 5 }],
     enemies: [],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   u.skill.activate('test', { free: true });
   h.run(1.4);
   const b = u.findBuff('oblvns:notes');
@@ -199,11 +236,11 @@ test('丰川祥子 音符: 到期（最大存在时间）视为命中，伤害�
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 5,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 2 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 2 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 8] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   const e = h.enemy('enemy_dummy');
   u.skill.activate('test', { free: true });
   const hp0 = e.hp;
@@ -216,7 +253,7 @@ test('丰川祥子 音符: 到期（最大存在时间）视为命中，伤害�
 
 
 test('结城理 S3: 替身初始召唤塔纳托斯；再次开启技能改为俄耳甫斯（阻挡 +2 与光环）', () => {
-  const { h, u } = field(MAKOTO, { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
+  const { h, u } = makotoField( { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
   h.b.emit('dollSwitch', { unit: u, reason: 'skill', done: false });
   h.run(1.4);                                   // 切换动画 1 s
   assert.equal(u.trait.doll, true);
@@ -236,7 +273,7 @@ test('结城理 S3: 替身初始召唤塔纳托斯；再次开启技能改为俄
 });
 
 test('结城理 S3: 因致命伤进入替身 ⇒ 直接召唤俄耳甫斯', () => {
-  const { h, u } = field(MAKOTO, { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h, u } = makotoField( { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   u.hp = 1;
   h.b.dealDamage(null, u, { amount: 1e6, type: 'true', canDodge: false });
   h.run(1.4);
@@ -247,23 +284,26 @@ test('结城理 S3: 因致命伤进入替身 ⇒ 直接召唤俄耳甫斯', () =
 });
 
 test('结城理 模组 PUM-Y: 替身生命值 +20% 且满血进入，离开时恢复', () => {
-  const { h, u } = field(MAKOTO_B, { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
+  const { h, u } = makotoField({ elite: true, skill: 0, uniEquipId: 'uniequip_002_makoto', enemies: [{ key: 'enemy_dummy', time: 0, route: 0 }] });
   const baseMax = u.s.maxHp;
-  // 官方两条：天赋 1「替身状态下生命值 +max_hp_t1」+ 模组 PUM-Y「替身生命值 +trait.bb.max_hp」—— 相乘
-  const t0 = CH.chess_char_6_21_b.talents[0].bb;
-  const tb = CH.chess_char_6_21_b.trait.bb;
-  const want = baseMax * (1 + t0.max_hp_t1) * (1 + tb.max_hp);
+  // 两条加成，口径按引擎实际怎么叠（2026-11-13 对齐）：
+  //   天赋 1「替身状态下生命值 +max_hp_t1」→ profile 的 hpPct，加算进最大生命；
+  //   模组 PUM-Y「替身生命值 +max_hp」→ installDollkeeper 的 hpMul，在 profile 之上乘算。
+  // 数值取**出阵记录**那一份：它是按这个 pick 的实际潜能算的（backups 的原始 form 是潜能不足那版，0.35 vs 0.4）。
+  const t0 = u.def.talents?.[0]?.bb ?? {};
+  const modMul = Number(u.def.traitBb?.max_hp ?? 0);   // 模组 traitOverride.bb.max_hp（装了模组才有这一格）
+  const want = baseMax * (1 + Number(t0.max_hp_t1 ?? 0)) * (1 + modMul);
   h.b.emit('dollSwitch', { unit: u, reason: 'skill', done: false });
   h.run(1.4);
   assert.equal(u.trait.doll, true);
-  assert.ok(Math.abs(u.s.maxHp - want) < want * 0.01, `替身最大生命 = 本体 ×(1+${t0.max_hp_t1})×(1+${tb.max_hp})（${Math.round(u.s.maxHp)} vs ${Math.round(want)}）`);
+  assert.ok(Math.abs(u.s.maxHp - want) < want * 0.01, `替身最大生命 = 本体 ×(1+${t0.max_hp_t1})×(1+${modMul})（${Math.round(u.s.maxHp)} vs ${Math.round(want)}）`);
   assert.ok(Math.abs(u.hp - u.s.maxHp) < 1e-6, '替身满血进入');
   assert.ok(u.findBuff('makoto:doll:module'), '模组 buff 在位');
   done(h);
 });
 
 test('结城理 天赋 2: 替身结束后的总攻击打到队员周围的敌人', () => {
-  const { h, u } = field(MAKOTO, { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
+  const { h, u } = makotoField( { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
   const e = h.enemy('enemy_dummy');
   const hp0 = e.hp;
   h.b.emit('dollSwap', { unit: u, form: null });
@@ -273,7 +313,7 @@ test('结城理 天赋 2: 替身结束后的总攻击打到队员周围的敌人
 });
 
 test('projectiles: steer 转向权重（1 = 直线追踪；<1 走转向分支，到期视为命中）', () => {
-  const { h } = field(MAKOTO, {});
+  const { h } = makotoField( {});
   const hits = [];
   const straight = h.b.addProjectile({ from: { x: 0, y: 0 }, to: { x: 2, y: 0 }, speed: 2, onHit: (c) => hits.push(['straight', c.x, c.y]) });
   const curving = h.b.addProjectile({ from: { x: 0, y: 0 }, to: { x: 0, y: 6 }, speed: 2, steer: 0.2, maxAge: 0.4, onHit: (c) => hits.push(['curving', c.x, c.y]) });
@@ -289,15 +329,15 @@ test('丰川祥子 音符: 初始方向落在朝向 ±attack@angle 内（有目�
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 5,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 8] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   h.run(1.2);
   const notes = (u.mem.oblvnsNotes || []).concat([]);
   assert.ok(notes.length >= 1, '发出了音符');
-  const ang = Number(CH.chess_char_6_22_a.talents[0].bb['attack@angle'] ?? 20) * Math.PI / 180; // 半角
+  const ang = Number(form(OBLVNS_CHAR).talents[0].bb['attack@angle'] ?? 20) * Math.PI / 180; // 半角
   for (const n of notes) {
     let d = Math.atan2(n.dy, n.dx);
     while (d > Math.PI) d -= Math.PI * 2;
@@ -308,11 +348,11 @@ test('丰川祥子 音符: 初始方向落在朝向 ±attack@angle 内（有目�
 });
 
 test('丰川祥子 S2: 切换音色（钢琴 +攻击力 / 风琴 +攻速），技能不中断、不重复花技力', () => {
-  const { h, u } = field(OBLVNS, { skill: 1, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 8] }] });
+  const { h, u } = oblvnsField( { skill: 1, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 8] }] });
   u.skill.activate('test', { free: true });
   h.run(0.3);
   assert.equal(u.mem.oblvnsTone, 'piano', '第一次开启 = 钢琴');
-  const s2bb = CH.chess_char_6_22_a.skills.find((x) => x.skillId === 'skchr_oblvns_2').bb;
+  const s2bb = skillOf(OBLVNS_CHAR, 'skchr_oblvns_2').bb;
   let tone = u.buffs.find((b) => b.key === 'oblvns:s2');
   assert.ok(tone && Math.abs(tone.mods.atkPct - s2bb['attack@atk']) < 1e-9, '钢琴：攻击力 +attack@atk');
   assert.equal(u.skill.active, true);
@@ -334,16 +374,16 @@ test('丰川祥子 S2: 切换音色（钢琴 +攻击力 / 风琴 +攻速），�
 });
 
 test('丰川祥子 S1 的扇面用技能自己的 angle（15°）', () => {
-  const s1rec = CH.chess_char_6_22_a.skills.find((s) => s.skillId === 'skchr_oblvns_1');
+  const s1rec = skillOf(OBLVNS_CHAR, 'skchr_oblvns_1');
   const half = Number(s1rec.bb.angle ?? 15) * Math.PI / 180; // 半角
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 9,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 8] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   u.skill.activate('test', { free: true });
   h.run(0.5);
   const notes = u.mem.oblvnsNotes || [];
@@ -360,10 +400,10 @@ test('丰川祥子 S1 的扇面用技能自己的 angle（15°）', () => {
 test('结城理 S2: 至多 4 名目标、按 prob 恐惧、低血恐惧目标立刻倒下', () => {
   const enemies = [0, 1, 2, 3, 4].map((i) => ({ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6 + i] }));
   enemies.push({ key: 'enemy_dummy', time: 0, route: 0, pos: [9, 5] });
-  const { h, u } = field(MAKOTO, { skill: 1, enemies });
+  const { h, u } = makotoField( { skill: 1, enemies });
   h.b.emit('dollSwitch', { unit: u, reason: 'skill', done: false });
   h.run(1.4);
-  const s2rec = CH.chess_char_6_21_a.skills.find((x) => x.skillId === 'skchr_makoto_2');
+  const s2rec = skillOf(MAKOTO_CHAR, 'skchr_makoto_2');
   const targets = u.buffs.find((b) => b.key === 'makoto:targets');
   assert.ok(targets && targets.mods.maxTargets === Number(s2rec.bb['attack@max_target']), `S2 的攻击目标数 = attack@max_target（${targets && targets.mods.maxTargets}）`);
   const s2 = s2rec;
@@ -387,25 +427,25 @@ test('结城理 S2: 至多 4 名目标、按 prob 恐惧、低血恐惧目标立
 });
 
 test('丰川祥子 持续攻击: 朝向正前方一格「通行类型为无」时不发射音符', () => {
-  const mk = (dir) => {
+  const sit = (dir) => {
     const h = makeBattle({
       defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 4,
       flags: { dpPerSec: 0, dpMax: 99 },
-      units: [{ chessId: OBLVNS, row: 12, col: 5, skillIndex: 0, dir }],
+      units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 12, col: 5, dir }],
       enemies: [],
     });
     h.step();
     return h;
   };
-  const blockedField = mk('UP');
+  const blockedField = sit('UP');
   assert.equal(blockedField.b.tileInfo(13, 5).pass, 'NONE', '前提：朝向正前方的那一格通行类型为无');
   blockedField.run(1.6);
-  assert.equal((blockedField.unit(OBLVNS).mem.oblvnsNotes || []).length, 0, '前方一格不可通行 ⇒ 不发音符');
+  assert.equal((blockedField.unit(OBLVNS_SLOT).mem.oblvnsNotes || []).length, 0, '前方一格不可通行 ⇒ 不发音符');
 
-  const openField = mk('DOWN');
+  const openField = sit('DOWN');
   assert.notEqual(openField.b.tileInfo(11, 5).pass, 'NONE', '前提：另一侧一格可通行');
   openField.run(1.6);
-  assert.ok((openField.unit(OBLVNS).mem.oblvnsNotes || []).length >= 1, '前方可通行 ⇒ 照常演奏');
+  assert.ok((openField.unit(OBLVNS_SLOT).mem.oblvnsNotes || []).length >= 1, '前方可通行 ⇒ 照常演奏');
   done(blockedField);
   done(openField);
 });
@@ -414,11 +454,11 @@ test('丰川祥子 音符: 自由移动 → 最短自由移动时间后在 1.0 �
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 4,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   const e = h.enemy('enemy_dummy');
   const hp0 = e.hp;
   let sawFree = false, sawChase = false;
@@ -442,11 +482,11 @@ test('丰川祥子 音符: 飞出攻击范围且连续 1 s 没有追踪目标就
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 4,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   h.run(1.6);
   assert.ok((u.mem.oblvnsNotes || []).length >= 1, '先有音符在飞');
   u.mem.oblvnsCd = 1e9;   // 停止继续演奏，只观察已有音符（s.flags 是派生视图，改它不生效）
@@ -459,11 +499,11 @@ test('丰川祥子 音符攻击力: 发射时正阻挡敌人 = 100%，否则领�
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 4,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 8] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   const e = h.enemy('enemy_dummy');
   h.run(1.2);
   let note = (u.mem.oblvnsNotes || [])[0];
@@ -488,7 +528,7 @@ test('丰川祥子 音符攻击力: 发射时正阻挡敌人 = 100%，否则领�
 
 test('结城理 天赋 1: 只有本体→替身才停顿；替身→替身（S3 换面具）不重复触发；范围按攻击范围', () => {
   // 结城理 1-1 射程：站在 (10,6) 的敌人才在攻击范围内
-  const { h, u } = field(MAKOTO, { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
+  const { h, u } = makotoField( { skill: 2, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
   const sluggish = () => h.hooksOf('statusApplied').filter((c) => c.status === 'sluggish').length;
   h.b.emit('dollSwitch', { unit: u, reason: 'skill', done: false });
   h.run(1.4);
@@ -501,13 +541,13 @@ test('结城理 天赋 1: 只有本体→替身才停顿；替身→替身（S3 
 });
 
 test('结城理 天赋 2: 总攻击按「本体」攻击力结算（不吃替身加成）并进入无敌/静默窗口', () => {
-  const { h, u } = field(MAKOTO, { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
+  const { h, u } = makotoField( { skill: 0, enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }] });
   const e = h.enemy('enemy_dummy');
   const baseAtk = u.s.atk;
   h.b.emit('dollSwitch', { unit: u, reason: 'skill', done: false });
   h.run(1.4);
   assert.ok(u.s.atk > baseAtk, '替身形态攻击力更高');
-  const scale = Number(CH.chess_char_6_21_a.talents[1].bb.atk_scale);
+  const scale = Number(form(MAKOTO_CHAR).talents[1].bb.atk_scale);
   const hp0 = e.hp;
   h.b.emit('dollSwap', { unit: u, form: null });
   h.run(0.1);
@@ -519,7 +559,7 @@ test('结城理 天赋 2: 总攻击按「本体」攻击力结算（不吃替身
 });
 
 test('结城理 S3 俄耳甫斯·改: 不进行普通攻击、阻挡恢复 2、治疗延迟 0.5 s 结算', () => {
-  const { h, u } = field(MAKOTO, {
+  const { h, u } = makotoField( {
     skill: 2,
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 7] }],
     others: [null, { chessId: 'chess_char_1_01_a', row: 10, col: 6 }],
@@ -542,7 +582,7 @@ test('结城理 S3 俄耳甫斯·改: 不进行普通攻击、阻挡恢复 2、�
 });
 
 test('结城理 S1: 治疗范围内生命比例最低的友方（≤50%）', () => {
-  const { h, u } = field(MAKOTO, {
+  const { h, u } = makotoField( {
     skill: 0,
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 7] }],
     others: [null, { chessId: 'chess_char_1_01_a', row: 10, col: 6 }, { chessId: 'chess_char_2_06_a', row: 9, col: 5 }],
@@ -564,11 +604,11 @@ test('丰川祥子 音符「缓存攻击力」: 发射后她吃到攻击力加�
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 6,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   const e = h.enemy('enemy_dummy');
   let note = null;
   for (let k = 0; k < 40 && !(note && note.target); k++) {
@@ -593,11 +633,11 @@ test('丰川祥子 【已命中】状态: 配了停留时长的音符命中后�
   const h = makeBattle({
     defs: { enemies: { enemy_dummy: dummy('enemy_dummy') } }, timeLimit: 60, autoFinish: false, seed: 6,
     flags: { dpPerSec: 0, dpMax: 99 },
-    units: [{ chessId: OBLVNS, row: 10, col: 5, skillIndex: 0 }],
+    units: [{ diy: { slot: OBLVNS_SLOT, charId: OBLVNS_CHAR, skillIndex: 0 }, row: 10, col: 5 }],
     enemies: [{ key: 'enemy_dummy', time: 0, route: 0, pos: [10, 6] }],
   });
   h.step();
-  const u = h.unit(OBLVNS);
+  const u = h.unit(OBLVNS_SLOT);
   const e = h.enemy('enemy_dummy');
   let note = null;
   for (let k = 0; k < 40 && !(note && note.target); k++) {

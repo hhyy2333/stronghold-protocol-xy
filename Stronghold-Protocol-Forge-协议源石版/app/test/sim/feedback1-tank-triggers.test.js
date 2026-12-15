@@ -1,3 +1,6 @@
+// 2026-11-20 (业主「让攻击范围内有敌人时会释放技能」): 暴躁铁皮 S1 大丑的愤怒 joined — the same deviation (DEFAULT,
+// rawRule TAKE_DAMAGE), added in tools/build-data.mjs TRIGGER_DEVIATIONS under chess_char_5_80_a.
+//
 // The owner's decision after 0.1.1's community feedback (2026-10-03, "反馈的人太多了"; GitHub issue #4, PR #12): six 重装
 // skills cast with an enemy in range — the basic strategy, DEFAULT — instead of the official 下半 TANK class row's
 // TAKE_DAMAGE. A deliberate, documented deviation (DESIGN §21.29): 深巡 S2 行动能力剥夺, 雷蛇 S2 反击电弧, 号角 S2 暴风号令
@@ -34,6 +37,11 @@ const DEVIATED = [
   ['chess_char_5_08_a', 'skchr_horn_3'],     // 号角 S3 终极防线
   ['chess_char_2_18_a', 'skcom_atk_up[3]'],  // 灰毫 S1 攻击力强化·γ型
   ['chess_char_2_18_a', 'skchr_ashlok_2'],   // 灰毫 S2 专注轰击
+  // 业主 2026-11-20「让攻击范围内有敌人时会释放技能」：暴躁铁皮 S1 大丑的愤怒（不屈者 / 重装）。
+  ['chess_char_5_80_a', 'skchr_acrbot_1'],   // 暴躁铁皮 S1 大丑的愤怒
+  // 业主 2026-11-14「把逻各斯、黍按 act3 的加入」：黍 从自选池转成店铺棋子后那条重装例外也要显式写一条
+  // （本表此前漏了这一行，套件一直是红的）。
+  ['chess_char_5_82_a', 'skchr_shu_2'],      // 黍 S2 嘉禾盈仓
 ];
 /** The deviated skill whose running range strictly contains the own one: ACTIVE_RANGE on top (0.2.0). */
 const ACTIVE = new Set(['skchr_udflow_2']);
@@ -89,7 +97,7 @@ test('data: the six deviated 重装 skills are DEFAULT (深巡 S2: ACTIVE_RANGE 
       n++;
     }
   }
-  assert.equal(n, 12);
+  assert.equal(n, 16);
   for (const [normalId, skillId] of SKILL_RANGE_DEVIATED) {
     for (const id of both(normalId)) {
       const s = CHESS[id].skills.find((x) => x.skillId === skillId);
@@ -107,6 +115,9 @@ test('data: the six deviated 重装 skills are DEFAULT (深巡 S2: ACTIVE_RANGE 
     for (const s of c.skills || []) {
       if (isDeviated(c, s.skillId)) continue;
       if (s.trigger.rawRule === 'TAKE_DAMAGE') assert.equal(s.trigger.rule, 'TAKE_DAMAGE', `${c.chessId} ${s.skillId}`);
+      // 黍 S3 离离枯荣 走的是官方**友方行** TRY_SEARCH_ALLY_SKILL（TRIGGER_ALLY_RULES → SKILL_RANGE + allies），
+      // 不是重装那一行，所以不在「其他 MANUAL 重装都保持 TAKE_DAMAGE」的范围内（2026-11-14 转店铺棋子后一直如此）。
+      if (s.trigger.allies) continue;
       if (c.profession === 'TANK' && s.skillType === 'MANUAL' && s.trigger.rawRule !== 'CUSTOM_RANGE_SEARCH_ENEMY') assert.equal(s.trigger.rule, 'TAKE_DAMAGE', `${c.chessId} ${s.skillId}`);
     }
   }

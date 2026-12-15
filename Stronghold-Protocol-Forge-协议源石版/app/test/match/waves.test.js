@@ -10,6 +10,8 @@ import {
 import { createRng } from '../../server/sim/rng.js';
 import { DATA } from './harness.js';
 
+/** 隐秘首领 = bosses.json 里 hidden: true 的那些（act3 又加了 boss_18/19/20）。 */
+const HIDDEN_BOSS_IDS = Object.entries(DATA.bosses).filter(([, b]) => b && b.hidden).map(([k]) => k);
 const TS = DATA.factions.templateSlots;
 const PLACEHOLDERS = new Set([TS.N, TS.E, TS.S, TS.NF, TS.EF, TS.SF]);
 const fly = (k) => DATA.enemies[k].isFlyEnemy;
@@ -26,7 +28,7 @@ test('match setup: stage allowed by the mode, 3 distinct random factions, weight
       for (const f of s.factions) assert.ok(DATA.factions.types[f].involveRandom, f);
       assert.ok(gd.mode.bossWeights[s.bossId] > 0);
       bosses.add(s.bossId);
-      if (gd.hiddenRound) assert.ok(['boss_8', 'boss_9', 'boss_10'].includes(s.hiddenBossId));
+      if (gd.hiddenRound) assert.ok(HIDDEN_BOSS_IDS.includes(s.hiddenBossId));
       else assert.equal(s.hiddenBossId, null);
     }
     assert.ok(bosses.size >= 3, 'bosses vary with the seed');

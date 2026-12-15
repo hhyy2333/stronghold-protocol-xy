@@ -22,7 +22,10 @@ test('constructor validation mirrors the stub; start() sends the first m.public 
   assert.equal(pub.factions.length, 3);
   assert.ok(DATA.bosses[pub.bossId]);
   for (const p of pub.players) {
-    for (const k of ['playerId', 'seat', 'name', 'isBot', 'connected', 'alive', 'lp', 'bandId', 'shopLevel', 'boardCount', 'ready', 'bonds', 'fieldId', 'status']) assert.ok(k in p, `players[].${k}`);
+    // INFO_CHECK 阶段还没选策略、也还没分场 ⇒ bandId / fieldId 的值是 undefined，而 **undefined 不是 JSON 值**，
+    // 广播时会被丢掉（public/js/matchDelta.js copyValue 的注释）⇒ 这两个键在这一阶段本来就不在帧里。
+    // 所以这里只断言「这一阶段一定有的字段」；bandId / fieldId 在选完策略之后的帧里出现（见下面的 BAND_DRAFT 断）。
+    for (const k of ['playerId', 'seat', 'name', 'isBot', 'connected', 'alive', 'lp', 'shopLevel', 'boardCount', 'ready', 'bonds', 'status']) assert.ok(k in p, `players[].${k}`);
     assert.ok(STATUSES.includes(p.status));
   }
   const privs = h.sent.filter(([, m]) => m.t === 'm.private');
@@ -310,9 +313,14 @@ test('emotes: relayed as m.emote with a 1 s cooldown; g.watch during prep scouts
   assert.deepEqual(h.lastBc('m.emote'), { t: 'm.emote', playerId: 'p_0', id: 'autochess_battle_happy' });
   assert.equal(m.handle('p_0', { t: 'g.emote', id: 'slug_autochess_battle_thanks' }).error, ERR.RATE);
   h.sched.advance(1000);
-  // only the official emote ids are relayed (defence in depth: handle() may be called without validateC2S)
+  // only the official emote ids and this fork's own (shared/customEmotes.js) are relayed (defence in depth: handle() may
+  // be called without validateC2S)
   assert.equal(m.handle('p_0', { t: 'g.emote', id: 'autochess_room_hello' }).error, ERR.BAD_MSG); // room-scene emote
   assert.equal(m.handle('p_0', { t: 'g.emote', id: 'happy' }).error, ERR.BAD_MSG); // v1 short id
+  assert.equal(m.handle('p_0', { t: 'g.emote', id: 'custom_slug' }).error, ERR.BAD_MSG); // our prefix, not an id
+  assert.deepEqual(m.handle('p_0', { t: 'g.emote', id: 'custom_slug_wail' }), { ok: true });
+  assert.deepEqual(h.lastBc('m.emote'), { t: 'm.emote', playerId: 'p_0', id: 'custom_slug_wail' });
+  h.sched.advance(1000);
   assert.deepEqual(m.handle('p_0', { t: 'g.emote', id: 'slug_autochess_battle_thanks' }), { ok: true });
   h.toPrep(1);
   assert.deepEqual(m.handle('p_0', { t: 'g.watch', fieldId: 'n:p_1' }), { ok: true });

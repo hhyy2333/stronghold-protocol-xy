@@ -24,6 +24,19 @@ function toHexDraft(h, round) {
   return h;
 }
 
+/**
+ * 一名玩家此刻持有的装备（可按 id 过滤）。
+ *
+ * act3（业主 2026-11-11）：「act3的装备有个专门的装备放置区，不再与干员共用一个存放区」—— 装备住
+ * PlayerState.itemBench（可见 5 格，GEO.ITEM_ROW）/ itemTemp（无界溢出队列），官方教程 key_auto_chess_hand_equip_tile
+ * 那句「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」就是这条。引擎侧唯一遍历入口是
+ * `ps.itemPieces()`（PlayerState/pieces.js）；旧写法 `[...ps.hand, ...ps.temp].filter(kind === 'item')` 在新语义下
+ * 恒为空 —— 那不是「装备没到」，是找错了存放区。
+ * @param {any} ps
+ * @param {string|null} id
+ * @returns {any[]}
+ */
+const itemsOf = (ps, id = null) => ps.itemPieces().filter((x) => x && (id == null || x.id === id));
 /** Drive on to the prep phase of `round`. */
 function toPrep(h, round) {
   const ok = h.drive(() => h.ended != null || (h.m.phase === 'PREP' && h.m.round === round));
@@ -156,7 +169,7 @@ test('one enemy hex per draw, of a rarity a player picked, never a repeat, and i
     seen.push(...m.enemyHexes.map((e) => e.id));
   }
   assert.equal(m.enemyHexes.length, 5);
-  // The enemy side is a MIX of shapes (DESIGN §29.10): `mods` cards feed the wave multipliers, `verb` cards drive
+  // The enemy side is a MIX of shapes (docs/META.md 协议源石): `mods` cards feed the wave multipliers, `verb` cards drive
   // battle scripts. With five draws the side may hold only verbs, so the guarantee is the union — every owned hex
   // contributes something, and each one is one of the two known shapes.
   const owned = m.enemyHexes.map((e) => m.gd.hex(e.id));
@@ -612,7 +625,7 @@ test('虫群 (countAdd) also reaches the prep preview, so the round is never und
   m.dispose();
 });
 
-// ---- enemy verbs (DESIGN §29.10) ---------------------------------------------------------------------------------------
+// ---- enemy verbs (docs/META.md 协议源石) ---------------------------------------------------------------------------------------
 
 test('enemy verbs: newBattle attaches the enemy’s verb ids to EVERY field kind, and a mods-only card is never one', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'NORMAL', humans: 2, seed: 5, fake: false });
@@ -724,12 +737,14 @@ test('孤注一掷: the ref carries the four-round expiry; 商店契约/盟约�
   toPrep(h, 1);
   const m = h.m;
   const ps = h.ps('p_0');
+  const fundsBefore = ps.funds;
   applyHex(m, ps, m.gd.hex('hex_allin'));
   const ref = ps.effects.find((e) => e.id === 'hex:hex_allin');
   assert.ok(ref, 'the ref exists');
   assert.equal(ref.battle, true);
   assert.deepEqual(ref.params.battle, { atkPct: 200 });
   assert.equal(ref.params.expireRound, m.round + 3, 'active in the pick round and the three after it');
+  assert.equal(ps.funds, fundsBefore + 4, '业主 2026-11-22：获得时立即得到 4 资金');
   applyHex(m, ps, m.gd.hex('hex_bondfission'));
   assert.equal(bondCapOf(ps), 2);
   assert.equal(layerGainMulOf(ps, null), 3);
@@ -1110,9 +1125,12 @@ test('群蛇形态: each sale this round cuts enemy max HP 10% next battle (capp
 test('幽魂形态: the pick grants the remake’s own 幽魂 equipment through the real pick path', () => {
   const { h, m, ps } = solo1(113);
   applyHex(m, ps, m.gd.hex('hex_ghostform'));
-  const held = [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p && p.kind === 'item' && p.id === 'chess_item_9_90_e_a');
+  // act3（业主 2026-11-11）：装备进【装备专用整备区】itemBench + itemTemp，不占干员手牌（官方教程
+  // key_auto_chess_hand_equip_tile：「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）。
+  const held = itemsOf(ps, 'chess_item_9_90_e_a');
   // 业主 2026-10-24:「发两件」 → two copies arrive on the pick.
-  assert.equal(held.length, 2, 'exactly two 幽魂 arrive (the hand, or the overflow temp)');
+  assert.equal(held.length, 2, 'exactly two 幽魂 arrive (the equipment bench, or its overflow queue)');
+  assert.ok(held.every((it) => ['itembench', 'itemtemp'].includes(ps.find(it.uid).area)), 'both sit in the equipment bench, never the operator hand');
   const rec = m.gd.item('chess_item_9_90_e_a');
   assert.equal(rec.name, '幽魂');
   assert.equal(rec.shopExcluded, true, 'the shop never offers it');
@@ -1128,7 +1146,7 @@ test('幽魂形态: the pick grants the remake’s own 幽魂 equipment through 
 
 test('不屈余烬 (2026-10-28): the pick grants one 不屈余烬; every 150 不屈 layers past 200 add another, once each', () => {
   const { h, m, ps } = solo1(219);
-  const embers = () => [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p && p.kind === 'item' && p.id === 'chess_item_9_99_e_a').length;
+  const embers = () => itemsOf(ps, 'chess_item_9_99_e_a').length;   // 装备在 itemBench / itemTemp，不在 hand / temp
   ps.layers.indomShip = 0;
   applyHex(m, ps, m.gd.hex('hex_indomember'));
   assert.equal(embers(), 1, 'the pick itself grants the first copy');
@@ -1183,7 +1201,7 @@ test('a later pick never re-runs an owned card’s immediate part (owner report 
   // pick), and every hex handler carries an `onHexPick`: without the own-pick guard in handlerOf(), each owned card
   // re-ran its `onPick` on every later pick — 「获得幽魂形态后，每获得一个协议源石都会再给一个装备幽魂」.
   const { h, m, ps } = solo1(127);
-  const ghosts = () => [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p && p.kind === 'item' && p.id === 'chess_item_9_90_e_a').length;
+  const ghosts = () => itemsOf(ps, 'chess_item_9_90_e_a').length;   // act3：装备住装备整备区（itemBench / itemTemp）
   applyHex(m, ps, m.gd.hex('hex_ghostform'));
   assert.equal(ghosts(), 2, 'the pick itself grants two 幽魂 (业主 2026-10-24)');
   const funds = ps.funds;
@@ -1206,8 +1224,8 @@ test('后勤整备: the pick grants a Tier-1 进阶 (golden) item and the ladder
   // seat another card whose round-start half also grants items. Isolate 后勤整备: keep the items already in hand, drop
   // every other hex effect. The assertions are DELTAS on this seat's golden items for the same reason.
   ps.effects = ps.effects.filter((e) => !(typeof e.key === 'string' && e.key.startsWith('hex:')));
-  /** The 进阶装备 this player holds right now (hand + overflow temp). */
-  const goldens = () => [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p && p.kind === 'item' && m.gd.isGolden(p.id));
+  /** The 进阶装备 this player holds right now (the equipment bench + its overflow queue — act3: not the hand). */
+  const goldens = () => itemsOf(ps).filter((p) => m.gd.isGolden(p.id));
   /** Their tiers, ascending — the hand keeps the newest first, so order is not the assertion. */
   const tiers = () => goldens().map((p) => m.gd.tierOf(p.id)).sort((a, b) => a - b);
   const countOf = (list, tier) => list.filter((t) => t === tier).length;
@@ -1235,8 +1253,9 @@ test('后勤整备: the pick grants a Tier-1 进阶 (golden) item and the ladder
 test('恶魔形态: the pick grants 恶魔之契, and the takeover never sells an operator the player owns (§29.32)', () => {
   const { h, m, ps } = solo1(213);
   applyHex(m, ps, m.gd.hex('hex_demonform'));
-  const held = [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p && p.kind === 'item' && p.id === 'chess_item_9_91_e_a');
-  assert.equal(held.length, 1, 'exactly one 恶魔之契 arrives (the hand, or the overflow temp)');
+  // act3（业主 2026-11-11）：装备住 itemBench / itemTemp —— 「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」
+  const held = itemsOf(ps, 'chess_item_9_91_e_a');
+  assert.equal(held.length, 1, 'exactly one 恶魔之契 arrives (the equipment bench, or its overflow queue)');
   const rec = m.gd.item('chess_item_9_91_e_a');
   assert.equal(rec.name, '恶魔之契');
   assert.equal(rec.shopExcluded, true, 'the shop never offers it');
@@ -1302,7 +1321,8 @@ test('恶魔形态: 「有钱就升」 — the takeover spends the last coin on 
 
 test('转职大师 / 赌狗大师 / 人力部资源 / 博士投影: the four item grants land through the real shared pool', () => {
   const { h, m, ps } = solo1(139);
-  const held = (id) => [...(ps.hand || []), ...(ps.temp || [])].filter((p) => p && p.kind === 'item' && p.id === id).length;
+  // act3：装备住 itemBench / itemTemp（专用整备区），干员手牌只放干员
+  const held = (id) => itemsOf(ps, id).length;
   const cases = [
     ['hex_mastermorph', 'chess_item_6_09_e_a', 3], // 变形同构体 (转职球), tier 6, pool 3 — the card takes all three
     ['hex_mastergamble', 'chess_item_5_05_e_a', 2], // 拟态物质
@@ -1499,7 +1519,9 @@ test('盟约寄生 (rework): the picker gets an even share of the teammate’s N
   // the picker fields three 炎 operators, so 炎 is the one active stackable bond they own
   give(m, a, 'chess_char_1_03_a', 'board', [9, 3]);
   give(m, a, 'chess_char_2_04_a', 'board', [9, 4]);
-  give(m, a, 'chess_char_3_03_a', 'board', [9, 5]);
+  // act3 的地图（merge-act3 之后 mode_single_normal 抽到 act3autochess_m04）第 9 行只在 c0–c4 可站，
+  // 所以第三名炎干员放到第 10 行 —— 这条测的是盟约寄生，与具体格子无关。
+  give(m, a, 'chess_char_3_03_a', 'board', [10, 5]);
   a.recompute();
   assert.equal(a.bonds.yanShip?.active, true, 'premise: 炎 is active');
   applyHex(m, a, m.gd.hex('hex_bondparasite'));
@@ -2056,14 +2078,17 @@ test('锻炉: 百变回到整备区后，道具卡仍写得出是哪两件（业
   assert.deepEqual(fused.merged, ['chess_item_1_01_e_b', 'chess_item_1_02_e_b'], 'premise: a fused 百变 (components advanced)');
   // 「取下来」: selling the carrier returns its equipment to the 整备区 — as ONE piece (the 百变), not as its two components
   assert.deepEqual(ps.sell(piece.uid), { ok: true });
-  const back = [...(ps.hand || []), ...(ps.temp || [])].filter(Boolean).find((p) => p && p.uid === fused.uid);
-  assert.ok(back && back.kind === 'item' && back.id === FORGE_ITEM_ID, 'the 百变 is in the reserve, still one item');
+  // act3（业主 2026-11-11）：卖干员回收的装备回【装备专用整备区】itemBench / itemTemp，不再进干员手牌
+  // （官方教程 key_auto_chess_hand_equip_tile：「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）。
+  const back = itemsOf(ps).find((p) => p && p.uid === fused.uid);
+  assert.ok(back && back.kind === 'item' && back.id === FORGE_ITEM_ID, 'the 百变 is in the equipment bench, still one item');
+  assert.ok(['itembench', 'itemtemp'].includes(ps.find(back.uid).area), 'and its region is the equipment bench');
   // the card the player opens reads the PIECE VIEW (detailPanel ItemDetail → FusedFrom ← piece.merged): without `merged`
   // here the card showed the generic 百变 text and named no component (业主 2026-10-27 的截图)
   const view = ps.pieceView(back);
   assert.deepEqual(view.merged, ['chess_item_1_01_e_b', 'chess_item_1_02_e_b'], 'the client is told which two it fused (advanced)');
   const priv = ps.privateView();
-  const inFrame = [...(priv.hand || []), ...(priv.temp || [])].filter(Boolean).find((p) => p && p.uid === fused.uid);
+  const inFrame = [...(priv.itemBench || []), ...(priv.itemTemp || [])].filter(Boolean).find((p) => p && p.uid === fused.uid);
   assert.deepEqual(inFrame.merged, ['chess_item_1_01_e_b', 'chess_item_1_02_e_b'], 'and the frame it receives carries it (advanced)');
   // every other piece is unchanged: an ordinary item has no `merged` key at all (an older client reads it as before)
   const plain = giveItem(m, ps, 'chess_item_1_01_e_a');
@@ -2080,7 +2105,16 @@ test('锻炉: 百变回到整备区后，道具卡仍写得出是哪两件（业
 test('锻炉: 融合成百变之后，里面的商业包装方案照旧计数并发放（业主 2026-11-04）', () => {
   const { h, m, ps } = solo1(171);
   applyHex(m, ps, m.gd.hex('hex_forge'));
-  const chessId = chessOfTier(1)[0];
+  // 发放对象是 rollSameBond(bonds, maxTier = ctx.shopLevel()) 摇出来的：R1 的 shopLevel 是 1，只找得到 1 阶的同盟约干员。
+  // 旧写法固定用 chessOfTier(1)[0]（隐现，拉特兰/迅捷），而这一局的卡池里没有它们的 1 阶同伴 ⇒ 摇出 null，
+  // 第 7 次出售什么都不发（计数照样清零）。这里挑「池里确实还有 1 阶同盟约同伴」的那名干员当佩戴者，让断言考的是
+  // 「两份包装方案各自发一个人」，而不是卡池的巧合。（装备存放区不参与这段：itemBench / itemTemp 只决定装备住哪。）
+  const mainPool = typeof ps.mainPool === 'function' ? ps.mainPool() : m.pool;
+  const pool1 = [...mainPool.entries.keys()].filter((x) => m.gd.tierOf(x) === 1 && mainPool.left(x) > 0);
+  const chessId = pool1.find((c) => {
+    const cb = new Set(m.gd.chess(c)?.bonds ?? []);
+    return pool1.some((o) => o !== c && (m.gd.chess(o)?.bonds ?? []).some((b) => cb.has(b)));
+  }) ?? chessOfTier(1)[0];
   const tile = legalTileFor(m, ps, chessId);
   assert.ok(tile, 'a legal tile (premise)');
   const piece = give(m, ps, chessId, 'board', tile);
@@ -2331,12 +2365,8 @@ test('复制机制: a copied 神器整备 runs TWO independent ladders (2 refs, 
   h.toPrep(1);
   const ps = h.ps('p_0');
   armCopyBuff(h, ps);
-  const items = () => {
-    const out = [];
-    for (const p of ps.hand || []) if (p && p.kind === 'item') out.push(p.id);
-    for (const p of ps.temp || []) if (p && p.kind === 'item') out.push(p.id);
-    return out.sort();
-  };
+  // act3：装备住【装备专用整备区】（itemBench / itemTemp），`ps.itemPieces()` 是唯一遍历入口
+  const items = () => ps.itemPieces().map((p) => p.id).sort();
   const countOf = (id) => items().filter((x) => x === id).length;
   applyHex(h.m, ps, h.m.gd.hex('hex_artifactkit'));
   applyBandHexCopy(h.m, ps, h.m.gd.hex('hex_artifactkit'));

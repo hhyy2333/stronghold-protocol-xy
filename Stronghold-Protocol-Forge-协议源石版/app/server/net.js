@@ -21,8 +21,10 @@
 //     have no key and are never limited per address.
 //   * Heartbeat (ws ping/pong every `heartbeatMs`, dead sockets terminated), hello timeout.
 //   * Send helpers that never throw, with a backpressure guard: non-critical `b.snap` frames are skipped
-//     while the socket has more than 1 MB queued; a socket with more than 16 MB queued is terminated
-//     (the client reconnects and receives a full state resync).
+//     while the socket has more than `snapDropBytes` queued (256 KB); a socket with more than `hardBufferBytes`
+//     (8 MB) queued is terminated and NAMED in the log (playerId / address / queue), then reconnects and
+//     receives a full state resync. Both events are counted for `/healthz?traffic=1` (backpressureStats) —
+//     before this, a socket that got cut left nothing behind to explain the reconnect storm.
 //
 // Close codes used by the server (clients should NOT auto-reconnect on 4001):
 //   4001 session replaced (the same token connected from another socket/tab)
@@ -56,8 +58,26 @@ export const NET_DEFAULTS = Object.freeze({
   heartbeatMs: 30_000,          // ping interval; a socket that missed one full interval is terminated
   helloTimeoutMs: 30_000,       // sockets that never say hello are closed (4002)
   reconnectWindowMs: 5 * 60_000,  // disconnected sessions stay resumable this long (then the seat is freed)
-  snapDropBytes: 1 << 20,       // skip b.snap while bufferedAmount exceeds this
-  hardBufferBytes: 16 << 20,    // terminate a socket whose send queue exceeds this
+  snapDropBytes: 256 << 10,     // skip b.snap while bufferedAmount exceeds this (was 1 MB — see the note below)
+  hardBufferBytes: 8 << 20,     // terminate a socket whose send queue exceeds this (was 16 MB)
+  /**
+   * One socket may send at most this many bytes per `floodWindowMs`; past it, only `b.snap` is dropped (the battle
+   * carries on, the client just sees fewer frames until the window rolls over).
+   *
+   * WHY (2026-11-07 21:06): a 10-human boss round lost its authority mid-round (`[match SRGH] b1 R15: server takeover
+   * (disconnect)`), the server took the field over and fast-forwarded it while still emitting global snapshots — ONE
+   * socket received **286.9 MB**, 47 sockets that minute moved **526 MB**. The box' egress is ~1 MB/s, so that minute
+   * ran 8.4× over the bandwidth and everybody else's connection degraded (7–14 reconnects/minute instead of 1–2).
+   * The existing guards did NOT fire: they look at `bufferedAmount` (the socket's own queue), and a queue drains as
+   * fast as the link allows — it never has to reach 8 MB for the link to be saturated.
+   *
+   * 4 MB per second is ~4× the link and still far above any legitimate burst (a whole 15.8 KB frame × 10 fps × a few
+   * fields is well under it), so normal play never touches this: it only catches a replay storm.
+   */
+  sendFloodBytes: 4 << 20,
+  /** Window of the `sendFloodBytes` allowance (ms). */
+  floodWindowMs: 1000,
+
   maxConnections: 2000,         // concurrent sockets (enforced by index.js at upgrade time)
   maxConnectionsPerAddr: 64,    // concurrent sockets per client network key (0 = unlimited); see clientAddress
   maxSessions: 20_000,          // registry cap; oldest idle sessions are evicted first
@@ -295,24 +315,137 @@ export function encode(msg) {
 const onSendDone = (err) => { void err; }; // errors surface through the socket's 'error'/'close' events
 
 /**
+ * Who a socket belongs to, for the backpressure log (the ONE place that names a socket before cutting it).
+ * `Network.handleConnection` fills it; `sendRaw` reads it. A WeakMap, not a field on the ws: nothing outside this
+ * module has to know the entry exists, and it disappears with the socket.
+ * @type {WeakMap<import('ws').WebSocket, { ip?: string | null, key?: string | null, playerId?: () => string | null }>}
+ */
+const SOCKET_OWNER = new WeakMap();
+
+/**
+ * Backpressure counters (2026-11-06, the 22:33 incident). Before this, a socket that the engine cut for its queue
+ * left NOTHING behind: the operator saw six long connections drop in three minutes and could not tell which player,
+ * which address or how much was queued. Three numbers now answer that after the fact, and `snapshot()` hands them to
+ * `/healthz?traffic=1` (server/http/traffic.js) without a second code path.
+ *
+ * They are process-wide and monotonic, like the traffic counters they sit beside.
+ */
+const BP = {
+  /** b.snap frames skipped because the socket was already over `snapDropBytes` */
+  snapDropped: 0,
+  /** b.snap frames skipped because the socket passed `sendFloodBytes` in its current window */
+  floodSkipped: 0,
+  /** the largest single-socket byte count seen in one `floodWindowMs` window (the worst replay storm on record) */
+  peakWindowBytes: 0,
+  /** sockets terminated because their send queue passed `hardBufferBytes` */
+  hardTerminated: 0,
+  /** the last terminated socket: { at, playerId, ip, key, queued } (null before the first) */
+  lastTerminated: null,
+};
+
+/** A copy of the backpressure counters (never the live object: a caller cannot move the totals). */
+export function backpressureStats() { return { ...BP, lastTerminated: BP.lastTerminated ? { ...BP.lastTerminated } : null }; }
+
+/** Reset the backpressure counters (tests). @returns {void} */
+export function resetBackpressureStats() {
+  BP.snapDropped = 0; BP.floodSkipped = 0; BP.peakWindowBytes = 0; BP.hardTerminated = 0; BP.lastTerminated = null;
+}
+
+/**
+ * Per-socket sliding window of how many bytes it was handed (see NET_DEFAULTS.sendFloodBytes).
+ *
+ * Why a WeakMap on the socket rather than a field on the Session: the guard belongs to the CONNECTION (a reconnect is a
+ * new socket and gets a clean allowance — which is right, the reconnect itself is cheap and must not be starved), and a
+ * closed socket's entry disappears with it.
+ * @type {WeakMap<object, { start: number, bytes: number }>}
+ */
+const SEND_WINDOW = new WeakMap();
+
+/**
+ * True when this socket has moved more than `sendFloodBytes` inside the current window. Rolls the window over on its
+ * own, so a caller never has to reset it. Never throws.
+ * @param {object} ws @param {number} size @param {number} now
+ * @returns {boolean}
+ */
+function overFloodWindow(ws, size, now) {
+  let w = SEND_WINDOW.get(ws);
+  if (!w || now - w.start >= NET_DEFAULTS.floodWindowMs) { w = { start: now, bytes: 0 }; SEND_WINDOW.set(ws, w); }
+  w.bytes += size;
+  if (w.bytes > BP.peakWindowBytes) BP.peakWindowBytes = w.bytes;
+  return w.bytes > NET_DEFAULTS.sendFloodBytes;
+}
+
+
+/**
+ * Drop a socket whose send queue is past the hard limit, and SAY WHO in the log. The naming is the whole point: a
+ * `terminate()` that logs nothing is indistinguishable from a network drop, and the reconnect it causes looks like a
+ * client problem rather than a server decision (the 2026-11-05 session read exactly that way).
+ * @param {import('ws').WebSocket} ws @param {number} queued @param {object} log
+ */
+function terminateOverBudget(ws, queued, log) {
+  BP.hardTerminated++;
+  const owner = SOCKET_OWNER.get(ws) || {};
+  let playerId = null;
+  try { playerId = typeof owner.playerId === 'function' ? owner.playerId() : null; } catch { playerId = null; }
+  BP.lastTerminated = { at: Date.now(), playerId, ip: owner.ip ?? null, key: owner.key ?? null, queued };
+  // 日志在 finally 之外先写，但**绝不会挡住 terminate**：一个会抛的 log（测试里的桩、或者写文件的 logger）
+  // 不该让一条已经越过 8 MB 的 socket 继续留在队列里 —— 那是「为了说清楚而放过闸门」，正好反了。
+  try {
+    log?.warn?.(`[net] terminating a congested socket: player ${playerId || '(none)'} from ${owner.ip || '(unknown)'}`
+      + `${owner.key && owner.key !== owner.ip ? ` [key ${owner.key}]` : ''} — ${Math.round(queued / 1024)} KB queued`
+      + ` (hard limit ${Math.round(NET_DEFAULTS.hardBufferBytes / 1024)} KB)`);
+  } catch { /* the log is a convenience; the guard is not */ }
+  try { ws.terminate(); } catch { /* ignore */ }
+}
+
+/**
  * Send an already-encoded frame. Skips when the socket is not OPEN, when `droppable` and the socket is
- * congested (> 1 MB queued), and terminates sockets whose queue exceeds 16 MB.
+ * congested (> `snapDropBytes` queued), when `droppable` and the socket already moved its whole `sendFloodBytes`
+ * allowance this window, and terminates sockets whose queue exceeds `hardBufferBytes` — logging which player /
+ * address that was (see terminateOverBudget).
+ *
+ * The flood window is checked **only for droppable frames** (`b.snap`, see `isDroppable`). That is deliberate: a
+ * control frame (`m.public`, `m.result`, `m.private`, a toast) is small and must never be dropped, or the client would
+ * sit on a stale board forever. Snapshots are the one class that can be skipped and re-sent on the next tick.
  * @param {import('ws').WebSocket | null | undefined} ws
  * @param {string} data
- * @param {{ droppable?: boolean }} [opts]
+ * @param {{ droppable?: boolean, log?: object }} [opts]
  * @returns {boolean} true when the frame was queued
  */
-export function sendRaw(ws, data, { droppable = false } = {}) {
+export function sendRaw(ws, data, { droppable = false, log = null } = {}) {
   if (!ws || ws.readyState !== WS_OPEN || typeof data !== 'string') return false;
   try {
     const queued = ws.bufferedAmount;
-    if (queued > NET_DEFAULTS.hardBufferBytes) { ws.terminate(); return false; }
-    if (droppable && queued > NET_DEFAULTS.snapDropBytes) return false;
+    if (queued > NET_DEFAULTS.hardBufferBytes) { terminateOverBudget(ws, queued, log); return false; }
+    if (droppable && queued > NET_DEFAULTS.snapDropBytes) { BP.snapDropped++; return false; }
+    // 滑动窗口（NET_DEFAULTS.sendFloodBytes）：只看「可以丢」的帧。一次 boss 接管重放能让一条 socket 在几十秒里
+    // 被塞几百 MB（2026-11-07 21:06：单条 286.9 MB），而 `bufferedAmount` 永远追不上 —— 队列一直在排空，只是链路
+    // 已经饱和。这里按「这段窗口里你已经被交了多少字节」判，而不是「你还有多少没排掉」。
+    if (droppable && overFloodWindow(ws, data.length, Date.now())) { BP.floodSkipped++; return false; }
     ws.send(data, onSendDone);
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Send a frame that is ALREADY encoded, to one socket — the entry point for callers that hold the wire string rather
+ * than the message object (a snapshot fanned out to N watchers is encoded once, see server/match/fields.js `_emit`
+ * and `Match.sendToMany`).
+ *
+ * This is `sendRaw` under a name that says what the caller is doing, because the two mistakes it exists to prevent
+ * are silent ones: passing a message OBJECT here (a `[object Object]` on the wire) and re-encoding per recipient
+ * (the CPU cost the fan-out change removed).
+ *
+ * @param {import('ws').WebSocket | null | undefined} ws
+ * @param {string} data an `encode()` result
+ * @param {{ droppable?: boolean, log?: object }} [opts]
+ * @returns {boolean} true when the frame was queued
+ */
+export function sendEncoded(ws, data, opts = undefined) {
+  if (typeof data !== 'string') return false;
+  return sendRaw(ws, data, opts);
 }
 
 /** True for frames that may be skipped under backpressure (only battle snapshots). */
@@ -334,11 +467,25 @@ export function send(ws, msg) {
  * Send to a session's current socket (no-op while disconnected). Never throws.
  * @param {Session | null | undefined} session
  * @param {object} msg
+ * @param {object} [log] the logger to name a terminated socket with (server/lobby.js passes its own)
  * @returns {boolean}
  */
-export function sendSession(session, msg) {
+export function sendSession(session, msg, log = null) {
   if (!session || !session.connected) return false;
-  return send(session.ws, msg);
+  const data = encode(msg);
+  if (data == null) return false;
+  return sendRaw(session.ws, data, { droppable: isDroppable(msg), log });
+}
+
+/**
+ * Send a session an ALREADY-encoded frame (the fan-out path: one `encode()` for N recipients — see `sendEncoded`).
+ * @param {Session | null | undefined} session
+ * @param {string} data @param {{ droppable?: boolean, log?: object }} [opts]
+ * @returns {boolean}
+ */
+export function sendEncodedSession(session, data, opts = undefined) {
+  if (!session || !session.connected) return false;
+  return sendEncoded(session.ws, data, opts);
 }
 
 /** @param {unknown} rid */
@@ -699,6 +846,9 @@ export class Network {
     const addr = clientAddress(req, this.opts.trustProxy);
     if (this.bannedEntry(addr.ip)) { try { ws.close(CLOSE.POLICY, 'banned'); } catch { /* ignore */ } return; }
     const conn = new Connection(ws, addr, this.now(), this.opts);
+    // 溯源信息（2026-11-05 的断线现场）：一个被背压 terminate 的 socket 必须在日志里说得清「是谁」。
+    // 地址在建立这条连接时就有；playerId 要等 `hello`，所以给一个**读时求值**的闭包，而不是此刻的快照。
+    SOCKET_OWNER.set(ws, { ip: addr.ip, key: addr.key, playerId: () => (conn.session ? conn.session.playerId : null) });
     this.conns.set(ws, conn);
     if (conn.key) this.connsPerKey.set(conn.key, (this.connsPerKey.get(conn.key) || 0) + 1);
     ws.on('message', (data, isBinary) => {
@@ -717,7 +867,11 @@ export class Network {
   }
 
   /** @param {Connection} conn @param {object} msg */
-  reply(conn, msg) { return send(conn.ws, msg); }
+  reply(conn, msg) {
+    const data = encode(msg);
+    if (data == null) return false;
+    return sendRaw(conn.ws, data, { droppable: isDroppable(msg), log: this.log });
+  }
 
   /** @param {Connection} conn */
   onFrame(conn, data, isBinary) {

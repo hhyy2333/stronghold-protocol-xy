@@ -2,6 +2,7 @@
 // Every client→server message is `{ t, rid?, ...fields }`. Unknown `t` or invalid fields ⇒ ERR.BAD_MSG.
 
 import { DIFFICULTIES, NAME_MAX_LEN, ROOM_CODE_LEN, MAX_ROOM_MODS, EMOTES, GEO, maxSeatsFrom, MIN_SEATS, DRAFT_CARDS_MAX } from './constants.js';
+import { CUSTOM_EMOTES } from './customEmotes.js';
 import { isDroppableChess } from './standIn.js';
 import { diySlotIds, validateDiyPicks } from './diy.js';
 import { cultivatedStats, isPotential, isCultivate, POTENTIAL_DEFAULT, CULTIVATE_DEFAULT, hasPotentialData } from './potential.js';
@@ -153,7 +154,10 @@ const isPerPlayer = (p) => isPlain(p) && isInt(p.killed, 0, 1e5) && isInt(p.tota
   && isStat(p.coins) && isStat(p.damageDealt) && isStat(p.bossDamage) && isStat(p.healingDone) && isStat(p.deaths)
   && isList(p.unitsEnd, RESULT_LIMITS.unitsEnd, isUnitEnd)
   && (p.unitStats === undefined || isList(p.unitStats, RESULT_LIMITS.unitStats, isUnitStat))
-  && (p.indomEmber === undefined || isIndomEmber(p.indomEmber));
+  && (p.indomEmber === undefined || isIndomEmber(p.indomEmber))
+  // 【圣佑】(业主 2026-11-06): the MATCH-LONG ammo total the snipe's damage is computed from — a plain non-negative
+  // integer, present only when the battle reports one (an absent field must stay absent, like indomEmber above).
+  && (p.hexAmmoTotal === undefined || isInt(p.hexAmmoTotal, 0, BIG));
 const isUnspawned = (u) => isPlain(u) && isId(u.enemyKey) && nullable(isId)(u.sourcePlayerId) && nullable((v) => isStr(v, 16))(u.tag)
   && optional((v) => isNum(v, 0, 1e6))(u.time);
 
@@ -394,17 +398,17 @@ export function checkNotOwned(list, getChess) {
 
 /**
  * `room.diy { picks }`: the player's 自选编队 — `{ [slotBaseId]: { charId, skillIndex?, uniEquipId? } | null }` for the
- * four DIY slots (data/backups.json `diy.slots`: two at tier 5, two at tier 6; shared/diy.js). An out-of-match setting
- * like 干员持有: stored per session / seat, a match takes the picks its seat had at its start. Structural limit below
- * (room for more slots in a later season); the semantic check (`checkDiyPicks`) is LENIENT, like checkNotOwned: an
+ * DIY slots (data/backups.json `diy.slots`: 盟约 is two at tier 5 and two at tier 6; 规程 is six at each. shared/diy.js).
+ * An out-of-match setting like 干员持有: stored per session / seat, a match takes the picks its seat had at its start.
+ * Structural limit below (12: the 规程 roster); the semantic check (`checkDiyPicks`) is LENIENT, like checkNotOwned: an
  * illegal pick — not a pick of the slot's tier, an operator without a kit, a prototype off its locked skill, an unknown
  * skill / module, the same operator twice in a tier, an owned operator in a second slot, an unknown slot — is dropped,
  * never the whole roster; only malformed input is BAD_MSG.
  */
-export const DIY_LIMITS = Object.freeze({ slots: 8 });
+export const DIY_LIMITS = Object.freeze({ slots: 12 });
 const isDiyPickWire = (p) => p === null || (isPlain(p) && isId(p.charId)
   && nullable((v) => isInt(v, 0, 9))(p.skillIndex) && nullable(isId)(p.uniEquipId));
-/** Structural check of `room.diy.picks`: a map of ≤ 8 slot ids → a pick `{ charId, skillIndex?, uniEquipId? }` or null. */
+/** Structural check of `room.diy.picks`: a map of ≤ 12 slot ids → a pick `{ charId, skillIndex?, uniEquipId? }` or null. */
 export const isDiyPicks = (v) => isMap(v, DIY_LIMITS.slots, isId, isDiyPickWire);
 
 // ---- 协议源石禁用 (业主 2026-10-21): room.hexBans { ids } ----------------------------------------------------------
@@ -835,11 +839,30 @@ export const C2S = {
   // match
   'g.infoReady': { setupRevision: (v) => isInt(v, 0, 2 ** 31), $optional: ['setupRevision'] },
   'g.band': { bandId: isId },
+  // 规程 选择自编：本局带进的槽位（每阶 0–2 名）。只判形状；上限、灰名单与名册由对局复检（shared/diyBring.js
+  // checkDiyBring，严格整份拒绝，与 room.diy 的宽松丢弃不同）。加性意图 ⇒ 老客户端不发它就一切照旧。
+  'g.diyBring': { slots: (v) => isList(v, DIY_LIMITS.slots, isId) },
   'g.bandSkip': {},
   // the strategy highlighted in the draft screen (user playtest #4 item 4): a turn that runs out takes it while it is
   // free (Match.timeoutBand); absent / null clears it
   'g.bandFocus': { bandId: nullable(isId), $optional: ['bandId'] },
   'g.buy': { slot: (v) => isInt(v, 0, 15) },
+  // 策略指令（official act3「策略技能的主动使用」）：一条消息覆盖四种目标形态，全部可选 ——
+  //   NO_TARGET   只发 {}
+  //   COMMON_CHESS 发 { uid }
+  //   SHOP_SLOT    发 { slot }
+  //   MAP_TILE     发 { row, col }
+  // 顶层有没有目标由服务端按该策略自己的 targetType 判（server/match/regimenCommands.js targetOf），协议层只判形状，
+  // 因此它和 g.move / g.art 一样用一个 target + 一个 slot，不另开四条消息。**没有指令的策略收到它**：服务端回
+  // BAD_TARGET「当前策略没有主动指令」，与其它意图的点名拒绝同一条口径（不静默吞掉）。
+  // 加性意图、$optional 齐全 ⇒ 老客户端不发它就一切照旧，PROTOCOL_VERSION 不动（先例 records.mine）。
+  'g.command': {
+    uid: (v) => v === undefined || v === null || isUid(v),
+    slot: (v) => v === undefined || v === null || isInt(v, 0, 15),
+    row: (v) => v === undefined || v === null || isInt(v, 0, GEO.ROWS - 1),
+    col: (v) => v === undefined || v === null || isInt(v, 0, GEO.COLS - 1),
+    $optional: ['uid', 'slot', 'row', 'col'],
+  },
   'g.refresh': {},
   'g.freeze': {},
   'g.levelUp': {},
@@ -918,7 +941,9 @@ export const C2S = {
   // 客户端用 HAS('room.list') 判断要不要请求它，所以这一条同时是**能力声明**。
   'room.list': {},
   'g.ready': { ready: isBool },
-  'g.emote': { id: (v) => EMOTES.includes(v) },
+  // 交流表情: the 36 official ids, plus this fork's own 18 (shared/customEmotes.js — committed art, not the official
+  // pictures; they join the wheel as extra pages). Anything else is BAD_MSG.
+  'g.emote': { id: (v) => EMOTES.includes(v) || CUSTOM_EMOTES.includes(v) },
   // playerId: the player tapped in the team panel (a 联防 / boss pair field shows two) — what an eliminated viewer or a
   // spectator seat follows from then on (Match.watchPref; community report of 2026-10-06, item 56)
   'g.watch': { fieldId: (v) => isStr(v, 32), playerId: isId, $optional: ['playerId'] },

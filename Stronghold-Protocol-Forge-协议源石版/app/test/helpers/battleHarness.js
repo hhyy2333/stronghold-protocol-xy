@@ -359,7 +359,11 @@ export function checkInvariants(b) {
       // (GEO.COLS = 21) — the sim keys every `r * COLS + c` on the canvas so a 27×33 map needs no dynamic stride. A
       // hardcoded 21 read the wrong cell for every column past 21 and threw "occupancy map out of sync" on correct
       // boards; it is read from the constant now so the two cannot drift apart again.
-      if (u.side === 'ally' && u.deployed && b._occ[u.tileR * COLS + u.tileC] !== u) bad(`occupancy map out of sync at ${u.tileR},${u.tileC}`, u);
+      // … except a summon that owns no tile: a body-mobile one (battle/bodies.js) and a 莱塔尼亚 pursuer
+      // (spawnToken opts.lethaniaPursuit, mem.lethaniaPursuit) both stand on tiles they do not own and own none — the
+      // deployment map is for deployable slots only (官方 act3 盟约召唤物，可以和干员 / 倒地单位 / 别的召唤物同格).
+      const ownsNoTile = u.bodyMobile || u.mem?.lethaniaPursuit === true;
+      if (u.side === 'ally' && u.deployed && !ownsNoTile && b._occ[u.tileR * COLS + u.tileC] !== u) bad(`occupancy map out of sync at ${u.tileR},${u.tileC}`, u);
     } else if (u.removeReason === 'killed' && u.hp !== 0 && !u.bossPool) bad(`killed with hp ${u.hp}`, u);
     else if (u.hp < 0) bad(`negative hp ${u.hp}`, u);
     if (u.side === 'enemy' && u.blockedBy && !u.blockedBy.blocking.includes(u)) bad('block link broken', u);

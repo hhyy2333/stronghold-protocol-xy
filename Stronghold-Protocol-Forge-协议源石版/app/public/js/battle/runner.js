@@ -447,6 +447,33 @@ export function createBattleRunner(deps) {
   }
 
   /**
+   * 临时层数（官方「击倒叠层」叠出来、不进固定层数的那些）：{ [playerId]: { [bondId]: n } }。
+   *
+   * 来源是战斗里玩家记录上的 `temporaryLayers`（sim 侧 server/sim/content/bonds/ursus.js 的 syncTempLayers 写的），
+   * 与 bondLayers 一样按「屏幕上这一场」取，返回绝对层数。业主 2026-11-13：官方的盟约格子上**总层数**变金色、
+   * 弹窗里拆成「层数 N」＋「+M」，这里的 M 就是它。
+   */
+  function tempMap() {
+    const out = {};
+    for (const e of entries.values()) {
+      const b = e.battle;
+      if (!b || typeof b.getPlayer !== 'function') continue;
+      for (const sp of Array.isArray(e.spec.players) ? e.spec.players : []) {
+        const ps = sp && sp.playerId != null ? b.getPlayer(sp.playerId) : null;
+        const t = ps && ps.temporaryLayers && typeof ps.temporaryLayers === 'object' ? ps.temporaryLayers : null;
+        if (!t) continue;
+        for (const [id, v] of Object.entries(t)) {
+          const n = Number(v);
+          if (!Number.isFinite(n) || !(n > 0)) continue;
+          out[sp.playerId] = out[sp.playerId] || {};
+          out[sp.playerId][id] = n;
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * The 联防 field on screen (never an older round's kept entry, nor while a new battle is being prepared): each
    * leaker's enemies still standing { [playerId]: n } (absent = none left), else null.
    */
@@ -473,11 +500,11 @@ export function createBattleRunner(deps) {
 
   function state() {
     const e = cur;
-    if (!e) return loading ? { loading: true, battleId: loading.battleId, fieldId: loading.fieldId, kind: loading.kind, leaks: leakMap(), uniteLeft: uniteLeftMap(), bondLayers: layerMap(), bondCaps: {} } : null;
+    if (!e) return loading ? { loading: true, battleId: loading.battleId, fieldId: loading.fieldId, kind: loading.kind, leaks: leakMap(), uniteLeft: uniteLeftMap(), bondLayers: layerMap(), bondTemp: {}, bondCaps: {} } : null;
     return {
       battleId: e.battleId, fieldId: e.fieldId, kind: e.kind, authoritative: e.authoritative, watch: e.watch,
       done: e.done, own: e.own, members: e.members.slice(), loading: !!loading, speed: e.speed, paused: pausedAt != null,
-      leaks: leakMap(), uniteLeft: uniteLeftMap(), bondLayers: layerMap(), bondCaps: capMap(),
+      leaks: leakMap(), uniteLeft: uniteLeftMap(), bondLayers: layerMap(), bondTemp: tempMap(), bondCaps: capMap(),
     };
   }
 
@@ -529,7 +556,16 @@ export function createBattleRunner(deps) {
     const flags = b.flags || {};
     // 每玩家开关（【突破极限】）：没有这张表 ⇒ 整场 flag 说了算，与从前逐字节相同
     const byPlayer = flags.layerGainsByPlayer && typeof flags.layerGainsByPlayer === 'object' ? flags.layerGainsByPlayer : null;
-    if (!byPlayer && flags.layerGainsEnabled === false) return;
+    // 注意：首领关 / 联防 会把**固定层数**的增益关掉（layerGainsEnabled false），但临时层数照样会有
+    // （击倒叠层是盟约自己的记账，不是 addLayers）。所以这里不能整段 return：先记下临时层，再看要不要数固定层。
+    const tempNow = tempMap();
+    const tempSig = JSON.stringify(tempNow);
+    if (!byPlayer && flags.layerGainsEnabled === false) {
+      if (tempSig === e.tempSig) return;
+      e.tempSig = tempSig;
+      leaksDirty = true;
+      return;
+    }
     const gainsOn = (pid) => (byPlayer && typeof byPlayer[pid] === 'boolean' ? byPlayer[pid] : flags.layerGainsEnabled !== false);
     let sum = 0;
     let live = null;
@@ -553,8 +589,11 @@ export function createBattleRunner(deps) {
         live[sp.playerId][id] = n;
       }
     }
-    if (sum === e.layerSum) return;
+    // 临时层数也会变（击倒叠层、战斗开始时的加成），而它**不进**永久层数 —— 只比 sum 会漏掉这些变化，
+    // 盟约格子上的总层数就停在旧值。这里把「本场是否有临时层」也并进指纹。
+    if (sum === e.layerSum && tempSig === e.tempSig) return;
     e.layerSum = sum;
+    e.tempSig = tempSig;
     e.live = live;
     leaksDirty = true;
   }

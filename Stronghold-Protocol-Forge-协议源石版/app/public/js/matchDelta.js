@@ -19,6 +19,12 @@
 //     patch with `gone: true` drops that field entry the same way).
 //   * `fields` arrives as per-entry patches (a changed entry carries only what changed, a new one is whole, a dropped one
 //     is `{ fieldId, gone: true }`); `fieldsFull: true` (the whole list) is accepted too.
+//   * STREAM NUMBERS (0.19.54, ported from upstream 0.4.0 `shared/stateDelta.js` StateReceiver): every frame carries
+//     `seq`, and a delta carries `base` = the `seq` of the frame it patches. The state this module materializes keeps the
+//     last number it applied, so the NEXT delta can be checked against it: a `base` that is not the number we hold means
+//     a frame was lost (or arrives out of order), and the merge is REFUSED on the spot — one frame of latency instead of
+//     up to `PUBLIC_FULL_EVERY` (≈3.2 s) of a silently wrong roster. A frame without numbers (an older server, a test
+//     fixture, a `StubMatch`) behaves exactly as before: nothing to check, nothing refused.
 //   * arrays are copied, never aliased: the state this module returns is stable for the UI and safe to mutate by nobody.
 //
 // The functions are pure (no store, no net, no DOM) so they are unit-testable on their own: test/match/public-delta.test.js.
@@ -28,14 +34,21 @@ export const emptyPublic = () => ({});
 
 /**
  * Whether a frame may be merged into `base`. False means "ask for a full frame again" (the caller's self-healing path):
- * a delta with nothing to merge into, or a patch that names no seat at all (malformed, or the server's shape changed
- * under an old client) — an unmergeable frame must never be applied half-way.
+ * a delta with nothing to merge into, a patch that names no seat at all (malformed, or the server's shape changed under
+ * an old client), or a STREAM GAP — the frame patches a number that is not the one `base` was built from, so at least
+ * one frame between them never arrived. An unmergeable frame must never be applied half-way.
  * @param {unknown} base the materialized state (null/undefined when there is none)
  * @param {any} frame an `m.public` frame
  */
 export function canMerge(base, frame) {
   if (!base || typeof base !== 'object') return false;
   if (!frame || frame.t !== 'm.public' || frame.delta !== true) return false;
+  // stream numbers (0.19.54): a delta names the frame it patches. Absent numbers mean an older server / a test fixture,
+  // and nothing is checked — the keepalive is then the only self-healing path, exactly as before.
+  if (isSeq(frame.base) && isSeq(frame.seq)) {
+    const held = streamSeq.get(base);
+    if (isSeq(held) && frame.base !== held) return false;
+  }
   if (frame.players !== undefined) {
     if (!Array.isArray(frame.players)) return false;
     for (const p of frame.players) {
@@ -53,7 +66,13 @@ export function canMerge(base, frame) {
 }
 
 /** The wire markers of a delta frame: never part of the materialized state. */
-const MARKERS = new Set(['t', 'rid', 'delta', 'fieldsFull', 'gone', 'players', 'fields']);
+const MARKERS = new Set(['t', 'rid', 'delta', 'fieldsFull', 'gone', 'players', 'fields', 'seq', 'base']);
+
+/** The number a materialized state was built from (WeakMap, so the state the store holds keeps its shape untouched). */
+const streamSeq = new WeakMap();
+
+/** Whether `v` can be a stream number (`undefined` is not one: an older server sends none and nothing is checked). */
+const isSeq = (v) => Number.isSafeInteger(v) && v >= 0;
 
 /**
  * Merge one delta frame into `base` (never mutated).
@@ -138,9 +157,13 @@ export function mergePublic(base, frame) {
  * The full client-side rule, in one call: a delta is merged into `base`, a FULL frame replaces it. `ok: false` means
  * "cannot be merged — ask the server for a full frame (`g.publicFull`)"; the caller must not apply the frame then.
  *
+ * A FULL frame is a baseline only when it is NEWER than the state it replaces: a stale one (out of order, or a replay)
+ * would rewind the baseline and make every following delta fail, so it is refused like a stale delta. The check needs
+ * both numbers; without them (an older server) the full frame always wins, exactly as before.
+ *
  * @param {Record<string, any> | null} base the materialized state (null when the client has none)
  * @param {any} frame an `m.public` frame
- * @returns {{ ok: true, state: Record<string, any> } | { ok: false, reason: 'no-base' | 'bad-delta' }}
+ * @returns {{ ok: true, state: Record<string, any> } | { ok: false, reason: 'no-base' | 'bad-delta' | 'stale' }}
  */
 export function applyPublic(base, frame) {
   if (!frame || frame.t !== 'm.public') return { ok: false, reason: 'bad-delta' };
@@ -148,9 +171,15 @@ export function applyPublic(base, frame) {
     if (!canMerge(base, frame)) return { ok: false, reason: base ? 'bad-delta' : 'no-base' };
     const state = mergePublic(base, frame);
     if (state == null) return { ok: false, reason: 'bad-delta' };
+    if (isSeq(frame.seq)) streamSeq.set(state, frame.seq);
     return { ok: true, state };
   }
-  return { ok: true, state: clonePublic(frame) };
+  // a full frame: never let an older one rewind a newer baseline
+  const held = base && typeof base === 'object' ? streamSeq.get(base) : undefined;
+  if (isSeq(held) && isSeq(frame.seq) && frame.seq <= held) return { ok: false, reason: 'stale' };
+  const state = clonePublic(frame);
+  if (isSeq(frame.seq)) streamSeq.set(state, frame.seq);
+  return { ok: true, state };
 }
 
 /** How deep a JSON value of a FULL frame is copied (a view is shallow: the deepest thing the wire carries is
@@ -182,7 +211,10 @@ function copyValue(v, depth) {
 export function clonePublic(frame) {
   const out = {};
   for (const [k, v] of Object.entries(frame)) {
-    if (k === 't' || k === 'rid' || k === 'delta' || k === 'fieldsFull' || k === 'gone') continue;
+    // markers, never state: the wire type/rid, the delta flag, the fields-full shortcut, the gone list, and the stream
+    // numbers (seq/base — a WeakMap keeps them, see applyPublic; materializing them would put a frame counter into every
+    // consumer's view)
+    if (k === 't' || k === 'rid' || k === 'delta' || k === 'fieldsFull' || k === 'gone' || k === 'seq' || k === 'base') continue;
     if (k === 'players' && Array.isArray(v)) { out[k] = v.map((row) => normalizeRow(copyValue(row, COPY_DEPTH))); continue; }
     out[k] = copyValue(v, COPY_DEPTH);
   }

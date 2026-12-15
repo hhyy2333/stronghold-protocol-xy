@@ -81,6 +81,21 @@ const TERRAIN_TIPS = Object.freeze({
       return out;
     },
   },
+  speedup: {
+    name: N_('加速地板'), tag: N_('特殊地形'),
+    // the numbers are the tile's own blackboard (data/stages.json legend `bb`: attack_speed 25 / move_speed 1.5),
+    // the very values the sim reads (sim/content/devices.js tickSpeedup)
+    lines: (st, tile) => {
+      const b = isObj(tile?.bb) ? tile.bb : {};
+      const aspd = param(b.attack_speed, 0);
+      const move = param(b.move_speed, 1);
+      const out = [];
+      if (aspd) out.push(t('站在其上的干员攻击速度 +{aspd}', { aspd }));
+      if (move && move !== 1) out.push(t('经过的敌方单位移动速度 ×{move}', { move }));
+      out.push(t('加速效果在地块上获得后不会因为离开而消失，整场战斗保留'));
+      return out;
+    },
+  },
   start: { name: N_('红门'), tag: N_('敌方入口'), lines: () => [t('敌方单位从这里出场')] },
   end: { name: N_('蓝门'), tag: N_('保护目标'), lines: () => [t('敌人走进这里会扣你的目标生命值（LP），一回合至多 10 点')] },
   telin: { name: N_('传送入口'), tag: N_('特殊地形'), lines: () => [t('敌人走到这里会从场上消失')] },
@@ -123,7 +138,7 @@ export function terrainInfo(stage, row, col) {
   if (tile.height === 'HIGH') facts.push(t('高台'));
   if (tile.groundPassable === false) facts.push(t('只有空中单位能通过'));
   else if (tile.groundPassable === true) facts.push(t('地面单位可通过'));
-  return { key, name: t(tip.name), tag: t(tip.tag), row, col, lines: tip.lines(stage.special).filter((s) => typeof s === 'string' && s), facts };
+  return { key, name: t(tip.name), tag: t(tip.tag), row, col, lines: tip.lines(stage.special, tile).filter((s) => typeof s === 'string' && s), facts };
 }
 
 // ---- stage device tips (GitHub #228, PR #229 by @rickylxw: the stage DEVICES, not only the tiles) ---------------------

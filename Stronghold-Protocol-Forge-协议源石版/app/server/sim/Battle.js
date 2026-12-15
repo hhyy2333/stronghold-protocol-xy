@@ -34,6 +34,7 @@
 //   spawns.js        spawn queue, routes, spawnEnemy; hidden enemies, boss pool sync, field clamp, list compaction
 //   deploy.js        deploy, kill, retreat, removal bookkeeping, redeploys, leaks
 //   blocking.js      contact blocking, block release, the 隐匿 switch-off after a block
+//   bodies.js        不带部署位的身体（官方 act3 盟约召唤物）：注册、走位、按身体接触挡人、离场注销
 //   status.js        buffs, catalogue statuses (抵抗, 寒冷 → 冻结, 诱导, 恐惧 …), "同名效果取最高", the buff tick
 //   combat.js        damage / heal / HP loss (damage.js pipeline), projectiles, forced attacks
 //   queries.js       enemy tile index, unit queries (tiles, grid, radius, selectability), players, range rebuilds
@@ -60,6 +61,7 @@ import { BattleHooks } from './battle/hooks.js';
 import { BattleSpawns } from './battle/spawns.js';
 import { BattleDeploy } from './battle/deploy.js';
 import { BattleBlocking } from './battle/blocking.js';
+import { BattleBodies } from './battle/bodies.js';
 import { BattleStatus } from './battle/status.js';
 import { BattleCombat } from './battle/combat.js';
 import { BattleQueries } from './battle/queries.js';
@@ -200,6 +202,11 @@ export class Battle {
     this._frameName = new Array(MAX_HOOK_DEPTH).fill(null);   // open hook/callback frames (diagnostics, _chain)
     this._frameOwner = new Array(MAX_HOOK_DEPTH).fill(null);
     this._frameCtx = new Array(MAX_HOOK_DEPTH).fill(null);
+    // 每层帧的**环指纹**（hooks.js `_frameKey`）：一个整数，开帧时由「父帧指纹 × 乘数 ＋ 帧名序号」算出，不拼字符串。
+    // `_frameKeys` 是帧名 → 序号的那本小字典：**每个名字只在第一次出现时**查一次表，之后每层帧只有一次 Map.get。
+    // 两者都只在递归闸门自己需要的地方读（`_depthError` 的去重键），战斗逻辑一行都不看 —— 改不动战斗结果。
+    this._frameSig = new Array(MAX_HOOK_DEPTH).fill(0);
+    this._frameKeys = new Map();
     // 每局每插件的调用预算（DESIGN §28.52）：一本账 = 一个声明了 `pack.json.callBudget` 的包。没声明的包不在
     // `_packBudget` 里 ⇒ 记账那一步立刻放行，module 档一行都不多跑（这是「按档启用」的落点）。
     // `_packScope` = 当前正在装机 / 正在跑的那个包；`on` / `after` / `every` / `addBuff` 据此给新东西盖 `pack` 标记。
@@ -211,7 +218,12 @@ export class Battle {
     this._sched = [];
     this._evq = [];
     this.projectiles = new ProjectileSystem(this);
+    // 部署占位表：一格一个**可部署位**的占用者。
+    // 官方 act3 的召唤物（【莱塔尼亚】的小节 / 乐部）会走位、会挡人、会挨打，但**不占部署位** —— 它们有自己的通道
+    // （下面 `_bodies` / Unit.bodyMobile），见 battle/bodies.js。
     this._occ = new Array(ROWS * COLS).fill(null);
+    /** 不带部署位、按身体自走自挡的单位（官方召唤物；battle/bodies.js registerBody / bodyBlock）。 */
+    this._bodies = [];
     this._eb = new Array(ROWS * COLS);   // range buckets (colliders: queries.js _buildEnemyIndex)
     for (let i = 0; i < this._eb.length; i++) this._eb[i] = [];
     this._ebUsed = [];
@@ -234,6 +246,11 @@ export class Battle {
     this.errors = [];
     this.errorCount = 0;
     this._errKeys = new Set();
+    // 递归闸门的去重缓存（hooks.js `_depthError`）：`hookDepth:<事件名>` → 这**一条环**的指纹集合（见 `_frameSig`）。
+    // 命中（同一个 label、同一个指纹）就只 `errorCount++`，跳过 `new Error` / `_chain` / 日志格式化 ——
+    // 2026-11-05 CPU 事故的那个优化。按「环」而不是只按 label 去重：0.19.49 只记第一条的取舍把 2026-11-06
+    // 第二条结构不同的环整个弄丢了。
+    this._depthKeys = new Map();
     this._result = null;
     this._skills = { onDamaged: (u) => { if (u.skill) u.skill.onDamaged(); } };
     this.remainingDistance = (e) => remainingDistance(this, e);
@@ -287,7 +304,7 @@ export class Battle {
 }
 
 // the method modules, in this order (a name defined twice is an error, never a silent override)
-for (const part of [BattlePlayers, BattleLifecycle, BattleHooks, BattleSpawns, BattleDeploy, BattleBlocking, BattleStatus, BattleCombat, BattleQueries, BattleSummons, BattleTiles, BattleDisplacement, BattleEconomy, BattleEvents]) {
+for (const part of [BattlePlayers, BattleLifecycle, BattleHooks, BattleSpawns, BattleDeploy, BattleBlocking, BattleBodies, BattleStatus, BattleCombat, BattleQueries, BattleSummons, BattleTiles, BattleDisplacement, BattleEconomy, BattleEvents]) {
   for (const key of Reflect.ownKeys(part.prototype)) {
     if (key === 'constructor') continue;
     if (Object.prototype.hasOwnProperty.call(Battle.prototype, key)) throw new Error(`Battle.${String(key)} is defined twice`);
@@ -312,3 +329,4 @@ for (const name of ['start', 'step', 'runToEnd', 'forceEnd', 'result']) {
 }
 
 export default Battle;
+

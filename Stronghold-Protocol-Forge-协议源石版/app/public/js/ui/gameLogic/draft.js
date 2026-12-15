@@ -91,10 +91,19 @@ export function normalizePersonalChoice(pub, priv, myId) {
   const choice = priv?.personalChoice;
   if (pub?.phase !== PHASE.PREP || !priv || priv.playerId !== myId || priv.alive === false
     || !choice || choice.round !== pub.round) return null;
+  // 「追随者们」band_random 的指令替换（kind 'command'）：同一条 personalChoice 通道，只是标题与卡片不同。
+  // 卡片的 shape 是 { kind: 'command', effectId, name, desc, descRaw, iconId }，不是悬赏卡（没有 enemyKey / coin），
+  // 所以这里按 kind 换标题；卡面本身由 ChoiceOverlay 原样渲染 name / desc。
+  const isCommand = choice.kind === 'command';
   return {
-    ...normalizeSp({ family: 'bounty', name: t('教鞭 · 战术特训'), desc: t('请选择一项战术特训'),
-      cards: choice.cards, turn: myId, order: [myId], picks: {} }),
+    ...normalizeSp({
+      family: isCommand ? 'command' : 'bounty',
+      name: isCommand ? t('好多委托！ · 更换指令') : t('教鞭 · 战术特训'),
+      desc: isCommand ? t('请选择一项指令替换当前指令') : t('请选择一项战术特训'),
+      cards: choice.cards, turn: myId, order: [myId], picks: {},
+    }),
     id: choice.id,
+    kind: isCommand ? 'command' : 'bounty',
   };
 }
 

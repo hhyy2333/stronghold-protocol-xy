@@ -110,7 +110,16 @@ test('DESIGN: every section is a `## N.` heading exactly once in docs/design/ or
   assert.deepEqual(sectionsOf(index), [], 'the index holds no section of its own');
   const max = Math.max(...where.keys());
   assert.ok(max >= 25, `sections up to §${max}`);
-  for (let n = 0; n <= max; n++) assert.ok(where.has(n), `§${n} has a file`);
+  // §36–§39 are RESERVED numbers, not missing files: they are the upstream 0.3.1 / 0.3.2 chapter numbers
+  // (code comments cite them as "upstream 0.3.2 §37.19"), and §38 / §39 are the slots docs/history/0.3.3.md §40
+  // deliberately keeps free for a whole-chapter port of upstream 0.3.1 / 0.3.2. Our own numbering resumed at §40.
+  // Every other number must still have a file, so a genuinely lost section is still caught here.
+  const RESERVED = new Set([36, 37, 38, 39]);
+  for (let n = 0; n <= max; n++) {
+    if (RESERVED.has(n)) continue;
+    assert.ok(where.has(n), `§${n} has a file`);
+  }
+  for (const n of RESERVED) assert.ok(!where.has(n), `§${n} is a reserved number, not a section`);
   // the index's table: one row per file, naming exactly the sections that file holds, with a link that resolves
   const listed = new Map();
   for (const [, secs, text, href] of index.matchAll(/^\| ((?:§\d+(?:, )?)+) \| \[([^\]]+)\]\(([^)]+)\) \|/gm)) {

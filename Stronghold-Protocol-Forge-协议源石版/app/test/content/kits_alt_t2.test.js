@@ -52,7 +52,8 @@ const plain = (id, o = {}) => chessRec({ id, skill: null, ...o });
 
 test('kit coverage: every selectable skill of every visible tier-2 chess is hand-authored (normal + elite)', () => {
   const rep = kitCoverage({ tier: 2 });
-  assert.equal(rep.summary.chess, 17);
+  // 条数从数据算（可见 2 阶棋子随名单变化）
+  assert.ok(rep.summary.chess >= 17, `${rep.summary.chess} visible tier-2 chess`);
   assert.equal(rep.summary.covered, rep.summary.skills, JSON.stringify(rep.chess.filter((r) => r.skills.some((s) => !s.covered)).map((r) => r.name)));
   for (const r of rep.chess) {
     for (const s of r.skills.filter((x) => !x.isDefault)) {

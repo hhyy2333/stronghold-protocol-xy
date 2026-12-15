@@ -137,26 +137,42 @@ function capOf(caps, playerId) {
  * 0 / 非有限数 = 无上限（与 shared/constants.js 的约定一致）。
  * @param {any[]} bonds @param {Record<string, number>|null|undefined} live @param {number} [cap] this player's layer cap
  */
-export function withLiveLayers(bonds, live, cap = BOND_LAYER_CAP) {
+export function withLiveLayers(bonds, live, cap = BOND_LAYER_CAP, temp = null) {
   const list = Array.isArray(bonds) ? bonds : [];
-  if (!isObj(live)) return list;
+  const liveOn = isObj(live);
+  const tempOn = isObj(temp);
+  if (!liveOn && !tempOn) return list;
   const c = Number(cap);
   const limit = Number.isFinite(c) && c > 0 ? c : Infinity;
-  const ids = Object.keys(live).filter((id) => Number.isFinite(live[id]) && live[id] > 0);
-  if (!ids.length) return list;
+  const ids = liveOn ? Object.keys(live).filter((id) => Number.isFinite(live[id]) && live[id] > 0) : [];
+  const tids = tempOn ? Object.keys(temp).filter((id) => Number.isFinite(temp[id]) && temp[id] > 0) : [];
+  if (!ids.length && !tids.length) return list;
   let changed = false;
   const out = list.map((b) => {
-    const n = isObj(b) && typeof b.bondId === 'string' ? live[b.bondId] : undefined;
-    if (!Number.isFinite(n)) return b;
-    const v = Math.min(limit, n);
-    if (!(v > (Number(b.layers) || 0))) return b;
-    changed = true;
-    return { ...b, layers: v };
+    if (!isObj(b) || typeof b.bondId !== 'string') return b;
+    let next = b;
+    const n = liveOn ? live[b.bondId] : undefined;
+    if (Number.isFinite(n)) {
+      const v = Math.min(limit, n);
+      if (v > (Number(b.layers) || 0)) next = { ...next, layers: v };
+    }
+    // 临时层数（官方「击倒叠层」）：单独一个字段，显示层数 = layers + temp（业主 2026-11-13）。
+    const t = tempOn ? Math.max(0, Math.floor(Number(temp[b.bondId]) || 0)) : 0;
+    if (t > 0 && t !== (Number(next.temp) || 0)) next = { ...next, temp: t };
+    if (next !== b) changed = true;
+    return next;
   });
+  const tempOfId = (id) => (tempOn ? Math.max(0, Math.floor(Number(temp[id]) || 0)) : 0);
   for (const id of ids) {
     if (out.some((b) => isObj(b) && b.bondId === id)) continue;
     changed = true;
-    out.push({ bondId: id, count: 0, active: false, tier: 0, layers: Math.min(limit, live[id]) });
+    const t = tempOfId(id);
+    out.push({ bondId: id, count: 0, active: false, tier: 0, layers: Math.min(limit, live[id]), ...(t > 0 ? { temp: t } : null) });
+  }
+  for (const id of tids) {
+    if (out.some((b) => isObj(b) && b.bondId === id)) continue;
+    changed = true;
+    out.push({ bondId: id, count: 0, active: false, tier: 0, layers: 0, temp: Math.max(0, Math.floor(temp[id])) });
   }
   return changed ? out : list;
 }
@@ -199,10 +215,10 @@ export function ownerBoard(field, ownerId, extra = null) {
  *   bondCaps: the runner's state().bondCaps (【突破极限】每玩家的叠层上限, null = BOND_LAYER_CAP)
  * @returns {{ ownerId: string, self: boolean, name: string|null, bonds: any[] }}
  */
-export function stripView({ pub, priv = null, myId, fieldId = null, field = null, layer = 'ALL', halves = false, watched = null, live = null, bondCaps = null }) {
+export function stripView({ pub, priv = null, myId, fieldId = null, field = null, layer = 'ALL', halves = false, watched = null, live = null, bondCaps = null, temp = null }) {
   const ownerId = bondOwnerId({ pub, myId, fieldId, field, layer, halves, watched });
   const self = ownerId === myId;
-  const bonds = withLiveLayers(ownerBonds({ pub, priv, myId, ownerId }), isObj(live) ? live[ownerId] : null, capOf(bondCaps, ownerId));
+  const bonds = withLiveLayers(ownerBonds({ pub, priv, myId, ownerId }), isObj(live) ? live[ownerId] : null, capOf(bondCaps, ownerId), isObj(temp) ? temp[ownerId] : null);
   return { ownerId, self, name: self ? null : nameOf(pub, ownerId), bonds };
 }
 
@@ -218,12 +234,14 @@ export function stripView({ pub, priv = null, myId, fieldId = null, field = null
  * @returns {{ fieldId: string|null, ownerId: string, self: boolean, name: string|null, bonds: any[] }}
  */
 export function screenStrip({ pub, priv = null, myId, combat = false, settle = false, watchingOther = false, watching = null, home = null,
-  battleFieldId = null, field = null, layers = [], layer = 'ALL', who = null, bondLayers = null, bondCaps = null }) {
+  battleFieldId = null, field = null, layers = [], layer = 'ALL', who = null, bondLayers = null, bondCaps = null, bondTemp = null }) {
   const fieldId = screenFieldId({ combat, settle, watchingOther, watching, home, battleFieldId });
   const halves = Array.isArray(layers) && layers.length > 0 && isObj(field) && field.fieldId === fieldId;
   const live = (combat || settle) && isObj(bondLayers) ? bondLayers : null;
+  // 临时层数（官方盟约格子上的金色总层数 / 弹窗里的 +M）：与 live 同一套「只在战斗 / 结算期生效」的口径。
+  const temp = (combat || settle) && isObj(bondTemp) ? bondTemp : null;
   const watched = watchingOther ? watchedPlayer(who, watching) : null;
-  return { fieldId, ...stripView({ pub, priv, myId, fieldId, field, layer, halves, watched, live, bondCaps }) };
+  return { fieldId, ...stripView({ pub, priv, myId, fieldId, field, layer, halves, watched, live, bondCaps, temp }) };
 }
 
 /**
@@ -231,8 +249,8 @@ export function screenStrip({ pub, priv = null, myId, combat = false, settle = f
  * @param {{ pub: any, priv?: any, myId: string, ownerId: string, live?: Record<string, Record<string, number>>|null,
  *   bondCaps?: Record<string, number>|null }} o
  */
-export function playerBonds({ pub, priv = null, myId, ownerId, live = null, bondCaps = null }) {
-  return withLiveLayers(ownerBonds({ pub, priv, myId, ownerId }), isObj(live) ? live[ownerId] : null, capOf(bondCaps, ownerId));
+export function playerBonds({ pub, priv = null, myId, ownerId, live = null, bondCaps = null, temp = null }) {
+  return withLiveLayers(ownerBonds({ pub, priv, myId, ownerId }), isObj(live) ? live[ownerId] : null, capOf(bondCaps, ownerId), isObj(temp) ? temp[ownerId] : null);
 }
 
 /**
@@ -276,10 +294,10 @@ export function toggleBond(open, id, ownerId, from) {
  *   bondCaps: its state().bondCaps (【突破极限】)
  * @returns {{ bondId: string, ownerId: string, self: boolean, name: string|null, entry: any, priv: any }|null}
  */
-export function popupView({ open, pub, priv = null, myId, field = null, units = null, live = null, bondCaps = null }) {
+export function popupView({ open, pub, priv = null, myId, field = null, units = null, live = null, bondCaps = null, temp = null }) {
   if (!isObj(open) || typeof open.id !== 'string' || !open.id) return null;
   const ownerId = typeof open.ownerId === 'string' && open.ownerId ? open.ownerId : myId;
   const self = ownerId === myId;
-  const entry = playerBonds({ pub, priv, myId, ownerId, live, bondCaps }).find((b) => isObj(b) && b.bondId === open.id) || null;
+  const entry = playerBonds({ pub, priv, myId, ownerId, live, bondCaps, temp }).find((b) => isObj(b) && b.bondId === open.id) || null;
   return { bondId: open.id, ownerId, self, name: self ? null : nameOf(pub, ownerId), entry, priv: self ? priv : ownerBoard(field, ownerId, units) };
 }

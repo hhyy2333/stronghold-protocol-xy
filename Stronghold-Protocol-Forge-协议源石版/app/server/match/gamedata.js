@@ -25,6 +25,10 @@ import { standInRecord } from '../../shared/standIn.js';
 import { MAX_OFFER_SLOTS } from './player/common.js';
 // 策略轮选的重不重复开关（data/config.json bandDraft.duplicatesAllowed）：服务端与客户端读同一个定义。
 import { bandDuplicatesAllowed } from '../../shared/bandDraft.js';
+// 灰卡的点名豁免（业主 2026-11-21「让空弦在拉特兰被禁时不会被禁」）：棋盘行按 chessId 前缀点名，两端共读一份表。
+import { bondDrawExemptAll } from '../../shared/bondDrawExempt.js';
+// 选择自编（规程的 CUSTOM_CHECK）：每阶带入上限的两道数据闸门，两端共读一份实现。
+import { diyBringLimitsOf } from '../../shared/diyBring.js';
 // 棋子的价格规则（mode 覆盖 → 记录自带 price → 阶级表 → 缺省）：**一份实现，两端共读** —— 测试场的干员面板
 // （业主 2026-10-26「可以购买任何干员」）要显示的就是这里会扣的那个数，面板没有别的渠道问服务端。
 import { chessPriceOf, TIER_CHESS_PRICE } from '../../shared/chessPrice.js';
@@ -698,6 +702,41 @@ export class GameData {
     return typeof t === 'number' && Number.isFinite(t) && t > 0 ? t : DEFAULTS.timers[key] ?? 10;
   }
 
+  /**
+   * 规程的灰卡判据（`version.rules.bondDraw === 'regulation'`）：核心盟约决定，没有核心的才看附加盟约。
+   * 官方多人录像 BV1hmWL6fEmQ（00:13 / 01:20）：初雪在「谢拉格灰掉、协防亮着」时仍被禁 —— 就是这条。
+   * 盟约的四个版本没有这个键，走「全部盟约都灰才算灰」的老判据。
+   */
+  get regulationBondDraw() { return this.config.version?.rules?.bondDraw === 'regulation'; }
+
+  /**
+   * 自选槽位在本局是否整块禁掉（`diyBanned`）：`off` = 本局被关掉的盟约（抽到的禁 + 模式的静态名单）。
+   * 规程按核心盟约判；其它赛季仍按「所有盟约都灰」判。
+   * @param {any} rec 该槽位合成的自选记录（`shared/diy.js` diyRecord，`rec.bonds` 是它派生的盟约）
+   * @param {Set<string>} off 本局被关掉的盟约 id
+   */
+  bondsExclude(rec, off) {
+    const bonds = Array.isArray(rec?.bonds) ? rec.bonds : [];
+    if (!this.regulationBondDraw) return bonds.length > 0 && bonds.every(b => off.has(b));
+    const core = bonds.filter(b => this.bond(b)?.isCore);
+    const relevant = core.length ? core : bonds;
+    if (!(relevant.length > 0 && relevant.every(b => off.has(b)))) return false;
+    // 点名豁免（业主 2026-11-21「让空弦在拉特兰被禁时不会被禁」，shared/bondDrawExempt.js）：
+    // 只在**真的会被禁**之后再看一眼 —— 被灰的那几条若整批列在这名干员的豁免里，就放行。
+    return !bondDrawExemptAll(rec, relevant);
+  }
+
+  /** 每阶「选择自编」的带入上限；这份数据没有那一步时返回 null（`shared/diyBring.js`）。 */
+  get diyBringLimits() { return diyBringLimitsOf(this.config); }
+
+  /** 「选择自编」的官方秒数（enterSteps CUSTOM_CHECK 的 `time`；规程是 30）。 */
+  customCheckSeconds() {
+    const steps = this.config?.timers?.enterSteps;
+    const step = Array.isArray(steps) ? steps.find((s) => s && s.step === 'CUSTOM_CHECK') : null;
+    const t = step && Number(step.time);
+    return Number.isFinite(t) && t > 0 ? t : 30;
+  }
+
   get lpCapPerRound() { return posIntOr(this.config.lpCapPerRound, DEFAULTS.lpCapPerRound); }
   /**
    * Boss overtime (`bossTurnHpReduceTime` 150 / 1 LP per second): a server turn timer of turnInfoDataDict like
@@ -768,9 +807,26 @@ export class GameData {
   }
 
   /** Band usable in this mode type. */
+  /**
+   * `bandId` 在**本局模式**下是否可用（策略选秀 / 机器人 / 审计的唯一判据）。
+   *
+   * 两级，顺序固定：
+   *   ① `inactiveModeIdList`（官方 act3 口径，**按具体模式 id 排除**）—— 有它就以它为准，
+   *      本局 `this.modeId` 在里面就不可用。为什么先看它：它是官方表里更细的那一层，
+   *      而 `modeTypeList` 只有 LOCAL / SINGLE / MULTI 三档，表达不了「单人只用标准模拟禁用」这种粒度
+   *      （act3 有 29 张策略正是这一档，只有 band_protect 是「禁掉全部单人」）。
+   *   ② `modeTypeList`（act2 口径，**按模式类型允许**）—— 没有 `inactiveModeIdList` 时照旧。
+   *
+   * 两张表互不覆盖：act3 的策略**只**有 ①，act2 的**只**有 ②，所以「act2 保留的 13 张」判定不变，
+   * 加指令系统以前的对局逐字节不受影响。
+   * @param {string} bandId
+   */
   bandAllowed(bandId) {
     const b = this.band(bandId);
     if (!b) return false;
+    if (Array.isArray(b.inactiveModeIdList) && b.inactiveModeIdList.length) {
+      return !(this.modeId && b.inactiveModeIdList.includes(this.modeId));
+    }
     const list = Array.isArray(b.modeTypeList) ? b.modeTypeList : null;
     if (!list) return true;
     return list.includes(this.isSolo ? 'SINGLE' : 'MULTI');

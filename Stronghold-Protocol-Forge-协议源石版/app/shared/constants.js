@@ -31,7 +31,7 @@ export const MOD_API_VERSION = 1;
 /** Release version shown to players (title screen, server banner, /healthz). Kept equal to package.json "version"
  * (test/version.test.js); PROTOCOL_VERSION above is the separate wire-format number. The release TAG spells both halves
  * out — `v<this>-<upstream>` (README 「版本号」) — because this one has to stay a plain three-part semver. */
-export const APP_VERSION = '0.19.48';
+export const APP_VERSION = '0.19.70';
 /**
  * The UPSTREAM game version this checkout bundles (README 「版本号」). The release TAG spells both halves out —
  * `v<APP_VERSION>-<UPSTREAM_VERSION>` — because `APP_VERSION` itself has to stay a plain three-part semver.
@@ -252,6 +252,7 @@ export const PHASE = Object.freeze({
   LOBBY: 'LOBBY',
   INFO_CHECK: 'INFO_CHECK',
   BAND_DRAFT: 'BAND_DRAFT',
+  CUSTOM_CHECK: 'CUSTOM_CHECK',
   BATTLE_CHECK: 'BATTLE_CHECK',
   ROUND_START: 'ROUND_START',
   SP_DRAFT: 'SP_DRAFT',
@@ -266,7 +267,7 @@ export const PHASE = Object.freeze({
 });
 
 export const PHASE_NAMES = {
-  LOBBY: N_('等待中'), INFO_CHECK: N_('确认本局信息'), BAND_DRAFT: N_('选择策略'), BATTLE_CHECK: N_('协议启动'),
+  LOBBY: N_('等待中'), INFO_CHECK: N_('确认本局信息'), BAND_DRAFT: N_('选择策略'), CUSTOM_CHECK: N_('选择自编'), BATTLE_CHECK: N_('协议启动'),
   ROUND_START: N_('回合开始'), SP_DRAFT: N_('机变阶段'), HEX_DRAFT: N_('协议源石'), PREP: N_('休整期'), COMBAT: N_('作战中'), UNITE: N_('联防阶段'),
   SETTLE: N_('结算'), FINAL_ASSAULT: N_('最终攻势'), HIDDEN_CORE: N_('隐秘核心'), RESULT: N_('模拟结束'),
 };
@@ -287,6 +288,19 @@ export const GEO = Object.freeze({
   BOSS_RECT: { r0: 0, r1: 5, c0: 0, c1: 20 },
   HAND_ROW: 7, HAND_SIZE: 10,                      // hand slot idx = col 0..9
   TEMP_ROW: 8, TEMP_C0: 4, TEMP_SIZE: 5,           // temp slot idx 0..4 = cols 4..8
+  // act3 的【装备专用整备区】(业主 2026-11-11「act3的装备有个专门的装备放置区，不再与干员共用一个存放区」)。
+  // 官方教程 guide_auto_chess_mode_training_2_r1_buy 指着 key_auto_chess_hand_equip_tile 说「这里是**装备专用**的
+  // 整备区，我们获得的所有装备都会首先放置在这里」——与指着 key_auto_chess_hand_char_tile 的「干员待命场地」是两块
+  // 地方。格子数官方表里没有：教程高亮框宽 425、干员那块 880（≈10 格 ⇒ 44px/格 ⇒ 425/44 ≈ 5），取 **5**，
+  // 与 economy.itemBenchSize 同一个数（[ASSUMED]，业主可改配置），溢出的装备排进一条隐藏队列（itemTemp），
+  // 有空格时自动移入，规则与干员手牌区的 _fillHandFromTemp 同一条。
+  // 业主 2026-11-12：「临时整备区的位置在act3中变成了装备整备区的」—— 装备整备区就放在**临时整备区原来那一行**
+  // （TEMP_ROW 8，row 越大越远离镜头 = 在干员整备区 7 的上方），所以 act3 的 prep 视野自上而下是：
+  // 【装备整备区】(ITEM_ROW 8) → 【干员整备区】(HAND_ROW 7) → 商店栏。临时整备区本身不再占一行（内部队列）。
+  // 业主 2026-11-12「右移4格」：装备整备区的**列**也从临时整备区原来的位置开始（TEMP_C0 = 4），
+  // 所以它整块就是「临时整备区原来那一格」：5 格 × 第 4..8 列。
+  ITEM_ROW: 8, ITEM_C0: 4, ITEM_SIZE: 5,           // equipment bench slot idx = col 4..8 (col = ITEM_C0 + idx)
+
   PARTNER_COL_OFFSET: 8,
 });
 

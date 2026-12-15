@@ -45,10 +45,13 @@ async function safeImport(path) {
 }
 
 const KIT_REGISTRY = await safeImport('./kits/index.js');
+// 策略指令（DESIGN §21.27）同样追加在末尾：它只读 player.battleInput.regimenCommands，不注册任何数据，也不与其它域争夺
+// 顺序 —— 追加而不是插入，前面十个域的相对顺序（golden 语料依赖它）一个字节不动。没有指令的玩家这里零操作。
+//
 // 协议源石 (Hextech) is appended LAST: its install() reads effect refs the other domains register, and its
 // `registerMeta` fills the `hex:` keys those cards carry. Appended rather than inserted so the nine upstream
 // domains keep their relative order (the golden corpus depends on it).
-const DOMAIN_NAMES = ['tokens', 'devices', 'enemies', 'bosses', 'bonds', 'garrisons', 'items', 'bands', 'choices', 'hextech'];
+const DOMAIN_NAMES = ['tokens', 'devices', 'enemies', 'bosses', 'bonds', 'garrisons', 'items', 'bands', 'choices', 'hextech', 'regimenCommands'];
 const DOMAINS = await Promise.all(DOMAIN_NAMES.map((n) => safeImport(`./${n}.js`)));
 const tokens = DOMAINS[0];
 

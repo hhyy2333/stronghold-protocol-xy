@@ -66,6 +66,9 @@ export class Unit {
     this.removed = false;       // permanently gone (enemies, tokens, retreated-for-good)
     this.blocking = [];         // ops: enemies currently blocked
     this.blockedBy = null;      // enemies: blocker unit
+    // 不占部署位、按身体接触挡人、可自由走位的我方单位（官方 act3 盟约召唤物：小节 / 乐部）。
+    // 这类单位不写 _occ，登记在 Battle._bodies，阻挡走 Battle.bodyBlock（battle/bodies.js）。
+    this.bodyMobile = false;
     // enemies: listed on more than one tile of the per-tick range index (their 0.1 collider straddles an edge —
     // battle/queries.js _buildEnemyIndex); declared here so the index writing it never changes a unit's shape
     this._ebMulti = false;

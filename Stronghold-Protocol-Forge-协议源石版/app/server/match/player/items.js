@@ -9,11 +9,21 @@ import { behaviourIsDefault } from '../../../shared/behaviour.js';
 import { tileKey, inField, parseDir } from '../board.js';
 import { offsetTile } from '../../sim/dir.js';
 import { itemKey } from '../gamedata.js';
-import { equipSlotsOf, applyVoidReturnLayers, applyForgeFusion, VOIDRETURN_ITEM_ID } from '../hextech.js';
+import { equipSlotsFor, applyVoidReturnLayers, applyForgeFusion, VOIDRETURN_ITEM_ID } from '../hextech.js';
 // 装备位语义（第 7 段）：策略对象来自 `shared/morph.js`（**同一格开关的另外半条**）。缺省档拿到的
 // `OFFICIAL_SLOT_POLICY` 是共享的冻结单例，每一个方法都逐字是引擎今天那条算术 ⇒ 下面三处的缺省路径逐字节不变。
 import { matchSlotPolicy } from '../../../shared/morph.js';
 import { OK, fail } from './common.js';
+
+/**
+ * 「这件道具在玩家手上、可以拿来用」的区域集合。
+ *
+ * act3（业主 2026-11-11）给装备开了**专用整备区**：`itembench` 是可见的 5 格，`itemtemp` 是它的无界溢出队列。
+ * 在那之前道具只放在 `hand` / `temp`，`equip` / `useArt` 的判断也就只写了这两个 —— 于是从整备区点「装备」
+ * 一律回 `BAD_TARGET`（业主 2026-11-15 截图「怎么不能装装备」）。
+ * `hand` / `temp` 仍然保留：旧存档、测试直塞、以及还没走 stow 的路径都还在用它们。
+ */
+const CARRYABLE_AREAS = new Set(['hand', 'temp', 'itembench', 'itemtemp']);
 
 /**
  * **行为开关 `unequip` 的读取点**（DESIGN §28.43.1）：这一局允不允许卸下已装备的装备。
@@ -60,7 +70,10 @@ export class PlayerItems {
   equip(itemUid, targetUid, replaceUid = null) {
     const g = this._gate(); if (g) return g;
     const iloc = this.find(itemUid);
-    if (!iloc || iloc.piece.kind !== 'item' || (iloc.area !== 'hand' && iloc.area !== 'temp')) return fail(ERR.BAD_TARGET);
+    // act3 的装备专用整备区（业主 2026-11-11「装备有专门的放置区」）也是合法来源：
+    // itembench（可见 5 格）/ itemtemp（无界溢出队列）。原来只认 hand / temp，
+    // 于是从整备区点「装备」一律 BAD_TARGET（业主 2026-11-15 截图「怎么不能装装备」）。
+    if (!iloc || iloc.piece.kind !== 'item' || !CARRYABLE_AREAS.has(iloc.area)) return fail(ERR.BAD_TARGET);
     const rec = this.gd.item(iloc.piece.id);
     if (!rec || rec.itemType !== 'EQUIP') return fail(ERR.BAD_TARGET, 'not equipment');
     const tloc = this.find(targetUid);
@@ -116,7 +129,28 @@ export class PlayerItems {
       return OK;
     }
     this._detach(iloc);
-    if (this.completesItemMerge(item.id)) {
+    // 融合（异名合成，act3 的 canFuse / fuseWith / fuseResult）：两半凑齐就当场变成成品，**不占装备位**。
+    // 两半的来路与官方同序：先在目标身上的（成品留在那个装备位），再是手牌 / 整备区里的（成品进手牌）。
+    const fusion = this._fusionOf(item.id);
+    const worn = fusion ? (target.items || []).find((x) => x.id === fusion.partnerId) : null;
+    const partnerReady = !!worn || !!(fusion && this._fuseLocations(fusion.partnerId).length);
+    if (fusion && partnerReady) {
+      const fused = worn
+        ? this._fuseItem(item.id, item, { piece: worn, area: 'equipped', holder: target })
+        : this._fuseItem(item.id, item);
+      if (fused) {
+        this.stats.itemsEquipped++;
+        this.checkItemMerges();
+        this.recompute();
+        return OK;
+      }
+      // 合不了（另一半不在了 / 成品拿不到库存 / 手牌与整备区都满）：**原装备一件不丢**，放回手牌再报错
+      if (!this.find(item.uid)) this.stow(item, { allowTemp: true });
+      return fail(ERR.BAD_TARGET, 'fusion failed; the item was kept');
+    }
+    // 装备时「已有同名件」的判定**不把 deferMerge 的件算进来**：那是休整期结束时刚发的、这一场先别合的一件
+    // （acquireItem 的 deferMerge），否则这次装备会被静默吞成合流，干员空手进场（feedback3-prep-end-item）。
+    if (this.completesItemMerge(item.id, { ignoreDeferred: true, wornOnly: true })) {
       // an identical normal copy is already owned (equipped somewhere): merge instead of equipping — the golden
       // item goes to the hand (research 04 §2 "copies in hand and on operators both count")
       if (this._mergeItem(item.id, item)) { this.recompute(); return OK; }
@@ -157,8 +191,9 @@ export class PlayerItems {
    * the card, 2 without); nothing was reading it, so the card did nothing and an operator could only ever hold
    * `economy.equipPerChess`. Every cap read below goes through this method now, so a future cap rule has one home.
    */
-  equipCap() {
-    return equipSlotsOf(this, this.gd.equipPerChess);
+  /** 这名干员的装备位上限（暴躁铁皮 4，其余走这一局的 equipPerChess）。 */
+  equipCap(piece = null) {
+    return equipSlotsFor(this, piece, this.gd.equipPerChess);
   }
 
   /**
@@ -173,7 +208,7 @@ export class PlayerItems {
     target.items = target.items || [];
     const policy = matchSlotPolicy(this.m);
     const used = () => policy.slotsUsed(target.items, (id) => this.gd.item(id));
-    while (used() >= this.equipCap()) {
+    while (used() >= this.equipCap(target)) {
       const i = policy.replacedIndex(target.items, replaceUid, (id) => this.gd.item(id));
       const [old] = target.items.splice(i >= 0 ? i : 0, 1);
       replaceUid = null;
@@ -194,7 +229,7 @@ export class PlayerItems {
   _takeReplaced(target, replaceUid = null) {
     target.items = target.items || [];
     const policy = matchSlotPolicy(this.m);
-    if (policy.slotsUsed(target.items, (id) => this.gd.item(id)) < this.equipCap()) return null;
+    if (policy.slotsUsed(target.items, (id) => this.gd.item(id)) < this.equipCap(target)) return null;
     const idx = policy.replacedIndex(target.items, replaceUid, (id) => this.gd.item(id));
     const [piece] = target.items.splice(idx >= 0 ? idx : 0, 1);
     return { piece, idx: idx >= 0 ? idx : 0 };
@@ -206,6 +241,8 @@ export class PlayerItems {
     const d = parseDir(dir);
     if (!d) return fail(ERR.BAD_TARGET, 'bad dir');
     const loc = this.find(itemUid);
+    // 与 equip 同一条口径：法阵也可以从装备整备区（itembench / itemtemp）打出。
+    if (!loc || loc.piece.kind !== 'item' || !CARRYABLE_AREAS.has(loc.area)) return fail(ERR.BAD_TARGET);
     if (!loc || loc.piece.kind !== 'item' || (loc.area !== 'hand' && loc.area !== 'temp')) return fail(ERR.BAD_TARGET);
     const rec = this.gd.item(loc.piece.id);
     if (!rec || rec.itemType !== 'MAGIC') return fail(ERR.BAD_TARGET, 'not an art');

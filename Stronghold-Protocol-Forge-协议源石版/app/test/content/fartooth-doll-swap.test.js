@@ -16,8 +16,11 @@ const leave = (h, u) => {
 
 for (const sfx of ['a', 'b']) {
   for (const id of [`chess_char_2_11_${sfx}`, `chess_char_5_13_${sfx}`]) {
-    test(`远牙 + ${id}: both swaps gain 精准/卡西米尔, with the original battle cap`, () => {
-      const per = sfx === 'a' ? 4 : 8;
+    // 业主 2026-11-15「远见/奇迹/奥术换 act3」：风丸按官方 act3 只挂【不屈】，特质换成 garrison_412
+    // （自身被击倒或与傀儡发生替换时【不屈】+2/+4，每回合至多 10/20 层），所以她的第二份增益是 indomShip。
+    test(`远牙 + ${id}: both swaps gain 精准/卡西米尔, and the act3 不屈 trait, with the original battle cap`, () => {
+      const per = sfx === 'a' ? 4 : 8;   // 远牙：换体时给精准/卡西米尔各 per
+      const self = sfx === 'a' ? 2 : 4;   // garrison_412：换体时给自身【不屈】self
       const cap = per * 6;
       const h = makeBattle({
         units: [{ chessId: `chess_char_4_20_${sfx}`, row: 10, col: 3 }, { chessId: id, row: 10, col: 8 }],
@@ -26,22 +29,22 @@ for (const sfx of ['a', 'b']) {
       });
       h.step();
       const u = h.unit(id);
-      assert.deepEqual(gains(h), { kazimierzShip: per, preciShip: per }, 'initial deployment');
+      assert.deepEqual(gains(h), { kazimierzShip: per, preciShip: per, indomShip: self }, 'initial deployment');
       enter(h, u);
-      assert.deepEqual(gains(h), { kazimierzShip: per * 2, preciShip: per * 2 }, 'gain at the switch event, before another tick');
+      assert.deepEqual(gains(h), { kazimierzShip: per * 2, preciShip: per * 2, indomShip: self * 2 }, 'gain at the switch event, before another tick');
       h.runUntil(() => !u.trait.doll, 30);
-      assert.deepEqual(gains(h), { kazimierzShip: per * 3, preciShip: per * 3 }, 'natural return to body');
+      assert.deepEqual(gains(h), { kazimierzShip: per * 3, preciShip: per * 3, indomShip: self * 3 }, 'natural return to body');
       h.run(2); // finish the return animation before the next lethal hit
       for (let i = 0; i < 4; i++) {
         enter(h, u);
         leave(h, u); // two real swaps between ticks must both count
         h.run(2);
       }
-      assert.deepEqual(gains(h), { kazimierzShip: cap, preciShip: cap }, 'swaps share the initial deployment cap');
+      assert.deepEqual(gains(h), { kazimierzShip: cap, preciShip: cap, indomShip: self * 10 }, 'swaps share the initial deployment cap');
       assert.equal(h.hooksOf('dollSwap').filter((c) => c.unit === u).length, 10);
       h.b.retreat(u, { reason: 'test' });
       h.b.redeploy(u, { free: true });
-      assert.deepEqual(gains(h), { kazimierzShip: cap, preciShip: cap }, 'a later real deployment does not reset the cap');
+      assert.deepEqual(gains(h), { kazimierzShip: cap, preciShip: cap, indomShip: self * 10 }, 'a later real deployment does not reset the cap');
       checkInvariants(h.b);
     });
   }

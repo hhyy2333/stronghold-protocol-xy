@@ -211,7 +211,7 @@ export function pickEnemyHex(rng, { pool, owned = [], rarity }) {
 }
 
 /**
- * The **enemy verb** vocabulary (DESIGN §29.10). Until 0.3.0's fourth batch an enemy hex could only carry `mods` — the
+ * The **enemy verb** vocabulary (docs/META.md 协议源石). Until 0.3.0's fourth batch an enemy hex could only carry `mods` — the
  * seven wave-scale numbers — so every enemy card was "a bit more HP / ATK / speed". A verb names a script instead:
  * `server/sim/content/hextech.js install` reads the ids off `flags.enemyHexIds` and wires the matching battle events.
  *
@@ -244,13 +244,10 @@ export const ENEMY_VERBS = Object.freeze([
   'restless',      // 无头苍蝇: faster, but periodically 恐惧 (bosses and hidden enemies are exempt)
   'drowse',        // zzz: every N seconds a random own operator falls asleep
   'originium',     // 源石附身: enemies carry the 活性原石 effect (ATK/ASPD up, true damage per second)
-  // 'mosaic' (情报部抑制) is deliberately NOT implemented as a battle script: the card's whole effect is a CLIENT-side
-  // screen filter, so the sim has nothing to do. It is listed here anyway because this is the ONE list the build check
-  // and the extractor share — a card whose verb is absent from it fails the build, and a card with no script is simply
-  // skipped by installEnemyVerbs (that is what a presentation-only card wants).
-  'mosaic',        // 情报部抑制: a full-screen mosaic filter on the client
-  // 'records' (记录部抑制) is likewise not a battle script: it acts during the PREP phase of the match
-  // (server/match/hextech.js enemyPrepLpCost), so the sim has nothing to install. Same reasoning as 'mosaic'.
+  // 'records' (记录部抑制) is not a battle script: it acts during the PREP phase of the match
+  // (server/match/hextech.js enemyPrepLpCost), so the sim has nothing to install. It stays in this list because it is
+  // the ONE list the build check and the extractor share — a card whose verb is absent from it fails the build, and a
+  // card with no script is simply skipped by installEnemyVerbs (that is what a prep-only card wants).
   'records',       // 记录部抑制: deploying an operator in prep costs LP every N rounds
   // fourteenth batch, enemy side (业主 2026-10-19) — five more verb cards:
   'buffVoid',      // 增益无效: every N seconds the own operators lose all their BUFFS (属性增益) for a few seconds

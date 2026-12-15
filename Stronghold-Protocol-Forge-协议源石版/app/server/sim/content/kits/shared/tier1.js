@@ -55,7 +55,22 @@ export function moduleBb(chess) {
   return o;
 }
 /** Trait blackboard (elites include their module's trait upgrade). */
-export const traitBb = (chess) => chess?.trait?.bb ?? {};
+/**
+ * 特质黑板。
+ *
+ * 两条来源都要认：
+ *   * `chess.traitBb` —— sim（server/sim/simdata.js:216）把记录摊平时的产物，**战场上的 kit 读到的就是这个**
+ *     （`unit.def.traitBb` 在 professions.js 里也走这一格）；
+ *   * `chess.trait.bb` —— 数据层（data/chess.json、shared/standIn.js composeUnitRecord）里的原始形状，
+ *     构建期校验与不经过 sim 的直调走这一条。
+ * 2026-11-13 之前这里只读后者，所以凡是 trait 带黑板的 kit 在**自选路径**（记录由 diyRecord 合成、再摊平）下
+ * 拿到的是空对象 —— 模组 PUM-Y 的 +20% 替身生命就是这样静默失效的。
+ */
+export const traitBb = (chess) => {
+  const flat = chess?.traitBb;
+  if (flat && typeof flat === 'object' && Object.keys(flat).length) return flat;
+  return chess?.trait?.bb ?? {};
+};
 /** Elite module active (golden chess). */
 export const moduleOn = (chess) => !!(chess?.module && chess.module.active);
 

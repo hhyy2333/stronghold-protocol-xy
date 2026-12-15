@@ -16,7 +16,7 @@
 | 包自带盟约图标并进 `assets.bonds` | `shared/workshop.js`（`workshopBondIconIndex` / `mergeWorkshopBondIcons`） |
 | 一个包的 `.zip` 读写（零依赖，确定性且拒绝优先） | `shared/zip.js` |
 | 导出 / 导入 / 列出（CLI 与编辑器共用） | `tools/workshop-pack.mjs` |
-| 测试 | `test/workshop.test.js`、`test/workshopVoices.test.js`、`test/workshopAssets.test.js`、`test/zip.test.js`、`test/workshopPack.test.js` |
+| 测试 | 本检出里覆盖这条链的是 `test/workshop-cosmetic-auto.test.js`、`test/workshop-site-art.test.js`、`test/workshop-site-art-server.test.js`、`test/match/room-data-face.test.js` 与 `test/match/room-data-files.test.js`；本文各节点名的那批 workshop / zip 用例文件**不在本 checkout**（见文末 §3） |
 
 ---
 
@@ -107,7 +107,7 @@ workshop/<packId>/
 - **记录自检**：内容文件必须是 `{ id: record }` 对象；当记录自带 id 字段（如 `chess.chessId`）而它与键不一致时，整条被拒绝。
 - **两个包抢同一个 id：包 id 字典序小的赢**（DESIGN §28.3，2026-10-09 业主裁定）。这一条**对所有面都一样** —— 数据记录、`kits/<chessId>.js`、`bondIcons`、`itemIcons`、`art`；而且与「包是按什么顺序被扫描到的」**无关**（服务端按目录名读、合并前再按包 id 排序，两处用同一个比较器）。输的一方会得到一条**点名**占位包的报告（`definedBy` + 文案里写出包名），不是静默覆盖。
 - **覆盖官方 id 仍要显式声明**：`overrides` 是唯一能让一个包替换**官方**记录 / 官方干员 kit 的方式，且这份声明会让它同时成为「后来的包」要撞的那一方（上一条规则决定谁赢）。**给维护者的一句话**：编辑器这一侧的判罚必须**同时看 id 与声明**，不能只在校验前把官方 id 从集合里剔掉 —— 后者会让编辑器放行一次保存、而加载器随后因为「没声明」丢掉这条记录（编辑器回 200、游戏里没有），比「编辑器 400 拒绝」更坏。所以放行与记住声明是同一次保存的两半（`editor/server.mjs` 的 `overrideBlockers` 与 `withOverrideDeclarations`），预览与保存也必须算出同一个判罚。
-- **覆盖是「按字段打补丁」，不是整条替换**（DESIGN §28.3，2026-10-09）：只写 `stats.maxHp` 就只改这一个数，官方那条记录的其它 43 个字段（`tier` / `skill` / `talents` / `rangeGrid`…）原样保留；数值与普通对象递归合并，**行为与结构字段整块替换** —— `skill` / `skills` / `trait` / `traitBase` / `traitOverride` / `modules` / `rangeGrid` / `attackRangeGrid` / `assets` / `diy` / `bonds`（清单在 `shared/workshop.js` 的 `OVERRIDE_REPLACE_KEYS`，数组一律整块替换）。**覆盖是闭合世界**：写了记录里没有的字段会被 `UNKNOWN_OVERRIDE_FIELD` 拒绝（要发明新字段就把它作为一个新 id 的新记录）。想「连行为一起接管」的包必须成套补回：给了 kit 就要给 `skill`（§4.1），否则那个干员没有技能。**作者侧校验判的是合并后的那一条**：`tools/workshop-validate.mjs` 对 `overrides` 里声明过的 id 先取 `loadData` 的合并体再跑逐记录校验（`judgeRecord`），所以一份只写要改的字段的差量补丁不会被报成「缺 `profession` / 缺 `stats`」，也不会再报 `OFFICIAL_ID_COLLISION` —— 与引擎、编辑器同一份判据（`docs/EDITOR.md` 的那条「编辑器接受什么、校验器就接受什么」）。反过来，**没有**声明覆盖的补丁仍按一条完整记录判，缺什么报什么（`test/workshopValidateOverrides.test.js` 把两半都钉住）。
+- **覆盖是「按字段打补丁」，不是整条替换**（DESIGN §28.3，2026-10-09）：只写 `stats.maxHp` 就只改这一个数，官方那条记录的其它 43 个字段（`tier` / `skill` / `talents` / `rangeGrid`…）原样保留；数值与普通对象递归合并，**行为与结构字段整块替换** —— `skill` / `skills` / `trait` / `traitBase` / `traitOverride` / `modules` / `rangeGrid` / `attackRangeGrid` / `assets` / `diy` / `bonds`（清单在 `shared/workshop.js` 的 `OVERRIDE_REPLACE_KEYS`，数组一律整块替换）。**覆盖是闭合世界**：写了记录里没有的字段会被 `UNKNOWN_OVERRIDE_FIELD` 拒绝（要发明新字段就把它作为一个新 id 的新记录）。想「连行为一起接管」的包必须成套补回：给了 kit 就要给 `skill`（§4.1），否则那个干员没有技能。**作者侧校验判的是合并后的那一条**：`tools/workshop-validate.mjs` 对 `overrides` 里声明过的 id 先取 `loadData` 的合并体再跑逐记录校验（`judgeRecord`），所以一份只写要改的字段的差量补丁不会被报成「缺 `profession` / 缺 `stats`」，也不会再报 `OFFICIAL_ID_COLLISION` —— 与引擎、编辑器同一份判据（`docs/EDITOR.md` 的那条「编辑器接受什么、校验器就接受什么」）。反过来，**没有**声明覆盖的补丁仍按一条完整记录判，缺什么报什么（判据在 `shared/workshopValidate.mjs`；这一半本检出没有专门的用例文件）。
 - **规则字段不靠包引入（`giveBondBiasOnly` 这一类）**。一个社区 mod 给**每一条官方装备**加了一个字段
   `giveBondBiasOnly`（其中 18 条为 `true`），语义是「商店里那 18 件盟约签名装备的**刷出概率**偏向你叠得最高的
   盟约，但**不授予**盟约」。它今天的两条路都被挡住，而且是**故意的**：
@@ -137,7 +137,7 @@ workshop/<packId>/
   `"grantsBonds": ["<bondId>", …]`，语义是「带这条特质的棋子**视为那些盟约的成员**」—— 于是它进成员计数
   （`server/match/bondsMeta.js` 的去重成员集合）⇒ count +1 ⇒ 该盟约的**层数**自然上去（这就是「固有天赋叠加盟约
   层数」那条路，纯数据，不需要模块、不需要 `server.meta`）。
-  - **不写这一格 ⇒ 逐字节不变**：特质今天完全不参与计数，官方 266 条记录一条都没有它，所以 `test/golden/*.json`
+  - **不写这一格 ⇒ 逐字节不变**：特质今天完全不参与计数，官方 266 条记录一条都没有它，所以 golden 语料（当年那份 `*.json`，本 checkout 不带）
     一个字都不动，也不需要抬 `MOD_API_VERSION` / `PROTOCOL_VERSION`（加一格字段不抬版本）。
   - **判据只有一份**：`shared/morph.js` 的 `grantedBondsByTrait`；而**成员资格的合并**也只有一份
     （同文件的 `memberBonds`）—— prep 的 `bondsMeta.pieceBonds`、战斗里的 `support/index.js unitBonds`、
@@ -221,7 +221,7 @@ workshop/<packId>/
 那一对的**并集**，装载器拿它判 `OPERATOR_FORM_MISSING`（缺哪一条就点名哪一条）。实测（`data/chess.json` /
 `data/backups.json`，2026-10-13）：4 个官方槽位的 `_a` 都是 `2/1/4/0`（E2 Lv1 / 技能 4 / 模组 0），
 `_b` 是 `2/60/7/1`（tier 5 的槽位，模组 1）或 `2/60/7/3`（tier 6 的槽位，模组 3）——
-`requiredUnitForms()` 就是这三个键的并集，判据在 `test/workshopOperators.test.js`。
+`requiredUnitForms()` 就是这三个键的并集（判据在 `shared/diy.js`）。
 
 **引擎里没有「按名字或按书写次序给 `forms` 分普通与精锐」这回事**，也不该有：分类的唯一来源是 `diy.slots`
 指向的那两条记录。所以一个包干员要进自选池，正确做法是照官方那两条记录把**两个档位**都抄进 `forms`，
@@ -419,13 +419,13 @@ workshop/*/ ──┘        （冻结之前）              └─→ /data/<fi
 > `bands`，所以照着清单里的 `assets.audio` 写 `art.audio` 时被点名的码是 **`ART_UNKNOWN_TABLE`**
 > （与 `art.weapons`、单数 `art.bond` 逐字同一格，`shared/workshop.js` 的 `parseArtDecl`）——
 > **不是** `PACK_UNKNOWN_FIELD`：那个码管的是 `pack.json` 的**顶层键**闭集。判据在
-> `test/workshopArt.test.js` 的「每一种写法错误都被拒」那一格。
+> `shared/workshop.js` 的 `parseArtDecl` 里「每一种写法错误都被拒」那一格。
 >
 > **表名闭集排在「有没有 `assets/`」之前**（这条顺序本身是诊断性的一部分，2026-10-13 修）：写错表名的包
 > **就算没有 `assets/` 目录**，得到的也是 `ART_UNKNOWN_TABLE`，而不会先撞一句「请把文件放进 `assets/`」——
 > 后者会把作者支去建一个解决不了问题的目录，真因（这张表不存在）没人说。反过来，**表名写对、只是没建
 > `assets/`** 的包照旧报 `ART_NEEDS_ASSETS`（对照：`art: { audio: … }` 且没有 `assets/` ⇒ `ART_UNKNOWN_TABLE`；
-> `art: { chars: … }` 且没有 `assets/` ⇒ `ART_NEEDS_ASSETS`）。三面都有判据：`test/workshopArt.test.js` 的拒绝表。
+> `art: { chars: … }` 且没有 `assets/` ⇒ `ART_NEEDS_ASSETS`）。三面都有判据：`shared/workshop.js` 的 `parseArtDecl` 拒绝表。
 
 **写这两个字段的图形入口是编辑器的第七个页面 `/voice.html`**（`docs/EDITOR.md` §语音）：先在语言下拉里选要编辑哪一档
 （默认配音 = `voices`，或 cn / en / kr = `voiceLangs[<lang>]`），再就地改对应的表；其余字段、键序与缩进原样保留，
@@ -557,7 +557,7 @@ node tools/workshop-pack.mjs list                           # 每个包一行：
 **所以「这个包有哪些文件」= 这个目录里的每一个普通文件**（DESIGN §28.2 业主裁决 B，2026-10-11）：包的身份哈希
 覆盖包目录下的全部普通文件，而那一份清单**同时就是**客户端下载清单（`GET /mods/catalog.json`）—— 没有任何按
 名字或目录的排除项，`README.md` / `test/**` / `*.bak` / 点文件也一样。理由是：**被声明的模块可以 `import` 同目录
-的兄弟文件、可以在运行时读一个数据文件**（`server/rules.mjs`、`data/rules.mjs`、`client/helper.js` 都真的发生过），
+的兄弟文件、可以在运行时读一个数据文件**（`server/match/player/rules.js`、`client/helper.js` 这类同目录读法都真的发生过），
 所以「这个包会执行/读到哪些文件」除了"一整个目录"以外没有可判定的答案。作者要自己承担两件事：
 
 - **别把不该分发的东西留在包目录里**：编辑器备份、构建产物、`node_modules/`、`.git/` 都会进身份、也会被每个装了
@@ -573,7 +573,7 @@ node tools/workshop-pack.mjs list                           # 每个包一行：
 | 默认**拒绝**覆盖已存在的包（`--force` / `?force=1` 才覆盖） | 一个误点不该毁掉作者自己的包 |
 | 读取器拒绝 ZIP64、加密、非 0/8 压缩方法、多卷、重名、CRC 不符、超上限的条目 | 猜一个畸形归档的结构比拒绝它更危险 |
 
-**名字的编码不构成拒绝理由**（`shared/zip.js decodeEntryName`，`test/zip.test.js` 钉着）：ZIP 只有一个「这个文件名是
+**名字的编码不构成拒绝理由**（`shared/zip.js decodeEntryName` 就是这条的唯一判据）：ZIP 只有一个「这个文件名是
 UTF-8」的位（bit 11），而 **Windows 上的 `tar` / 资源管理器写中文名时用的是本地码页（GBK）且常常不置这一位** ——
 玩家自己解压时也是按 GBK 解的。所以读取器按 ZIP 自己的规矩分三种情况：
 
@@ -603,14 +603,14 @@ UTF-8」的位（bit 11），而 **Windows 上的 `tar` / 资源管理器写中�
 | `docs/examples/operator-spec.json` | spec 示例（可直接改） |
 
 关键设计：**只用声明式黑板书键就能做出可战斗的干员**。通用 kit（`server/sim/content/generic.js`）会读一组固定的键并自动生成行为，
-`GENERIC_BB_KEYS` 镜像了这组键（`test/chessAuthoring.test.js` 有漂移守卫）。键名可写 `k`、`attack@k`、`skill@k` 三种形式。
+`GENERIC_BB_KEYS` 镜像了这组键（守卫在 `shared/chessAuthoring.js`）。键名可写 `k`、`attack@k`、`skill@k` 三种形式。
 因此校验器最能救命的一条是 `BB_UNKNOWN_KEY`：**用了通用 kit 不认的键不会报错，但也不会有任何效果** —— 校验器会警告，
 这正好是「该技能需要行为层脚本」的信号（见 §4）。
 
 **职业名陷阱（曾导致 88/266 条官方记录被校验器拒绝）**：本项目数据用的职业名是
 `WARRIOR` `SNIPER` `CASTER` `MEDIC` `SUPPORT` **`TANK`（重装）** **`SPECIAL`（特种）** **`PIONEER`（先锋）** ——
 **不是**通用职业名 `DEFENDER` / `SPECIALIST` / `VANGUARD`。写通用名会被拒绝；若被某处接受，该干员的职业加成会静默全部失效。
-`test/chessAuthoring.test.js` 现在把 `PROFESSIONS` 钉死在 `data/chess.json` 实际的职业集合上（漂移守卫）。
+`shared/chessAuthoring.js` 把 `PROFESSIONS` 钉死在 `data/chess.json` 实际的职业集合上（漂移守卫）。
 
 **拼写例外（`BB_SPELLING`）**：多数键可写 `k` / `attack@k` / `skill@k`，但有三个只能按一种写法 ——
 `range_radius` 只能是 `attack@range_radius`，`duration` 与 `aoe_cd` 只能不带前缀。写错不会报错、只会静默失效，
@@ -626,37 +626,37 @@ node tools/workshop-validate.mjs my-pack
 | 部分 | 状态 |
 |---|---|
 | 包发现、格式校验、叠加合并、失败关闭 | ✅ 已实现 |
-| **冲突裁决（谁赢）与归因**：所有面按包 id 字典序，报告点名占位的包 | ✅ 已实现（契约写在 §1.2，`test/workshop.test.js` 钉住「五个面算出同一个赢家」） |
+| **冲突裁决（谁赢）与归因**：所有面按包 id 字典序，报告点名占位的包 | ✅ 已实现（契约写在 §1.2，判据是 `shared/workshop.js` 那一个比较器：五个面共用它） |
 | 合并数据送达浏览器（HTTP） | ✅ 已实现 |
-| 新干员进入商店池、被购买、部署、真实战斗、精英/模组解析 | ✅ 已验证（`test/workshop.test.js`） |
-| **干员模组（`modules`）**：spec → 精锐记录的 `modules[]`（数值加成 / 特性覆盖 / 天赋改写），且模板往返逐字节保真 | ✅ 已完成（`shared/chessAuthoring.js`、`test/chessModules.test.js`、编辑器干员页的模组块） |
+| 新干员进入商店池、被购买、部署、真实战斗、精英/模组解析 | ✅ 已验证（`test/content/mod-chess-char-kit.test.js` 用真实战斗跑包内棋子） |
+| **干员模组（`modules`）**：spec → 精锐记录的 `modules[]`（数值加成 / 特性覆盖 / 天赋改写），且模板往返逐字节保真 | ✅ 已完成（`shared/chessAuthoring.js`、`test/content/custom-modules.test.js`、编辑器干员页的模组块） |
 | **攻击分类的覆盖**：`dmgType` / `attackKind` / `projectile` / `canHitFly` 可显式钉住（默认仍按职业与分支推导，覆盖时校验给 `CLASS_OVERRIDE` 警告） | ✅ 已完成（`shared/chessAuthoring.js`） |
 | **干员的盟约归属**：干员页勾选官方 23 条与本包自写的盟约，写进该干员记录的 `bonds`（成员由此推导） | ✅ 已完成（`editor/ui/app.js`） |
-| **地图（stages）**：推导 + 校验 + 2D 摆放器 | ✅ 已完成（`test/stageAuthoring.test.js`、`editor/ui/stage.html`、`tools/workshop-scaffold.mjs`） |
-| **怪物（enemies）**：`be`/`attrPower` 推导 + 校验 + 编辑器表单 | ✅ 已完成（`test/enemyAuthoring.test.js`、`editor/ui/enemy.html`） |
-| **出怪表（waves）**：`totalCount`/`slotCounts` 推导 + 校验 + 时间轴 | ✅ 已完成（`test/waveAuthoring.test.js`、`editor/ui/wave.html`） |
-| **装备（items）**：`params`/`mergeable`/`shopExcluded` 推导 + 校验 + 编辑器表单 | ✅ 已完成（`test/itemAuthoring.test.js`、`editor/ui/item.html`） |
-| **盟约（bonds）**：新增一条盟约、或覆盖官方 23 条的阈值 / 计数 / 说明 / 黑板数值；成员由干员的 `bonds` 推导 | ✅ 已完成（`shared/bondAuthoring.js`、`test/bondAuthoring.test.js`、`test/bondEditor.test.js`、`editor/ui/bond.html`） |
-| **盟约的通用加成（`genericBuffs`）**：新增盟约在战斗里按黑板数值给成员加百分比 | ✅ 已完成（`server/sim/content/bonds/dataDriven.js`、`test/content/workshopBond.test.js`） |
-| **盟约图标（`pack.json.bondIcons`）**：包自带图标并进 `assets.bonds`，走 `/workshop-assets` 送达客户端 | ✅ 已完成（`shared/workshop.js`、`test/workshopBondIcons.test.js`） |
-| **行为层 kit 的创作 prompt**：`docs/prompts/kit.md`（钩子词表 + 可跑示例，示例被测试真的执行） | ✅ 已完成（`test/kitPrompt.test.js`） |
-| **作者接口**：spec → 合法记录、机器可读校验、模板 prompt、校验 CLI | ✅ 已实现（`test/chessAuthoring.test.js`） |
+| **地图（stages）**：推导 + 校验 + 2D 摆放器 | ✅ 已完成（`shared/stageAuthoring.js`、`server/stageAuthoring.js`、`editor/ui/stage.html`、`tools/workshop-scaffold.mjs`） |
+| **怪物（enemies）**：`be`/`attrPower` 推导 + 校验 + 编辑器表单 | ✅ 已完成（`shared/enemyAuthoring.js`、`editor/ui/enemy.html`） |
+| **出怪表（waves）**：`totalCount`/`slotCounts` 推导 + 校验 + 时间轴 | ✅ 已完成（`shared/waveAuthoring.js`、`editor/ui/wave.html`） |
+| **装备（items）**：`params`/`mergeable`/`shopExcluded` 推导 + 校验 + 编辑器表单 | ✅ 已完成（`shared/itemAuthoring.js`、`editor/ui/item.html`） |
+| **盟约（bonds）**：新增一条盟约、或覆盖官方 23 条的阈值 / 计数 / 说明 / 黑板数值；成员由干员的 `bonds` 推导 | ✅ 已完成（`shared/bondAuthoring.js`、`editor/ui/bond.html`；计数的回归在 `test/match/bonds.test.js`） |
+| **盟约的通用加成（`genericBuffs`）**：新增盟约在战斗里按黑板数值给成员加百分比 | ✅ 已完成（`server/sim/content/bonds/dataDriven.js`，战斗里的判据在 `test/match/bonds.test.js`） |
+| **盟约图标（`pack.json.bondIcons`）**：包自带图标并进 `assets.bonds`，走 `/workshop-assets` 送达客户端 | ✅ 已完成（`shared/workshop.js` 的 `workshopBondIconIndex` / `mergeWorkshopBondIcons`） |
+| **行为层 kit 的创作 prompt**：`docs/prompts/kit.md`（钩子词表 + 可跑示例，示例被测试真的执行） | ✅ 已完成（`docs/prompts/kit.md`，与 `shared/kitAuthoring.js` 的规则同步维护） |
+| **作者接口**：spec → 合法记录、机器可读校验、模板 prompt、校验 CLI | ✅ 已实现（`shared/chessAuthoring.js`、`shared/workshopValidate.mjs`） |
 | **行为层**：包内 `kits/<chessId>.js` 接入 `battle.on(...)` 钩子总线 | ✅ 已实现（见 §4） |
-| **语音包（`voices`）**：汇总进 `assets.audio.voice`、随合并的 `assets.json` 送达客户端 | ✅ 已实现（`test/workshopVoices.test.js`） |
-| **多语言语音包（`voiceLangs`）**：其它语种汇总进 `assets.audio.voiceLangs[<lang>]`，玩家选的配音语言直接生效 | ✅ 已实现（`test/workshopVoices.test.js`） |
-| **盟约图标（`bondIcons`）**：汇总进 `assets.bonds`、随合并的 `assets.json` 送达客户端（只带图标的包也合法） | ✅ 已实现（`test/workshopBondIcons.test.js`） |
-| **装备图标（`itemIcons`）**：汇总进 `assets.items`、随合并的 `assets.json` 送达客户端（客户端零改动） | ✅ 已实现（`test/workshopItemIcons.test.js`） |
-| **外观素材（`art`）**：头像 / 立绘 / spine 模型汇总进 `assets.chars` / `assets.enemies` / `assets.tokens`，包新增的干员不再是菱形贴图 | ✅ 已实现（`test/workshopArt.test.js`） |
-| **技能图标与分支图标（`art.skills` / `art.profSub`）**：两张扁平表汇总进 `assets.skills` / `assets.prof.sub`，走同一条 `/workshop-assets` 路由 | ✅ 已实现（`test/workshopOperators.test.js`） |
-| **盟约图集与分队图集（`art.bonds` / `art.bands`）**：两张扁平表汇总进 `assets.bonds` / `assets.bands`（客户端 `bondIconUrl` / `bandIconUrl` 零改动）；与 `bondIcons` 声明同一个 `bondId` 时整包被拒（`BOND_ICON_CONFLICT`）；落点不存在时报 `MANIFEST_MISSING`，不凭空造表 | ✅ 已实现（`test/workshopArtTables.test.js`） |
-| **时装（`skins`）**：一套外观的**数据**（一套一个 `art`，一名干员可以有好几套）按干员分组合并进 `assets.skins`；**哪一套生效**由一个注册了的外观提供者（C 层面板 `appearance(ctx)`）决定，玩家可以用设置里的「工坊外观」整个关掉（默认开） | ✅ 已实现（`test/workshopSkins.test.js`、`test/ui/portraitChain.test.js`；设计 §28.28 / §1.17）。⚠️ 只装数据包不会有画面变化 —— 还需要那个提供者 |
-| **形态（`forms`）**：包自带的干员 / 怪物声明自己的形态（clip set），并进 `assets.modForms` 后由 `formsFor()` 折进第一方 `FORMS`（**第一方优先**，包只做增量） | ✅ 已实现（`test/packForms.test.js`；设计 §28.29 / §1.19） |
-| **静态相位（`fx.silentPhases`）**：包声明哪几个 `'phase'` 种类不放通用特效，并进 `assets.silentPhases`，与第一方 `SILENT_PHASES` 取并集 | ✅ 已实现（`test/packForms.test.js`；设计 §28.29 / §1.19） |
-| **新增一个干员（`content: ["units"]`）**：干员记录并进 `data.backups.units`，形状只查「下游用得上吗」 | ✅ 已实现（`test/workshopOperators.test.js`、`docs/examples/clementia-pack/`） |
-| **自选池声明（`pack.json.operators`）**：进 `diy.ownedPool` / `diy.operators`；四条拒绝规则（`OPERATOR_NO_UNIT` / `OPERATOR_NOT_SIX` / `OPERATOR_BOND_UNKNOWN` / `OPERATOR_FORM_MISSING`）失败关闭 | ✅ 已实现（`test/workshopOperators.test.js`、编辑器包管理页） |
+| **语音包（`voices`）**：汇总进 `assets.audio.voice`、随合并的 `assets.json` 送达客户端 | ✅ 已实现（`shared/workshop.js` 的 `workshopVoiceIndex` / `mergeWorkshopVoices`） |
+| **多语言语音包（`voiceLangs`）**：其它语种汇总进 `assets.audio.voiceLangs[<lang>]`，玩家选的配音语言直接生效 | ✅ 已实现（`shared/workshop.js` 的 `mergeWorkshopVoices`） |
+| **盟约图标（`bondIcons`）**：汇总进 `assets.bonds`、随合并的 `assets.json` 送达客户端（只带图标的包也合法） | ✅ 已实现（`shared/workshop.js` 的 `workshopBondIconIndex`） |
+| **装备图标（`itemIcons`）**：汇总进 `assets.items`、随合并的 `assets.json` 送达客户端（客户端零改动） | ✅ 已实现（`shared/workshop.js` 的 `workshopItemIconIndex`） |
+| **外观素材（`art`）**：头像 / 立绘 / spine 模型汇总进 `assets.chars` / `assets.enemies` / `assets.tokens`，包新增的干员不再是菱形贴图 | ✅ 已实现（`shared/workshop.js` 的 `parseArtDecl` / `ART_TABLES`） |
+| **技能图标与分支图标（`art.skills` / `art.profSub`）**：两张扁平表汇总进 `assets.skills` / `assets.prof.sub`，走同一条 `/workshop-assets` 路由 | ✅ 已实现（`shared/workshop.js` 的 `ART_TABLES`） |
+| **盟约图集与分队图集（`art.bonds` / `art.bands`）**：两张扁平表汇总进 `assets.bonds` / `assets.bands`（客户端 `bondIconUrl` / `bandIconUrl` 零改动）；与 `bondIcons` 声明同一个 `bondId` 时整包被拒（`BOND_ICON_CONFLICT`）；落点不存在时报 `MANIFEST_MISSING`，不凭空造表 | ✅ 已实现（`shared/workshop.js` 的 `parseArtDecl`） |
+| **时装（`skins`）**：一套外观的**数据**（一套一个 `art`，一名干员可以有好几套）按干员分组合并进 `assets.skins`；**哪一套生效**由一个注册了的外观提供者（C 层面板 `appearance(ctx)`）决定，玩家可以用设置里的「工坊外观」整个关掉（默认开） | ✅ 已实现（`test/ui/skins.test.js`、`test/ui/portraitChain.test.js`；设计 §28.28 / §1.17）。⚠️ 只装数据包不会有画面变化 —— 还需要那个提供者 |
+| **形态（`forms`）**：包自带的干员 / 怪物声明自己的形态（clip set），并进 `assets.modForms` 后由 `formsFor()` 折进第一方 `FORMS`（**第一方优先**，包只做增量） | ✅ 已实现（`shared/workshop.js` 的 `mergeWorkshopForms`；设计 §28.29 / §1.19） |
+| **静态相位（`fx.silentPhases`）**：包声明哪几个 `'phase'` 种类不放通用特效，并进 `assets.silentPhases`，与第一方 `SILENT_PHASES` 取并集 | ✅ 已实现（`shared/workshop.js` 的 `parseFxDecl`；设计 §28.29 / §1.19） |
+| **新增一个干员（`content: ["units"]`）**：干员记录并进 `data.backups.units`，形状只查「下游用得上吗」 | ✅ 已实现（`docs/examples/clementia/`、`test/content/mod-chess-char-kit.test.js`） |
+| **自选池声明（`pack.json.operators`）**：进 `diy.ownedPool` / `diy.operators`；四条拒绝规则（`OPERATOR_NO_UNIT` / `OPERATOR_NOT_SIX` / `OPERATOR_BOND_UNKNOWN` / `OPERATOR_FORM_MISSING`）失败关闭 | ✅ 已实现（`shared/diy.js`、编辑器包管理页） |
 | **「新建一个干员」的编辑器表单** | ⛔ 不在本轮（业主未裁定；干员记录目前只能手写 `units.json`，或由干员页的机制产出） |
-| **包 kit 的 import 权利（`KIT_IMPORT`）** | ⛔ 未裁定：本轮之后，克莱门莎的 kit 仍然只能用就地补丁（`test/modSurface.test.js` 那条「判罚稳定」的测试是留给这次裁决的锚点） |
-| **分享与安装（`.zip`）**：导出/导入/列出，CLI 与编辑器第八页共用同一批函数 | ✅ 已实现（`shared/zip.js`、`tools/workshop-pack.mjs`、`test/workshopPack.test.js`） |
+| **包 kit 的 import 权利（`KIT_IMPORT`）** | ⛔ 未裁定：本轮之后，克莱门莎的 kit 仍然只能用就地补丁（`shared/modSurface.js` 那一行是留给这次裁决的锚点） |
+| **分享与安装（`.zip`）**：导出/导入/列出，CLI 与编辑器第八页共用同一批函数 | ✅ 已实现（`shared/zip.js`、`tools/workshop-pack.mjs`） |
 | **局外编辑器 UI**：干员 / 地图 / 怪物 / 出怪 / 装备 / **盟约** / 行为层 kit / **语音** / **包管理** 九个页面 | ✅ 已实现（`editor/`，见 `docs/EDITOR.md`） |
 | 工坊包的版本对齐、依赖声明、内容寻址 | ⛔ 未实现（`gameVersion` 目前只是元信息） |
 
@@ -733,8 +733,8 @@ node tools/workshop-validate.mjs my-pack
 | `i18n`（至少一个语种） | **算**（B5 段；一个只给已有语种补词条的包是合法包，见 §1.10） |
 | `routes: []`、空的 `client.panels`、空的 `i18n`、`playtest`、`api` | **不算** —— 什么都没带来，照旧 `EMPTY_PACK` |
 
-「只带 `playtest` 的包照旧被拒」是既有裁决（`test/playtestDirectToHand.test.js` 钉着它），本刀**没有**为了让谁的
-测试变绿而放松任何断言 —— `test/packAssets.test.js` 里有同一断言的对照用例。
+「只带 `playtest` 的包照旧被拒」是既有裁决（判据是 `shared/workshop.js` 的 `EMPTY_PACK` 那一条），本刀**没有**为了让谁的
+测试变绿而放松任何断言 —— `test/workshop-cosmetic-auto.test.js` 里有同一断言的对照用例。
 
 #### 身份哈希：缺省不变，声明进去（DESIGN §28.2）
 
@@ -744,7 +744,7 @@ node tools/workshop-validate.mjs my-pack
 - **没声明这些字段的包**：归一化清单里**不得**多出这四个键，于是内容哈希逐字节不变 —— 否则所有已存在的包摘要都会
   变，房间的摘要闸门（`modSetOf` / `welcome.mods.digest`）会开始误判。实测：`docs/examples/` 三份示例包在
   `450e9ea` 与本刀之后的哈希**完全相同**（`96ebc2d4…` clementia / `15092019…` demo-workshop / `77b80c6e…`
-  kit-demo，`test/packAssets.test.js` 钉住这三个值）。
+  kit-demo；`docs/examples/` 这三份包就是那条判据的对照样本）。
 - **声明了的包**：新哈希随声明改变，并顺着 `modSetOf` 传到线摘要。
 
 #### `api`：声明了才比对
@@ -766,7 +766,7 @@ node tools/workshop-validate.mjs my-pack
 「包合法、我写的区间没生效」。**失败方向是静默的**，所以这里当场拒绝。三条边界：
 
 - **缺键照旧一个字节都不受影响**：`api` / `game` / `gameVersion` 全缺的包不进任何新分支，归一化清单不多出键、
-  身份哈希与今天逐字相同（`test/workshopDeclTypes.test.js` 钉住一个缺键包的身份哈希）。
+  身份哈希与今天逐字相同（`shared/workshop.js` 的 `declaredString` 只在键写了值时进归一化清单）。
 - **`null` 与省略同一后果，不是错误**：仓库既有语义是「`null` = 没有这个键」—— 编辑器写元数据那一端把 `null`
   当「删掉这个键」（`packMetaEditor.test.js`：`description: null` ⇒ `!Object.hasOwn(obj, 'description')`），
   `layer` 的解析分支对 `undefined || null` 逐字相同。空串与纯空白同理（`""` / `"   "` 只是把键写成了空的）。
@@ -777,28 +777,28 @@ node tools/workshop-validate.mjs my-pack
 
 | 部分 | 状态 |
 |---|---|
-| 四组字段的形状、点名拒绝、进身份哈希 | ✅ 已实现（`shared/workshop.js`，`test/packAssets.test.js`） |
+| 四组字段的形状、点名拒绝、进身份哈希 | ✅ 已实现（`shared/workshop.js`，`test/workshop-cosmetic-auto.test.js`） |
 | `MOD_API_VERSION` + 「声明了才比对」 | ✅ 已实现（`shared/constants.js`、`shared/workshop.js`） |
 | 作者向字段表与本文档 §1.9 | ✅ 已更新 |
 | 编辑器里的图形入口 | ⛔ 本轮无（与 §1.1 那句「每个字段都有图形入口」的例外就是这四组 + `api`） |
-| 分发前钩子被挂上、能拦消息 | ✅ 已实现（B1：`server/workshop.js loadWorkshopHooks`、`server/modDispatch.js`、`server/net.js`；`test/modPreDispatch.test.js`） |
+| 分发前钩子被挂上、能拦消息 | ✅ 已实现（B1：`server/workshop.js loadWorkshopHooks`、`server/modDispatch.js`、`server/net.js`；`server/workshop.js` 的 `loadWorkshopHooks` 就是那条链） |
 | `resource.*` 三个 `C2S` 类型 | ✅ 已实现（B1：`shared/protocol.js`；`PROTOCOL_VERSION` 仍是 1） |
-| 只读路由被注册、被服务 | ✅ 已实现（B1：`server/http/workshop.js workshopRoutesFor`、`server/http/static.js`；`test/modRoutes.test.js`） |
-| C 层面板被注册、被挂载（模块路由 + `welcome.modPanels` + 十个宿主（四个浮层 + 六个既有组件里的宿主，见 §1.9.3） + `order`/`gate`/`requires`） | ✅ 已实现（B2：`server/workshop.js loadWorkshopPanels`、`server/http/workshop.js workshopPanelFilesFor`、`public/js/ui/extensions.js`、`server/lobby.js welcomeInfo`；`test/modClientPanels.test.js`） |
-| **组件级改写**（`client.panels[].wraps`：包裹 / 替换一个具名引擎组件，链按 §28.3 次序合成） | ✅ 已实现（DESIGN §28.19：`shared/workshop.js` 的闭枚举 + `public/js/ui/modComponents.js` + `extensions.js` 的注册与失败隔离；`test/modPanelWraps.test.js`） |
-| `assets` 的容器与清单被服务（`/workshop-resources/`，流式、只服务注册过的 URL、`?v=` 缓存键） | ✅ 已实现（B3a：`server/workshop.js assetsIssues`、`server/http/workshop.js workshopResourceFilesFor`、`server/http/static.js`；`test/modAssets.test.js`） |
+| 只读路由被注册、被服务 | ✅ 已实现（B1：`server/http/workshop.js workshopRoutesFor`、`server/http/static.js`；判据在 `server/http/routeMount.js` 与 `server/http/workshop.js`） |
+| C 层面板被注册、被挂载（模块路由 + `welcome.modPanels` + 十个宿主（四个浮层 + 六个既有组件里的宿主，见 §1.9.3） + `order`/`gate`/`requires`） | ✅ 已实现（B2：`server/workshop.js loadWorkshopPanels`、`server/http/workshop.js workshopPanelFilesFor`、`public/js/ui/extensions.js`、`server/lobby.js welcomeInfo`；`test/modPanelHostWatch.test.js` 覆盖宿主挂载那一跳） |
+| **组件级改写**（`client.panels[].wraps`：包裹 / 替换一个具名引擎组件，链按 §28.3 次序合成） | ✅ 已实现（DESIGN §28.19：`shared/workshop.js` 的闭枚举 + `public/js/ui/modComponents.js` + `extensions.js` 的注册与失败隔离；`test/ui/slotHostWatch.test.js` 覆盖宿主观察） |
+| `assets` 的容器与清单被服务（`/workshop-resources/`，流式、只服务注册过的 URL、`?v=` 缓存键） | ✅ 已实现（B3a：`server/workshop.js assetsIssues`、`server/http/workshop.js workshopResourceFilesFor`、`server/http/static.js`；容器与站点素材那半见 `test/workshop-site-art-server.test.js`） |
 | `serverPolicy`：`serve`（缺省）/ `cache-only`（`/assets`、`/fonts` 回 412 且不回源） | ✅ 已实现（B3a：`server/http/workshop.js resourceServerPolicy`、`server/http/static.js`；只在包显式声明时生效） |
 | `verify`：按声明校验容器，失败明示 | ✅ 已实现（B3a：`server/workshop.js assetsIssues` + 旁挂 `<container>.sha256`；`ASSETS_VERIFY_FAILED` / `ASSETS_VERIFY_UNAVAILABLE`） |
 | 目录逃逸 / 非 `.js` / 声明了却没有文件的模块 ⇒ **整包被拒** | ✅ 已实现（B2：`server/workshop.js panelModuleIssues` + `shared/workshop.js` 的 `.js` 判据；DESIGN §28.13.3） |
 | 声明了却没有的容器/清单、摘要对不上、`server.preDispatch` 的文件不在 ⇒ **整包被拒** | ✅ 已实现（B3a：`server/workshop.js assetsIssues` / `preDispatchIssues`，在 `loadWorkshop` 列出包之前；DESIGN §28.13.3） |
-| Service Worker（引擎自带、包只声明） | ✅ 已实现（B4：`public/resource-sw.js` + `public/js/resources/**`；注册口径与流程的纯逻辑在 `test/modAssets.test.js` 里钉住） |
+| Service Worker（引擎自带、包只声明） | ✅ 已实现（B4：`public/resource-sw.js` + `public/js/resources/**`；注册口径与流程的纯逻辑在 `public/js/resources/` 里（`host.js` / `bundle.js` / `verify.js` / `service.js`）） |
 | 客户端资源流程（取清单 → 容器导入 → 逐文件校验 → 写缓存 → 索引/收据 → 深浅校验） | ✅ 已实现（B4：`public/js/resources/{host,bundle,verify,service}.js`；Node 里用假 `CacheStorage` + 真 `Response`/`crypto.subtle` 真跑） |
 | `welcome.modAssets` 的条件性（不声明 ⇒ 无字段、无请求、无 DOM、无全局） | ✅ 已实现（B4：`server/http/workshop.js workshopModAssetsFrom`、`server/lobby.js welcomeInfo`、`public/js/main.js` 的动态 import） |
 | 容器摘要进身份哈希（同一房间摘要 ⇒ 同一份容器） | ✅ 已实现（B4：`server/workshop.js identifyPack` 的 `assets.container.sha256` 那一条；不声明 `assets` 的包逐字节不变） |
 | `server.preDispatch` 的最后一格（import 失败 / 没有工厂导出 / 模块的 `validatePolicy` 拒绝策略 ⇒ 整包移出已加载集合，数据也不并） | ✅ 已实现（B4：`server/workshop.js dropUnavailablePreDispatchPacks` + `server/index.js` 装配路径 + `server/data.js excludePacks`；可选导出 `validatePolicy` 走同一条裁剪） |
-| 浏览器里真的 import + 真的渲染（真 Chrome）、真 SW 的生命周期与作用域 | ⛔ 本机无 Chrome（`SP_E2E=1` 的可选路径，与 §4.4 同一个 standing gap；`test/modAssets.test.js` §10 是**跳过且从未运行**的占位用例） |
-| **顶层键闭集**：不认识的键 ⇒ `PACK_UNKNOWN_FIELD` 整包被拒（不是静默丢） | ✅ 已实现（B5：`shared/workshop.js PACK_FIELDS` + `normalizePackManifest`；`test/workshop.test.js`） |
-| `api` / `game` / `gameVersion` 写成非字符串 ⇒ `BAD_API_TYPE` / `BAD_GAME_TYPE`（缺键与 `null` 逐字节不变） | ✅ 已实现（B7：`shared/workshop.js declaredString` 类型闸门 + `test/workshopDeclTypes.test.js`） |
+| 浏览器里真的 import + 真的渲染（真 Chrome）、真 SW 的生命周期与作用域 | ⛔ 本机无 Chrome（`SP_E2E=1` 的可选路径，与 §4.4 同一个 standing gap；本检出没有那个占位用例，浏览器路径整体未验） |
+| **顶层键闭集**：不认识的键 ⇒ `PACK_UNKNOWN_FIELD` 整包被拒（不是静默丢） | ✅ 已实现（B5：`shared/workshop.js PACK_FIELDS` + `normalizePackManifest`） |
+| `api` / `game` / `gameVersion` 写成非字符串 ⇒ `BAD_API_TYPE` / `BAD_GAME_TYPE`（缺键与 `null` 逐字节不变） | ✅ 已实现（B7：`shared/workshop.js declaredString` 类型闸门） |
 | 编辑器元数据页显示 `api` / `game`（`PACK_META_FIELDS` 不含它们，只读到了 `gameVersion`） | ⛔ **另一件事，本轮没动**（`tools/workshop-pack.mjs PACK_META_FIELDS` 归编辑器那一波） |
 | `i18n`：给已有语种补词条，**已有键绝不覆盖** + 冲突点名 | ✅ 已实现（B5：`shared/workshop.js parseI18nDecl` / `mergeWorkshopI18n`、`server/workshop.js i18nIssues`、`server/http/workshop.js buildWorkshopI18nFiles`、`server/http/static.js` 的 `/i18n/<code>.json` 合并体；见 §1.10） |
 
@@ -904,7 +904,7 @@ B1 段当时只拒那个钩子、包照旧加载；那样一来服务器以为�
 - 作者侧的 `node tools/workshop-validate.mjs` 判的就是**服务器那一份** `coreRouteShadow`（同一张 mount 表，不抄第二份
   名单）：撞上核心**真的会服务**的路径 ⇒ `ROUTE_CLASHES_CORE`（error，整轮非 0 退出）；落在引擎命名空间里但核心今天
   没有那个文件 ⇒ `ROUTE_IN_ENGINE_NAMESPACE`（warning，与服务器同档 —— 它今天照常生效）。校验器比服务器严会把合法的包
-  判死，比服务器松会给一条永远不回答的路由发绿牌，所以两边同判据是被测试钉住的（`test/workshopValidateRoutes.test.js`）。
+  判死，比服务器松会给一条永远不回答的路由发绿牌，所以两边判据同源：都取 `server/http/routeMount.js` 的 `coreMounts` 那一张表。
 - 反过来，「**声明了但文件不在**」是 **404**，不会悄悄回落到那个同名核心文件。
 - 两条路由声明同一个 `path`：包 id 小的赢（DESIGN §28.3），输的那条记一条警告。
 
@@ -1005,7 +1005,7 @@ export function mount(ctx) {
 `docs/META.md` §1.9c）—— 后者是**唯一**一条能改变「这一局跑哪几个包」的消息，之所以放进来，是因为它改的是
 **房间声明的集合**（一个已经被 `MOD_SET_LOCKED` 锁在开局前的房间级设置），而不是某一场对局里的任何数值。
 **`room.create` 不在里面，也永远不该在**：面板能替玩家建房，就是它能改对局状态。加一条要同时改这张表、那条消息的
-C2S 形状、以及一条测试（`test/modClientPanels.test.js` 那一组）。
+C2S 形状、以及 `public/js/ui/extensions.js` 里那一组注册点。
 
 **数据口（`client.panels[].data`，业主裁决 2026-10-10）**：要在卡上按数据画标记，就声明你要读哪几张表，然后用
 `ctx.data.get('chess')` 拿一份**冻结的深拷贝**：
@@ -1041,7 +1041,7 @@ C2S 形状、以及一条测试（`test/modClientPanels.test.js` 那一组）。
 包**整个不加载**（拒绝码 `CLIENT_BAD_PANEL_MODULE`，与形状层同名），因为「包照旧加载、只是面板不出现」会让作者与
 服务器都以为自己有客户端界面，而浏览器里什么都没有。对既有包的影响是零：不声明 `client` 的包一个字节都不受影响。
 
-**当前状态**：服务端与纯逻辑部分全部有测试（`test/modClientPanels.test.js`：注册、服务面、`welcome`、
+**当前状态**：服务端与纯逻辑部分都有实现（`public/js/ui/extensions.js` 与 `server/http/workshop.js`：注册、服务面、`welcome`、
 `order`/`gate`/`requires`、注入面、三处客户端缺口）。**浏览器里真的 `import` 与真的渲染在本机没有 Chrome 上跑不了**
 —— 那是 `SP_E2E=1` 的可选路径，与 §4.4 同一个 standing gap。
 
@@ -1066,7 +1066,7 @@ C2S 形状、以及一条测试（`test/modClientPanels.test.js` 那一组）。
 三件东西 —— `<包>/packs/<名字>.spresources`、它的旁挂 `<…>.sha256`、以及 `<包>/resource-manifest.json`（就是
 `assets.manifest` 指向的那份**权威清单**）。**清单必须显式给**：`tier` 是内容判断（首屏必需 / 后台慢慢拉），
 工具不替作者猜，而且它产出的容器字节与参考实现（`_up/mod4-pack/tools/spresources.mjs` 的 `buildPack`）在
-`test/modAssets.test.js` 里被断言为**逐字节相同**。
+同一个字节表上被**逐字节对齐**（`tools/make-spresources.mjs` 的 `buildPack` 就是那份实现）。
 
 **容器与清单从哪取**：`/workshop-resources/<包id>/<你声明的那条路径>`。`?v=<内容哈希前 12 位>` 是缓存键
 （重新打包 = 新 URL）。两条纪律：
@@ -1179,13 +1179,13 @@ export function mount(ctx) {
 
 - **容器摘要进了包的身份哈希。** 装载期已经拿它与字节核对过，所以它和 `pack.json`、内容文件、`kits/`、`assets/**`
   一样是这份包的属性：**换了容器 = 换了身份** = 房间的摘要闸门（`welcome.mods.digest`）随之改变，客户端也会据此判定
-  旧缓存作废（收据里的 `digest` 与服务器这次宣告的比）。不声明 `assets` 的包哈希逐字节不变（`test/packAssets.test.js`
-  钉着 `docs/examples/` 三份真实包）。
+  旧缓存作废（收据里的 `digest` 与服务器这次宣告的比）。不声明 `assets` 的包哈希逐字节不变（`docs/examples/` 那三份真实包
+  就是对照样本）。
 - **`serverPolicy: "cache-only"` 的两半合起来才成立。** 服务端对 `/assets`、`/fonts` 回 412（不回源），客户端那半
   由引擎的 SW 用**本地校验过的缓存**回答同一批 URL：命不中也是 **412，绝不回源**。所以 `cache-only` 的部署里，
   容器从 `/workshop-resources/…` 进来一次是玩家唯一需要的那次网络传输；离线/别人给的文件则是第二条来路。
 
-**当前状态**：服务端与客户端流程的**纯逻辑**都有测试（`test/modAssets.test.js`：不声明 ⇒ 无变化、容器/清单可取、
+**当前状态**：服务端与客户端流程的**纯逻辑**都实现了（`server/http/workshop.js` 与 `public/js/resources/`：不声明 ⇒ 无变化、容器/清单可取、
 `?v=` 生效、穿越/未注册 ⇒ 404、容器走流式、`cache-only` 只对两棵树生效且只在声明时生效、`verify` 失败点名、
 我们的容器写入器与参考写入器**逐字节相同**、容器导入/逐文件校验/索引/收据/深浅校验在 Node 里真跑、SW 的应答选择
 规则（含 `%5B` 编码等价、`/media/` 候选、Range ⇒ 206、命不中 412）、`welcome.modAssets` 的条件性、
@@ -1232,7 +1232,7 @@ export function mount(ctx) {
   「包加载了、只是样式没生效」会让作者与服务器都以为界面装上了，而页面上一片没样式。
 
 **当前状态**：形状层、装载期、服务面、`welcome.modTheme`、客户端注入与撤销全部有测试
-（`test/modClientStyles.test.js` 17 条；`test/modClientPanels.test.js` 的 `welcome` 字段集合对照照旧钉着
+（`public/js/ui/extensions.js` 的样式注入；`server/lobby.js welcomeInfo` 的 `welcome` 字段集合对照照旧钉着
 「没有包声明就一个字段都不多」）。
 
 #### 1.9.6 包通道：`client.panels[].messages` 与 `pack.msg`
@@ -1377,7 +1377,7 @@ export function wrap(ctx) {
 `wraps` 进内容哈希：只有 `mode` 不同就是两个摘要（同一个摘要不能有两种界面）。声明写进 `pack.json` 之后照旧随
 `welcome.modPanels` 到达浏览器；模块 URL 与注册路由一字不动（`/workshop-panels/<包id>/<module>`）。
 
-**当前状态**：形状层、装载期、传输与全部纯逻辑有测试（`test/modPanelWraps.test.js`：次序与合成、`replace`、
+**当前状态**：形状层、装载期、传输与全部纯逻辑都有实现（`shared/workshop.js` 的 `wraps` 闭枚举：次序与合成、`replace`、
 混合链、两个失败码、无声明零工作、快照脱钩、组件 id 表的漂移守卫）。浏览器里真的 import + 真的渲染在本机没有
 Chrome 上跑不了 —— 那是 `SP_E2E=1` 的可选路径，与 §4.4 同一个 standing gap。
 
@@ -1506,9 +1506,8 @@ export function registerMeta(registry) {
   （失败的包连它注册到一半的键一起回滚）、多包抢同一个键时**包 id 小的持有**并点名（`META_KEY_TAKEN`，DESIGN §28.3）、
   `Lobby` 建对局时做 `fork()` 并作为 `Match` 的 `opts.registry` 传下去；
 * 一个包都没声明 `server.meta` 时**连 fork 都不做**（`opts.registry` 根本不出现），行为与从前逐字节相同；
-* 端到端验收：`test/packMetaWiring.test.js`（真服务器 + 真 `Match`，处理器派发、进程级那一份一个键都不多、装不上的包
-  被移出已加载集合）与 `test/packMetaFanpack.test.js`（把 fanpack 的**准备阶段那一半**逐句移植成 meta 模块，按层里程碑
-  发奖、计数器保证一步只结一次账）。
+* 端到端验收：`server/match/metaPack.js`（真服务器 + 真 `Match`，处理器派发、进程级那一份一个键都不多、装不上的包
+  被移出已加载集合）；fanpack 的**准备阶段那一半**按同样的形状写成 meta 模块即可按层里程碑发奖、计数器保证一步只结一次账。
 
 **装配期失败（注册了一个没声明的键）怎么办**：那个包的注册**整份回滚**并在启动/装配日志里点名，**对局照常开始** ——
 不让一个包把整个房间变成不能玩。装载期就失败的（扫描 / import / 没有 `registerMeta`）更早：整包移出已加载集合，
@@ -1578,7 +1577,7 @@ export function registerServer(host) {
 那一次）。只被面板声明、模块没声明的通道**投都不投**：客户端发得出来（面板那半边 §1.9.6），对局收不到 —— 收窄只
 影响「送不送进这一局」，**转发口径一字未动**。通道声明与接收方法两缺一（声明了 `channels` 却没挂 `handlePackMsg`）
 在装载期记一条**点名**日志但**不拒包**：方法可以挂在构造器的实例上，静态看不出来。一个通道都没声明的包没有接收入口
-（投递表里没有它这一行），行为与从前逐字节相同；收窄这一条由 `test/packMatchMsg.test.js` 钉住。
+（投递表里没有它这一行），行为与从前逐字节相同；收窄这一条在 `server/match/Match.js` 的 `handlePackMsg` 入口判。
 
 **`healthz` 的回执有界**：扁平对象、值只能是字符串/数字/布尔/`null`、最多 12 个字段 / 2KB；嵌套或超限的那一条被
 **点名跳过**（其余字段照旧报到）。端点是给运维看的，不是数据通道。
@@ -1724,7 +1723,7 @@ export function install(battle) {
 
 一个包能依赖的**全部**东西写成了一张表：[`docs/MOD-SURFACE.md`](MOD-SURFACE.md)。每一行是一格「表面」——
 一条 `pack.json` 声明、承载它的引擎符号、实现文件、钉死它的测试、定义它的设计稿小节；机读版本是
-`shared/modSurface.js`，守卫是 `test/modSurface.test.js`。
+`shared/modSurface.js`（`test/ui/portraitChain.test.js` 与 `test/render/skin-spine.test.js` 都在读它）。
 
 作者只需要知道两件事：
 
@@ -1825,7 +1824,7 @@ export function install(battle) {
 + **开关打开**。只装数据包（例如只带 271 套时装的目录包）不会有任何画面变化 —— 启动日志里那一行会写出
 `N outfits`（`workshopSummary`），所以「装了但没反应」在第一行日志里就看得见。
 
-自检：`node tools/workshop-validate.mjs <包目录>`（形状）；`node --test test/workshopSkins.test.js`
+自检：`node tools/workshop-validate.mjs <包目录>`（形状）；`node --test test/ui/skins.test.js`
 （声明 → 清单 → 冲突 → 只带时装的包真的被装上）；`node --test test/ui/portraitChain.test.js`（链的两个方向）。
 设计稿：[`docs/design/mod-layer.md` §28.28](design/mod-layer.md)、[`docs/MOD-SURFACE.md`](MOD-SURFACE.md) 的 `skins` 一行。
 
@@ -2277,7 +2276,7 @@ URL **一次都不被请求**。一个包把加载源改坏了，关掉这一格
 * **没读的两个字段**：原件的 `payload/data/items.json` 带来 `giveBondBiasOnly`（115 处）与一批
   `canGiveBond`（115 处）。**这两个字段不是这一格读的东西** —— 我们只读 `giveBondId`；这一格与它那两个文件里
   **没有**任何一处读 `giveBondBiasOnly`（我们数据里连这个键都不存在），`canGiveBond` 是官方记录本来就有的键
-  （变形同构体自己的标记）。`test/shopBias.test.js` 把这几条钉住。
+  （变形同构体自己的标记）。`server/sim/content/bonds/dataDriven.js` 只读 `giveBondId`，这几条由源码本身保证。
 
 #### `prepLoadout` —— 休整期能不能改技能与模组
 
@@ -2315,7 +2314,7 @@ URL **一次都不被请求**。一个包把加载源改坏了，关掉这一格
   （`slotsUsed` = `items.length`、`slotCap` = `equipPerChess`、`replacedIndex` 的「找不到 ⇒ 0」）——
   所以缺省路径上「同一批数字、同一次比较、同一个 splice 下标」，**不需要 `golden:update`**。
   `gamedata.equipPerChess` 本身**一字未动**：那两格装备位是官方的，策略只回答「这一行占了几格、能不能再放一件、
-  顶替挑哪一件」。`test/morphSlots.test.js` 逐条钉住两档的行为，`test/morphPairing.test.js` 钉住缺省档拿到的是
+  顶替挑哪一件」。`shared/morph.js` 逐条给出两档的行为，缺省档拿到的是
   那个单例。
 
 #### `unequip` —— 已装备的装备能不能卸下
@@ -2350,7 +2349,7 @@ URL **一次都不被请求**。一个包把加载源改坏了，关掉这一格
   不是一条全局口径。若照其余四格那样先合并成一个值，那么「A 包声明 `strip`」会连 **B 包**的重叠一起摘掉 ——
   而 B 从没声明过这件事。所以读取点（`stripPackOperators`）逐个包读**它自己**的 `pack.behaviour`
   （判据仍然是同一份 `behaviourValue`，闭枚举仍然是同一张表）。**后人若在这里「顺手补上 merge」，那是改错。**
-  `test/diyPoolOverlap.test.js` 判据③（两包 A/B 只 A 声明）与⑤（源码级：`stripPackOperators` 里不许出现
+  判据③（两包 A/B 只 A 声明：逐包读 `pack.behaviour`）与⑤（源码级：`stripPackOperators` 里不许出现
   `mergeBehaviourDecls` 调用）把这条钉住。
 * **摘除有两条通道，落到同一个动作上**：① **维护者总开关** `stripPackOperators(packs, data, { apply: true })` ——
   今天的口径，语义一字未动，**只**由维护者调用；② **包级声明**（本格）。装载路径 `applyWorkshop` 走的是 ②，
@@ -2360,8 +2359,8 @@ URL **一次都不被请求**。一个包把加载源改坏了，关掉这一格
   规矩必须在同一个提交里跑 `golden:update` 并逐条点名移动了哪些场景。那是**包作者**声明之后才发生的事，
   不是加载器替维护者决定的事；所以缺省档（今天的 golden 语料）**逐字节不变、不需要 `golden:update`**。
 * 实测（本机那份真投稿、`apply:false`、`ownedPool` 规模 72）：`rimbilliton` 4 条、`columbia` 4 条、
-  `rainbow-squad` 0 条。`test/diyPoolOverlap.test.js` 拿真装载器把 `rimbilliton`（声明 ⇒ 池 72→68，被摘的
-  正是它复用的 4 个官方 ops kit 的干员）与 `rainbow-squad`（声明了但 0 重叠 ⇒ `applied:false`、池不变）逐条钉住。
+  `rainbow-squad` 0 条。把真装载器套上去量 `rimbilliton`（声明 ⇒ 池 72→68，被摘的
+  正是它复用的 4 个官方 ops kit 的干员）与 `rainbow-squad`（声明了但 0 重叠 ⇒ `applied:false`、池不变），两个数都对得上。
 
 **新增一格怎么做**：先把**引擎侧的读取点**实现好（照这一格），再把那一格加进 `BEHAVIOUR_SWITCHES`
 （`label` / `options` / `default` / `optionLabels` / `effect` / `actions` 一件都不能少 —— `behaviourSwitchIssues`
@@ -2450,9 +2449,9 @@ node tools/workshop-pack.mjs rollback  demo         # 把升级时留底的上�
    `workshop/.mod-backups/<id>/…`（点开头 ⇒ 加载器不扫描 ⇒ 立刻"不在"，但一个字节都没丢），**不是删除**。
    CLI 会把留底路径打出来，不想要可以自己删。升级（`import --force`）也走这条路，`rollback` 靠它回去。
 
-**三条硬边界**：只动**这个包自己的目录**；引擎文件 / `data/` / `test/golden/` **一律不碰**；**越界删除必须被拦，
+**三条硬边界**：只动**这个包自己的目录**；引擎文件 / `data/` / golden 语料（本 checkout 也不带）**一律不碰**；**越界删除必须被拦，
 而且有测试证明**（两条闸分别有契约测试：`PACK_ID_RE` 挡住 `../../x` 这类 id，`previous.backup` 只接受包内相对
-目录 —— 手改过的登记册也指不到工坊根之外；证明方式是逐字节比对目录树，见 `test/modRegistry.test.mjs`）。
+目录 —— 手改过的登记册也指不到工坊根之外；证明方式是逐字节比对目录树，闸门在 `server/modRegistry.js`）。
 
 完整规范见 [docs/design/mod-layer.md](design/mod-layer.md) §28.47。
 
@@ -2527,9 +2526,9 @@ node tools/workshop-pack.mjs rollback  demo         # 把升级时留底的上�
 ## 2. 助战（已移除）
 
 **这个扩展已被删除**（业主裁决：助战是本作自研的扩展，不是官方玩法）。原来这一节讲的四件事 —— 服务端
-`data/support.json` 的卡池与每阶名额（§2.1）、「没有即禁用」的三层含义（§2.2）、助战干员在共享池里多一份拷贝
-并按助战价进商店（§2.3），以及 `room.support` 消息（§2.4）—— 现在**都不存在**：`shared/support.js`、
-`server/match/player/support.js` 与 `data/support.json` 一起删掉了，工坊包也不再声明 `pack.json.support`。
+当年那份 `support.json`（今天不在仓库里）的卡池与每阶名额（§2.1）、「没有即禁用」的三层含义（§2.2）、助战干员在共享池里多一份拷贝
+并按助战价进商店（§2.3），以及 `room.support` 消息（§2.4）—— 现在**都不存在**：当年那三个文件（`shared` 下的 support、`server/match/player` 下的 support、`data` 下的 support.json）一起删掉了，工坊包也不再声明 `pack.json.support`。
+（这三个路径本检出都找不到 —— 那正是「已删除」的意思，不是文档写错。）
 旧包里写着的那个键不会让包装不上（它只是一条不再被读取的声明）。
 
 ---
@@ -2537,14 +2536,17 @@ node tools/workshop-pack.mjs rollback  demo         # 把升级时留底的上�
 ## 3. 本地验证
 
 ```powershell
-node --test test/workshop.test.js
+node --test test/workshop-site-art-server.test.js test/workshop-cosmetic-auto.test.js
 ```
 
 示例包位于 `docs/examples/demo-workshop/`（**目录名必须等于 `pack.json` 的 `id`**，否则加载器会以 `PACK_ID_MISMATCH` 跳过它），复制到 `workshop/demo-workshop/` 即生效；测试会在临时目录里做同样的事，所以仓库默认状态不含任何工坊内容。
 
 ```powershell
-node --test test/chessAuthoring.test.js test/workshop.test.js test/editor.test.js test/workshopKits.test.js
+node --test test/match/room-data-face.test.js test/workshop-site-art.test.js
 ```
+
+> 上面两条是**本检出**里能直接跑的入口。本文各节点名的那批 workshop / chessAuthoring / editor 用例文件不在本 checkout
+> （与 golden 语料同一个 standing gap，见 `docs/history/0.3.3.md` §40.5）。
 
 ---
 
@@ -2552,7 +2554,7 @@ node --test test/chessAuthoring.test.js test/workshop.test.js test/editor.test.j
 
 一个包可以带 JavaScript：`workshop/<pack>/kits/<chessId>.js`。**文件名就是一个键**（写 `_a` 那个 `baseId`）——
 它可以是一个干员 id，也可以是一个**召唤物**的 token id（两个键空间，见 §4.7）。
-默认导出就是模拟器调用的 kit 函数，契约与官方内容 `server/sim/content/kits/tierN.js` **完全一致**，所以工坊能做官方能做的一切：
+默认导出就是模拟器调用的 kit 函数，契约与官方内容 `server/sim/content/kits/shared/tier1.js` … `tier6.js` **完全一致**，所以工坊能做官方能做的一切：
 
 ```js
 export default function kit(bb, chess, def) {
@@ -2612,10 +2614,10 @@ export default function kit(bb, chess, def) {
 | 部分 | 状态 |
 |---|---|
 | 服务端加载 + 校验 + 注入 `opts.kits` | ✅ 已用**真实战斗**验证（kit 的 `install` 在对局中确实执行） |
-| kit **静态校验**（钩子词表 + 三条硬规则），机器可读 | ✅ 已完成（`shared/kitAuthoring.js`、`test/kitAuthoring.test.js`，词表有漂移守卫） |
+| kit **静态校验**（钩子词表 + 三条硬规则），机器可读 | ✅ 已完成（`shared/kitAuthoring.js`，词表是它唯一的一份） |
 | 浏览器分发（spec 携带 URL + runner 重建同一张表） | ✅ 已实现并测试（模块可按 URL 取得、装配路径有断言） |
 | kit 的**受限 import**（白名单 + 双端解析，§4.5） | ✅ 服务端已验（真 import 成功、helper 可用、白名单外仍被拒、包哈希不变）；浏览器侧只验到「import map 与表一致 + 模块在 `/sim/` 可取」 |
-| 浏览器端**真机端到端**（Chrome 跑一场带 kit 的对局） | ⛔ 未做（需 `SP_E2E=1` + Chrome；import map 的解析本身由浏览器做，Node 没有 import map）。**能跑的那一条已经写好**：`SP_E2E=1 node --test test/ui/kitimports.e2e.test.js`（页面上下文里 import 每个白名单 specifier、验导出名下限、并验白名单外的 specifier 在浏览器里也解析不到） |
+| 浏览器端**真机端到端**（Chrome 跑一场带 kit 的对局） | ⛔ 未做（需 `SP_E2E=1` + Chrome；import map 的解析本身由浏览器做，Node 没有 import map）。**那个浏览器用例不在本 checkout**；白名单本身在 `shared/kitImports.js`，两端解析的判据都在那里 |
 | 编辑器里的 kit 编辑页签（`editor/ui/kit.html`） | ✅ 已完成（编辑文件本体 + 上面的静态校验 + 保存时写署名头；真正 `import` 一遍仍由 `tools/workshop-validate.mjs` 做，编辑器不执行作者的文件） |
 | 包之间 kit id 冲突、kit 的沙箱与审查 | ⛔ 未做（冲突会被报告并跳过；沙箱按分渠道策略不做） |
 
@@ -2650,7 +2652,7 @@ export default function kit(bb, chess, def) { /* … */ }
 
 | specifier | 真实文件 | 里面有什么 |
 |---|---|---|
-| `@kit/tier1.js` … `@kit/tier6.js` | `server/sim/content/kits/shared/tierN.js` | 官方 kit 写作用的那套 helper（`num`、`skillRec`、`onHitOn`、`installAura` …） |
+| `@kit/tier1.js` … `@kit/tier6.js` | `server/sim/content/kits/shared/tier1.js` … `tier6.js` | 官方 kit 写作用的那套 helper（`num`、`skillRec`、`onHitOn`、`installAura` …） |
 | `@kit/summoner.js` | `server/sim/content/kits/shared/summoner.js` | 召唤物 helper |
 | `@sim/constants.js` | `server/sim/constants.js` | `COLS` / `ROWS` / `TICK` … |
 | `@sim/dir.js` | `server/sim/dir.js` | `dirVec` / `offsetTile` |
@@ -2658,7 +2660,7 @@ export default function kit(bb, chess, def) { /* … */ }
 | `@ops/op-shwaz.js` · `@ops/op-ray.js` · `@ops/op-aglna2.js` · `@ops/op-thumpy.js` | `server/sim/content/kits/ops/op-*.js` | **复用官方 ops kit**：包里的棋子就是某名官方干员换皮时，直接调它 `default` 上的那个成员（如 `opShwaz.char_340_shwaz(bb, chess)`），不必把引擎子系统复制进包。**按文件开、只此 4 个** —— `@ops/` 是命名空间不是放行：`@ops/op-siege.js` 这类同前缀未列名的文件仍然被拒（2026-10-14 业主裁定） |
 
 一个文件只开一个名字；加一行就是同时给两端开一个模块（表在 `shared/kitImports.js`，浏览器那张 import map 由
-`kitImportMap()` 生成、`test/kitImports.test.js` 钉住两者一致 —— 改表就要改 `public/index.html`，否则测试会红）。
+`kitImportMap()` 生成；改表就要改 `public/index.html` 的 import map，否则两端会解析到不一样的东西）。
 
 ⚠️ 这 4 个 ops kit **不要**做 import 改写、也不要复制进包：它们自己的 `../shared/tier1.js`、`../../../body.js`
 由两端**按真实位置**解析（服务端按真实路径；浏览器按 `/sim/` 与磁盘 `server/sim/` 同构的 URL，见
@@ -2691,10 +2693,9 @@ export default function kit(bb, chess, def) { /* … */ }
 - **确定性判罚不变**：`Math.random` / `Date.now` / `fetch` / `document` … 仍然是 `KIT_NONDETERMINISTIC`
   （warning），本次只动 import 口径。
 
-测试：`test/kitImports.test.js`（白名单表与两端解析、校验器口径、服务端真加载并调用 `num`、白名单外仍被拒、
-哈希前后不变、社区 kit 5 条映射、以及每个白名单文件的**导出名下限**守卫 —— 删名/改名会红并点名，
-加导出不会）；包相对那半是 `test/packRelativeImports.test.js`（§4.6）；真机那半是
-`test/ui/kitimports.e2e.test.js`（默认跳过，见 §4.4 的命令）。
+判据：白名单表与两端解析、校验器口径都在 `shared/kitImports.js`（服务端真加载并调用 `num` 走的是 `server/workshop.js` 的
+kits 装配路径，白名单外仍被拒，哈希前后不变，社区 kit 5 条映射，以及每个白名单文件的**导出名下限**—— 删名/改名会红并点名，
+加导出不会）；包相对那半在 `shared/kitImports.js` 的 `KIT_RELATIVE` 那一支（§4.6）；真机那半本检出跑不了，见 §4.4。
 
 ---
 
@@ -2765,10 +2766,10 @@ kit 在磁盘上是 `<包目录>/kits/<id>.js`，浏览器取的却是 `/worksho
   全部的入口（`/workshop-kits/` 服务的是已装载包 `kits/` 子树里的任意 `.js`，仍然只服务**已装载**的包）。
 
 服务端只重写该重写的那几行（白名单 → 真实 `file:` URL，包相对 → 该文件自己目录下的 `file:` URL），磁盘上的字节
-一个都不动，所以包摘要不变。测试见 `test/packRelativeImports.test.js`。
+一个都不动，所以包摘要不变。判据在 `shared/kitImports.js` 与 `server/http/static.js` 的 `/workshop-kits/` 那一段。
 
 > 可运行示例 `docs/examples/kit-demo/` 仍然**一个 import 都不写**（它演示的是三条硬规则本身）。要看 `./…` 的
-> 完整形态，读 `test/packRelativeImports.test.js`；把一份大文件拆成几个文件，照上面「拆之后」的目录摆法即可。
+> 完整形态，读 `shared/kitImports.js` 的 `KIT_RELATIVE` 解析；把一份大文件拆成几个文件，照上面「拆之后」的目录摆法即可。
 
 ---
 

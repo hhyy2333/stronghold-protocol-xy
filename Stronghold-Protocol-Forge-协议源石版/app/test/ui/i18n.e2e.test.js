@@ -5,7 +5,7 @@
 // The title screen opens in Chinese; 中文 | English → English in place (no reload): the title, the start button, the
 // connection line, <html lang>, the tab title; the choice is kept across a reload (localStorage sp.pref.lang) and the
 // game-data overlay (data/i18n/en.json) is applied; `?lang=zh` switches back and leaves the address bar. Language packs
-// (docs/I18N.md "Adding a language", docs/PACKS.md): a pack file dropped into public/i18n/ and a pack folder dropped
+// (docs/I18N.md §5 "Language packs", docs/PACKS.md): a pack file dropped into public/i18n/ and a pack folder dropped
 // into packs/ while the server runs show in the menu and switch, with English filling what they lack; a removed pack
 // sends a stored choice back to Chinese. The shipped Japanese, Korean and Traditional Chinese packs (the owner's decisions of
 // 2026-10-07) switch to their official game texts and their own UI strings (what a pack lacks shows its fallback: English

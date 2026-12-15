@@ -85,14 +85,33 @@ test('odds sanity: level L rolls only tiers ≤ L; level 1 only tier 1; shares �
     const shares = pool.tierShares(level);
     for (const [t, n] of Object.entries(seen)) assert.ok(Math.abs(n / 4000 - shares[t]) < 0.035, `L${level} T${t} ${n / 4000} vs ${shares[t]}`);
   }
-  // 0.2.4 doubles every co-op cap and lowers some low tiers (config.economy.poolCopiesOverrides), so the copy-weighted
-  // shares move with it: these are the values this tree's shipped config produces (the pre-0.2.4 research table
-  // 14.0 / 17.4 / 25.0 / 25.7 / 11.1 / 6.9 % described the old, undoubled pools).
+  // 份额**从数据算**，不写死：每阶的副本数（config.economy.poolCopies × coop 倍数，逐名干员的
+  // poolCopiesOverrides 优先）除以 ≤ 该阶的总副本数 —— 就是 tierShares 的定义。
+  // 写死过的历史：0.2.4 之前的研究表 14.0/17.4/25.0/25.7/11.1/6.9 %；伊比利亚 7 名、官方 act3 15 名、
+  // 地灵放开与两轮阶位对齐、聚合 4 名、卡西米尔换 act3（隐藏 5 张 act2 + 新增 6 张 act3）之后，
+  // 每变一次名单这份常量就要跟着改一次 —— 所以改成按当前名单现算，容差仍是 1%。
+  const gd = gdOf();
+  const expectedShares = (maxTier) => {
+    const byTier = {};
+    let total = 0;
+    for (const id of gd.visibleChess) {
+      const t = DATA.chess[id].tier;
+      if (t > maxTier) continue;
+      const n = gd.poolCopies(id);
+      byTier[t] = (byTier[t] || 0) + n;
+      total += n;
+    }
+    return Object.fromEntries(Object.entries(byTier).map(([t, n]) => [t, n / total]));
+  };
   const s6 = pool.tierShares(6);
-  const want = { 1: 0.1335, 2: 0.1629, 3: 0.2641, 4: 0.2583, 5: 0.1115, 6: 0.0697 };
-  for (const t of Object.keys(want)) assert.ok(Math.abs(s6[t] - want[t]) < 0.01, `T${t} ${s6[t]}`);
+  const want6 = expectedShares(6);
+  assert.deepEqual(Object.keys(s6).sort(), Object.keys(want6).sort(), '6 档每一阶都在');
+  for (const t of Object.keys(want6)) assert.ok(Math.abs(s6[t] - want6[t]) < 0.01, `T${t} ${s6[t]} vs ${want6[t]}`);
   const s2 = pool.tierShares(2);
-  assert.ok(Math.abs(s2[1] - 0.4505) < 0.01 && Math.abs(s2[2] - 0.5495) < 0.01);
+  const want2 = expectedShares(2);
+  for (const t of Object.keys(want2)) assert.ok(Math.abs(s2[t] - want2[t]) < 0.01, `L2 T${t} ${s2[t]} vs ${want2[t]}`);
+  // 低阶那两个 override 仍然生效（1_08 保持高位、6_11 回落到 6 阶默认），份额才不是均分的
+  assert.ok(s2[1] > 0.4 && s2[2] < 0.6, 'T1 仍占多数的原因是最低阶干员数少于 T2 的副本池，不是均分');
 });
 
 test('rolls are copy-weighted: an exhausted chess never rolls; tier/filter options work', () => {
@@ -135,7 +154,12 @@ test('effect-only items are never shop items: not in shopItemsByTier, never in t
   assert.equal(DATA.items.chess_item_1_01_e_a.shopExcluded, false, 'the plain 维式重锤 is sold');
   const gd = gdOf();
   const listed = new Set(Object.values(gd.shopItemsByTier).flat());
-  assert.equal(listed.size, 51, '56 normal equipment − 5 effect-only');
+  // 从数据算，不写死：act3 的 27 件普通装备（tools/act3-items.mjs）把「可售普通装备」从 56 带到 83，
+  // effect-only 仍是 5 件（维式重锤 4 件 + 突变细胞）。
+  // 与 server/sim/simdata.js isShopItem 同一条口径（EQUIP / 有阶 / 未隐藏 / 未排除）
+  const sellable = Object.values(DATA.items).filter((it) => !it.isGolden && !it.hideInShop && !it.shopExcluded
+    && it.itemType === 'EQUIP' && Number.isInteger(it.tier)).length;
+  assert.equal(listed.size, sellable, `${sellable} 可售普通装备`);
   for (const id of EFFECT_ONLY) assert.ok(!listed.has(id), `${id} not a shop item`);
   assert.ok(listed.has('chess_item_1_01_e_a'));
   // the shop item slot at every level
@@ -181,8 +205,10 @@ test('维多利亚 25-layer reward and 洛洛的定制品: the 4 special 维式�
   m.dispose();
 });
 
-test('per-match disabled bonds: 3 core + 4 add-on (NORMAL+), FUNNY static + 0 + 1; weight-0 never drawn; subset ban rule', () => {
-  for (const [modeId, core, addon] of [['mode_multi_hard', 3, 4], ['mode_single_abyss', 3, 4], ['mode_multi_funny', 0, 1], ['mode_single_normal', 3, 4]]) {
+// 业主 2026-11-11 第六轮：核心盟约 11 条 ⇒ NORMAL/HARD/ABYSS 禁 **6** 条核心（原 3）+ 4 条常规；
+// 【聚合】docShip 是 isCore false 的常规盟约（走 addon 档），独行 soloShip 的 weight 0 ⇒ 不可被禁。
+test('per-match disabled bonds: 6 core + 4 add-on (NORMAL+), FUNNY static + 0 + 1; weight-0 never drawn; the ban rule is gamedata.bondsExclude', () => {
+  for (const [modeId, core, addon] of [['mode_multi_hard', 6, 4], ['mode_single_abyss', 6, 4], ['mode_multi_funny', 0, 1], ['mode_single_normal', 6, 4]]) {
     const gd = new GameData(DATA, modeId);
     for (let seed = 1; seed <= 20; seed++) {
       const { drawn, staticOff, banned } = drawDisabledBonds(gd, createRng(seed));
@@ -193,10 +219,13 @@ test('per-match disabled bonds: 3 core + 4 add-on (NORMAL+), FUNNY static + 0 + 
         assert.ok(DATA.bonds[b].weight > 0, `${b} has weight 0`);
         assert.ok(!staticOff.includes(b));
       }
+      // 判据不在测试里重写一遍：直接问引擎（gamedata.bondsExclude）。
+      // 同一条规则两个赛季：盟约季「全部盟约都灰才算灰」；规程季「核心盟约全灰就算灰，没有核心的才看附加」
+      // （业主 2026-11-17「把我们的改成按规程赛季的禁用机制」，官方录像 BV1hmWL6fEmQ 00:13 / 01:20 的初雪）。
+      // 测试若自己抄一份旧判据，规程那条就永远测不到 —— 这正是这次改动前 drawDisabledBonds 的处境。
       const off = new Set([...drawn, ...staticOff]);
       for (const id of gd.visibleChess) {
-        const bonds = DATA.chess[id].bonds;
-        assert.equal(banned.includes(id), bonds.length > 0 && bonds.every((b) => off.has(b)), id);
+        assert.equal(banned.includes(id), gd.bondsExclude(DATA.chess[id], off), id);
       }
     }
   }
@@ -209,7 +238,8 @@ test('per-match disabled bonds: 3 core + 4 add-on (NORMAL+), FUNNY static + 0 + 
 test('the match pool excludes banned chess; m.public lists disabled bonds and banned chess', () => {
   const h = makeMatch({ mode: 'coop', difficulty: 'HARD', humans: 1, bots: 1, seed: 3 }).start();
   const pub = h.lastBc('m.public');
-  assert.equal(pub.drawnDisabledBonds.length, 7);
+  // 6 核心 + 4 常规 = 10（业主 2026-11-11 第六轮：核心 3 → 6）
+  assert.equal(pub.drawnDisabledBonds.length, 10);
   assert.ok(pub.bannedChess.length > 0);
   for (const id of pub.bannedChess) assert.ok(!h.m.pool.has(id), `${id} should not be in the pool`);
   assert.equal(h.m.pool.entries.size + pub.bannedChess.length, h.m.gd.visibleChess.length);

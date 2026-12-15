@@ -1,34 +1,42 @@
-// test/content/op_bgsnow.test.js — the 自选 operator kit of 鸿雪 (char_4055_bgsnow, 6★ 重射手; kit
-// server/sim/content/kits/ops/op-bgsnow.js) and of her summon “打字机” (token_10026_bgsnow_subbow), fielded the production
-// way (a DIY slot + its `diy` pick, simdata getDiy; the typewriter as the placed hand piece of her player) in every form:
-// tiers 5 / 6, normal (E2 Lv1, skill rank 4, no module) and elite (E2 Lv60, rank 7) with no module, ARC-Y “打字机色带” or
-// ARC-X “仪式感” at stage 1 (tier 5) / 3 (tier 6). Numbers from data/backups.json; the fidelity checklist of kits/README.md.
+// test/content/op_bgsnow.test.js — the operator kit of 鸿雪 (char_4055_bgsnow, 6★ 重射手; kit
+// server/sim/content/kits/ops/op-bgsnow.js) and of her summon “打字机” (token_10026_bgsnow_subbow), fielded the
+// production way through her own shop chess rows (chess_char_5_81_a / _b, tools/act3-bonds.mjs 的 ACT3_KAZIMIERZ_CHESS,
+// 转发 kit chess_char_5_81-bgsnow.js)，打字机照旧作为她玩家的手牌件部署。
+//
+// Route note (2026-11-13，卡西米尔换 act3): 鸿雪 现在是**店铺棋子** —— build-data 的 legal6 把每个有
+// charShopChessDatas 行的 6★ 挡在 `diy.ownedPool` 之外，data/backups.json 不再有 `units[SNOW]`，原先的
+// 「自选槽 + diy pick」路线（simdata getDiy）不成立；tokens.json 的变体键也从 `<charId>@<status>` 变成 **chessId**。
+// 与 op_irene.test.js 同一条改法：普通行 chess_char_5_81_a（E2 Lv1 / 4 级 / equipLevel 0，无模组）+ 精锐行
+// chess_char_5_81_b（E2 Lv60 / 7 级 / equipLevel **1** ⇒ 模组只有第 1 阶，ARC-Y / ARC-X 都可选）。
+// 逐项对 kits/README.md 的保真清单。
 // Run: node --test test/content/op_bgsnow.test.js
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { KITTED_CHARS, FORWARDED_KITS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
+import { diyPool } from '../../shared/diy.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
 const SNOW = 'char_4055_bgsnow';
 const TOK = 'token_10026_bgsnow_subbow';
-const FORMS = BACKUPS.units[SNOW].forms;
-const TOKREC = BACKUPS.tokens[TOK];
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
+const A = 'chess_char_5_81_a', B = 'chess_char_5_81_b';   // her shop rows: normal / elite
+const TOKREC = CHESS && JSON.parse(readFileSync(new URL('../../data/tokens.json', import.meta.url), 'utf8')).token_10026_bgsnow_subbow;
 const Y = 'uniequip_002_bgsnow', X = 'uniequip_003_bgsnow';
 const S1 = 'skchr_bgsnow_1', S2 = 'skchr_bgsnow_2', S3 = 'skchr_bgsnow_3';
-const statusOf = (tier, elite) => (elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0');
-const formOf = (tier, elite) => FORMS[statusOf(tier, elite)];
-const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
-const modOf = (tier, mod) => (mod ? formOf(tier, true).modules.find((m) => m.uniEquipId === mod) : null);
-/** The typewriter's variant of a form, with the pick's skill / module (getDiyToken). */
+/** Her shop row of a form: `_a` normal (E2 Lv1 rank 4, no module) / `_b` elite (E2 Lv60 rank 7, equipLevel 1). */
+const rowOf = (elite) => CHESS[elite ? B : A];
+/** The row as the old "form" (stats without the module = `statsBase`). */
+const formOf = (tier, elite) => ({ ...rowOf(elite), stats: rowOf(elite).statsBase ?? rowOf(elite).stats });
+const skillOf = (tier, elite, id) => rowOf(elite).skills.find((s) => s.skillId === id);
+/** The elite row's module of that id (its status is equipLevel 1 → the row carries stage-1 numbers). */
+const modOf = (tier, mod) => (mod ? (rowOf(true).modules ?? []).find((m) => m.uniEquipId === mod) : null);
+/** The typewriter's variant of a form (tokens.json keys variants by **chessId** since the shop-row switch). */
 const tokOf = (tier, elite, skill, mod) => {
-  let v = TOKREC.variants[`${SNOW}@${statusOf(tier, elite)}`];
+  let v = TOKREC.variants[elite ? B : A];
   if (v.bySkill?.[skill]) v = { ...v, ...v.bySkill[skill] };
   if (mod && v.byModule?.[mod]) v = { ...v, ...v.byModule[mod] };
   return v;
@@ -36,11 +44,12 @@ const tokOf = (tier, elite, skill, mod) => {
 const approx = (a, b, msg, eps = 1e-6) => assert.ok(Math.abs(a - b) <= eps * Math.max(1, Math.abs(b)), `${msg}: ${a} vs ${b}`);
 const dummy = (key, o = {}) => enemyRec({ key, hp: 1e9, speed: 0, mass: 0, ...o });
 const ENEMIES = { enemy_dummy: dummy('enemy_dummy'), enemy_fly: dummy('enemy_fly', { motion: 'FLY' }) };
-const FORMS_ALL = [[5, false, null], [6, false, null], ...[5, 6].flatMap((t) => [null, Y, X].map((m) => [t, true, m]))];
+/** Every form she can be fielded in: [tier, elite, module]. */
+const FORMS_ALL = [[5, false, null], [6, true, null], ...[Y, X].map((m) => [6, true, m])];
 
 /** 鸿雪 as uid 1 at (10, 5) facing RIGHT; `tok` = the typewriter piece's tile (uid 2) or null. */
 function field({ tier = 5, elite = false, mod = null, skill = 0, tok = null, tokFirst = false, seed = 5, others = [] } = {}) {
-  const op = { uid: 1, diy: { slot: SLOT[tier], charId: SNOW, skillIndex: skill, uniEquipId: mod }, elite, row: 10, col: 5 };
+  const op = { uid: 1, chessId: elite ? B : A, skillIndex: skill, ...(elite ? { moduleId: mod ?? 'none' } : {}), row: 10, col: 5 };
   const piece = tok ? [{ uid: 2, kind: 'token', tokenId: TOK, ownerUid: 1, row: tok[0], col: tok[1] }] : [];
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 900, autoFinish: false, seed,
@@ -57,14 +66,14 @@ function done(h) {
 }
 const label = ([tier, elite, mod]) => `T${tier} ${elite ? 'elite' : 'normal'} ${mod ?? 'none'}`;
 
-test('鸿雪 in every 自选 form: her kit, the form\'s stats + module attributes, 3-6, ranged physical, hits air, blocks 1, ground-targetable, the data triggers; offered as a pick', () => {
-  assert.equal(OPERATOR_KITS[SNOW], KITS[SNOW]);
+test('鸿雪 in every shop-row form: her kit, the row\'s stats + module attributes, 3-6, ranged physical, hits air, blocks 1, ground-targetable, the data triggers; no 自选 pick any more', () => {
+  assert.equal(typeof FORWARDED_KITS[SNOW], 'function', 'one implementation, still registered under her charId');
   for (const f of FORMS_ALL) {
     const [tier, elite, mod] = f;
     for (const skill of [0, 1, 2]) {
       const { h, u } = field({ tier, elite, mod, skill });
       const form = formOf(tier, elite), m = elite ? modOf(tier, mod) : null;
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource], [SNOW, SLOT[tier], form.skills[skill].skillId, false, 'skills'], label(f));
+      assert.deepEqual([u.def.charId, u.def.id, u.skill.id, !!u.kit.generic, u.kit.skillSource], [SNOW, elite ? B : A, form.skills[skill].skillId, false, 'skills'], label(f));
       assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.respawnTime],
         [form.stats.maxHp + (m?.attr.maxHp ?? 0), form.stats.atk + (m?.attr.atk ?? 0), form.stats.def + (m?.attr.def ?? 0), form.stats.respawnTime + (m?.attr.respawnTime ?? 0)], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.canHitFly, u.profile.dmgType, u.base.bat], [1, 'ranged', true, 'phys', 1.6], `${label(f)}: 重射手`);
@@ -75,11 +84,15 @@ test('鸿雪 in every 自选 form: her kit, the form\'s stats + module attribute
     }
   }
   assert.deepEqual(formOf(6, true).skills.map((s) => s.trigger.rule), ['DEFAULT', 'SKILL_RANGE', 'ACTIVE_RANGE']);
-  assert.deepEqual([modOf(5, Y).attr, modOf(6, Y).attr, modOf(5, X).attr, modOf(6, X).attr],
-    [{ maxHp: 130, atk: 55 }, { maxHp: 170, atk: 75 }, { atk: 80, def: 10, respawnTime: -25 }, { atk: 120, def: 16, respawnTime: -25 }]);
+  // 模组只有第 1 阶（精锐行 equipLevel 1）：ARC-Y +130 / +55，ARC-X +80 攻击 / +10 防御 / −25 再部署
+  assert.deepEqual([Y, X].map((m) => modOf(6, m).attr), [{ maxHp: 130, atk: 55 }, { atk: 80, def: 10, respawnTime: -25 }]);
+  // 店铺棋子：不再有自选 pick，但 kit 仍在（KITTED_CHARS 收转发文件）
   const data = { chess: CHESS, backups: BACKUPS };
-  assert.ok(KITTED_CHARS.includes(SNOW) && [5, 6].every((t) => diyPool(t, { data, kitted: KITTED_CHARS }).includes(SNOW)));
-  assert.equal(validateDiyPicks({ [SLOT[5]]: { charId: SNOW, skillIndex: 1, uniEquipId: X } }, { data, kitted: KITTED_CHARS }).ok, true);
+  assert.ok(KITTED_CHARS.includes(SNOW));
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(SNOW), `tier ${t}`);
+  assert.equal(BACKUPS.units[SNOW], undefined, 'build-data legal6: a shop chess carries no 自选 form');
+  assert.deepEqual([rowOf(true).charId, rowOf(true).baseId], [SNOW, A]);
+  assert.deepEqual(rowOf(true).modules.map((m) => m.uniEquipId), [Y, X], 'the shop row offers both modules');
 });
 
 test('S1 抑扬格 (AUTO, attack SP 29 / 25, data DEFAULT): after that many attacks ATK +35 % / +50 % until she leaves the field, every attack meanwhile 30 % to deal ×145 % / ×160 %', () => {
@@ -218,7 +231,8 @@ test('“打字机”: her placed piece runs its kit (not the generic one) — t
       done(h);
     }
   }
-  assert.deepEqual([tokOf(5, false, 0).stats.atk, tokOf(5, true, 0).stats.atk, tokOf(6, true, 0, Y).stats.atk, tokOf(5, true, 0, Y).stats.atk], [666, 799, 869, 799]);
+  // 打字机的攻击力跟着「她那一行的变体」走：普通 666 / 精锐 799（第 1 阶的 ARC-Y 不再加攻击）
+  assert.deepEqual([tokOf(5, false, 0).stats.atk, tokOf(6, true, 0).stats.atk, tokOf(6, true, 0, Y).stats.atk, tokOf(6, true, 0, X).stats.atk], [666, 799, 799, 799]);
   // life and redeploys (S1: 40 s; S2: ×respawn_time)
   for (const [tier, elite, skill, mul] of [[5, false, 0, 1], [5, false, 1, 0.65], [6, true, 1, 0.6]]) {
     const { h, u, t } = field({ tier, elite, skill, tok: [12, 3] });
@@ -283,10 +297,11 @@ test('“打字机”\'s skill is the copy of hers, free once per deployment: S1
 test('弱点速记: every damage of the typewriter cuts the target\'s DEF 20 % for 5 s, 25 % on one of the 4 tiles next to 鸿雪 (not diagonal); ARC-X stage 3: 30 % / 35 % and the 8 tiles; 鸿雪 down ⇒ the base cut', () => {
   for (const f of FORMS_ALL) {
     const [tier, elite, mod] = f;
-    const x3 = tier === 6 && elite && mod === X;
+    // ARC-X 的第 3 阶才有 30 % / 35 % 与「相邻 8 格」；店铺精锐行只到第 1 阶，所以这里一律是基础档
+    const x3 = false;
     const tal = tokOf(tier, elite, 2, elite ? mod : null).talents.find((x) => x && x.bb.duration);
     const c1 = -tal.bb['bgsnow_token[def_down]_1.def'], c2 = -tal.bb['bgsnow_token[def_down]_2.def'];
-    assert.deepEqual([c1, c2, tal.bb.duration], x3 ? [0.3, 0.35, 5] : [0.2, 0.25, 5], label(f));
+    assert.deepEqual([c1, c2, tal.bb.duration], [0.2, 0.25, 5], label(f));
     for (const [tile, near] of [[[11, 5], true], [[11, 4], x3], [[12, 3], false]]) {
       const { h, u, t } = field({ tier, elite, mod, skill: 0, tok: tile, seed: 2 });
       h.spawn('enemy_dummy', { pos: [tile[0], tile[1] + 2] });

@@ -87,10 +87,8 @@ import { initLang, useLang, tickerText } from './ui/lang.js';
 // 更新公告 (ui/updateNotesModel.js) — 协议源石版 port: the LIVE revision first (GET /api/notes — the operator's copy
 // from the admin panel, or the built-in one when the server has none), then the once-per-revision pop.
 import { UpdateNotesHost } from './ui/updateNotes.js';
-// 情报部抑制 (enemy hex ehex_mosaic) — 协议源石版 port: a full-screen mosaic layer, on while the enemy side owns it.
-import { MosaicOverlay } from './ui/mosaic.js';
 // 记录部抑制 (enemy hex ehex_records, 业主 2026-10-24「触发时给个明显提示」): the one-shot screen flash + LP pulse an
-// enemy 协议源石 charge plays. Mounted next to the mosaic layer; `flashHexHit` is called from the m.toast handler below.
+// enemy 协议源石 charge plays. `flashHexHit` is called from the m.toast handler below.
 import { HexHitFlash, flashHexHit } from './ui/hexHit.js';
 import { maybeOpenUpdateNotes, loadUpdateNotes } from './ui/updateNotesModel.js';
 import { t, N_, translateWire } from '../../shared/i18n.js';
@@ -434,6 +432,10 @@ function wireNet() {
     // periodic full frame. `publicState` is what every screen reads; the wire's `delta` never reaches the store.
     const res = applyPublic(publicState, msg);
     if (!res.ok) {
+      // 'stale' = an older frame than the one we hold (a reordered full frame, a replay). Asking for a full frame would
+      // answer it with the same state we already have, so the only right move is to drop it: the stream numbers say our
+      // copy is the newer one.
+      if (res.reason === 'stale') return;
       if (Date.now() - publicFullAskedAt >= PUBLIC_FULL_ASK_MS) {
         publicFullAskedAt = Date.now();
         try { net.send('g.publicFull'); } catch { /* offline: the reconnect's full frame answers it */ }
@@ -534,7 +536,6 @@ function App() {
     <${TrustedNotice} />
     <${ConnectionBanner} />
     <${AnnounceBanner} />
-    <${MosaicOverlay} />
     <${HexHitFlash} />
     <${UpdateNotesHost} />
     <${ToastHost} />

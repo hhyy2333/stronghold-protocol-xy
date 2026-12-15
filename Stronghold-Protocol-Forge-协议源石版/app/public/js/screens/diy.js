@@ -265,9 +265,19 @@ export function DiyPanelView({ m, picks, legal, kitted, onSet, picking, onPickin
   const slots = diySlotList(diyData());
   const slot = picking ? slots.find((s) => s.slotId === picking) : null;
   const tiers = [...new Set(slots.map((s) => s.tier))];
+  // 规程的 12 槽位（5阶 / 6阶 各 6 个）+ 每阶带入上限：换一条说明，讲清「开一局时每阶只带 0–2 名」。
+  // 仍是 4 槽位的赛季（盟约）走原来那句。上限读 data/config.json 的 diyBringLimits（与 shared/diyBring.js 同一个数）。
+  const limits = data.get('config')?.diyBringLimits;
+  const cap5 = limits && (limits[5] ?? limits['5']);
+  const cap6 = limits && (limits[6] ?? limits['6']);
+  const sixEach = slots.filter((s) => s.tier === 5).length >= 6 && slots.filter((s) => s.tier === 6).length >= 6;
+  const bringLead = sixEach && Number.isInteger(cap5) && cap5 === cap6;
+  const lead = bringLead
+    ? t('5阶与6阶各有 {slots} 个自选名额。进入模拟时每阶至多带入 {n} 名，未选择的干员不会进入本次模拟。', { slots: 6, n: cap5 })
+    : t('5阶与6阶各有两个自选名额：选择持有的 6★ 干员（任选技能与模组）或原型干员（技能锁定）。自选干员只出现在你自己的商店里，调度中心达到该阶等级后才会刷新，价格与同阶干员相同；盟约按干员实际所属阵营分配，没有特质。');
   return html`<main class="diy" data-testid="diy">
     <div class="own__bar">
-      <p class="own__lead">${t('5阶与6阶各有两个自选名额：选择持有的 6★ 干员（任选技能与模组）或原型干员（技能锁定）。自选干员只出现在你自己的商店里，调度中心达到该阶等级后才会刷新，价格与同阶干员相同；盟约按干员实际所属阵营分配，没有特质。')}</p>
+      <p class="own__lead">${lead}</p>
     </div>
     <div class="diy__body">
       ${tiers.map((tier) => html`<section key=${tier} class="own-tier diy-tier" data-tier=${tier} aria-label=${t('{tier}阶', { tier })}>

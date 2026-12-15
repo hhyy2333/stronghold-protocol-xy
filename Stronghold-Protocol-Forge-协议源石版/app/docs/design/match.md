@@ -130,7 +130,7 @@ The offer is recipient-private, including after reconnect, and never enters `m.p
 - 变形同构体: an operator wearing it together with an item that has a `giveBondId` is a member of that bond — counted like any member (BOARD: on the board only; once per operator), in the battle, and in the client's member list (tagged 同构) and bond chips (§21.11). A fused 百变 (锻炉) counts as wearing both items it swallowed: every reader expands the piece's `merged: [idA, idB]` through `shared/morph.js itemRecs`, so the pairing survives the fusion while the 百变 still uses one equipment slot.
 - `tier` from thresholds; `active = tier ≥ 1`.
 - `layers[bondId]` persist all match; gains come from garrisons/bands/items/choices/bond effects; IN_BATTLE gains are collected from `BattleResult.layerGains` at SETTLE (disabled in unite/boss/hidden — except a 【突破极限】 owner in 联防, whose gains the unite spec turns on per player via `flags.layerGainsByPlayer`; 业主 2026-11-01).
-- Layer milestones (维多利亚's 维式重锤 every 25, 远见's funds every 10 and its 80 / 150 discounts, 奇迹's funds every 100) pay only while the bond is active; those owed for layers gained while it was off pay as soon as it lights up — `PlayerState.recompute` dispatches `onActiveBonds` whenever the set of active bonds changes, so placing the third 维多利亚 member in prep grants the hammer at once (the maintainer's report of the official game, 2026-10-15; §34.14.31). Each milestone pays once, however often the bond goes off and on.
+- Layer milestones (维多利亚's 维式重锤 every 25, 远见's funds every 10 and its 80 / 150 discounts, 奇迹's same-tier guarantee first at 100) pay only while the bond is active; those owed for layers gained while it was off pay as soon as it lights up — `PlayerState.recompute` dispatches `onActiveBonds` whenever the set of active bonds changes, so placing the third 维多利亚 member in prep grants the hammer at once (the maintainer's report of the official game, 2026-10-15; §34.14.31). Each milestone pays once, however often the bond goes off and on.
 - A bond holds at most `BOND_LAYER_CAP` = 999 layers (the client's `MAX_GARRISON_STACK`, §20.12): every writer — `PlayerState.addLayers`, the SETTLE merge, `Battle.addLayers`, the dev tools — adds `layerGainRoom(before, n)` = min(n, 999 − before); a gain at the cap adds 0 and dispatches nothing (no onLayers, no `layerGain` hook, no 'layer' event), so the per-N milestones stop with the count.
 - Σ activated layers (hidden-core check) = Σ layers over bonds that are active at the moment of the check (end of R14 prep, per research).
 
@@ -173,6 +173,8 @@ combat blocking, healing and damage rules are unchanged.
 
 Pending Pointing Stick offers use the existing bounty scorer at bot prep entry, immediately after a successful cast,
 and before Ready. The prep's deadline — and the scheduler's fallback when a step of a bot's prep fails — randomly resolves any remaining offer before temp and Ready; a seat that left is eliminated and its offer dropped.
+
+**The server-wide AI cap.** A server runs at most `LOBBY_DEFAULTS.maxBots` AI seats live at once across every room (12 by default), read from the `SP_MAX_BOTS` environment variable at boot and per room from `SP_MAX_BOTS_PER_ROOM`; `0` means no cap in either (server/lobby.js `botCapFrom`). A room that asks for one AI teammate too many is refused with `ERR.BOT_LIMIT` ("服务器上的 AI 队友已达上限") rather than silently seated; the same cap is what the lobby's seat arithmetic counts when it fills a room with bots. Tests read the number from the constant, never from this sentence.
 
 Deterministic-ish heuristic player used for (a) AI teammates, (b) auto-play for disconnected humans (only auto-ready + auto-picks, not shopping, unless "AI 托管" is toggled), (c) tests. Strategy (§21.6): pick a band (weighted by starting LP; never one built around a bond the mode switches off — `gd.bandBondIds`, §21.26); each prep: take offers, sell dead bench weight, fill the board, complete affordable merges, level on the curve, then buy only merge progress / lineup upgrades worth more than the refreshes their price would buy (shop odds of completing held pairs), freeze for an unaffordable third copy (坎诺特 keeps 5 funds back); build around a committed focus core bond (a teammate's main bond on its strip counts against it; bonds the mode switches off never) + a second bond; value dealers by DPS vs the round's DEF / RES (an attack on every enemy in range counts double — 阵法术师 / 轰击术师), with the range the unit is deployed with; place by the exposure model + rehearsal on the server's deploy map (no 深水区; a blocker whose range is its own tile only — range 0-1 — takes a free tile of the enemy road first; a tactician's 援军 within `PlayerState.summonRange`; a melee chess whose trait reads 「可以放置于远程位」 (钩索师 / 推击手) on a 高台 whose range covers the enemy road, else on the ground, counted as a blocker in the lineup either way — §3; `g.move` judges legality); items by effect (META §1.5: 突变细胞 on the least valuable normal single below 6阶, a cell left in temp gets a hand slot made for it, the operator its transformation gains is deployed by the next prep's lineup step like any owned unit — AI 托管 too; the buy loop's bench shed never sells a piece gained since the bot's last prep, §21.1); 机变 bounties by expected payout − expected LP loss over the offered cards; resolve temp — on a human seat under AI 托管 never by destroying an item while a bench operator can be sold for the slot —; ready. A bot's whole prep — shop decisions and layout planning (`botPrepBeginSteps`, 25–70 ms late in a 4-bot match), the layout rehearsal and `botPrepEndSteps` — runs in wall-clock slices of `botSliceMs` (8 ms) per scheduler callback on a real host (step generators that yield between whole actions, never with a transient board; the same actions in the same order, so decisions are unchanged; at once in virtual time). Under AI 托管 a human's own 自选 pieces score `DIY_PIECE_BONUS` (12) more in the shop / reward choice and the 调度中心 is levelled one round earlier for the step that opens a slotted tier (`levelUp`, `diyOpensAt`; 0.2.0 — bots field no 自选 piece).
 
@@ -246,8 +248,8 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   R3–4 0.60 / R5 0.80 / **R6–10 1.00** / R11–12 1.20 / **R13 1.35** / **R14–15 1.55**（`PROTOCOL_LEVEL_ROUND_RAMP` /
   `protocolLevelRoundK`）。业主 2026-10-31「增加 n1-n19，13，14，15 回合的敌人加成」就是这一档：R13（最后一个普通回合）
   与 R14 / R15（最终攻势 / 隐秘核心）单独抬，前面所有回合一个字没动。表值不为它改动，所以 R6–R10 与改前逐字节相同。
-  `countAdd` 另走一条阶梯（`protocolLevelCountAddAt`：R1–5 = 0、R6–10 = 表值、R11 起 +1）；`bossPoolMul` 不吃 k
-  （它只在首领回合生效），改成直接抬表值：13/14 = 1.35、15/16 = 1.50、17 = 1.70、18 = 2.00、19 = 2.10 —— 首领轮
+  **等级不加怪**（2026-11-14「删除出怪+n的加成」：13–19 级曾经的 `countAdd` 已从表里删掉，折入对象里不再出现
+  这一格）。`bossPoolMul` 不吃 k（它只在首领回合生效），改成直接抬表值：13/14 = 1.35、15/16 = 1.50、17 = 1.70、18 = 2.00、19 = 2.10 —— 首领轮
   「跟着更硬」走的是这一列，不是给池子乘 k。`round` 缺失或非整数 ⇒ k = 1（开局前的读取路径与旧口径一致）。
 - **远程怪的攻击力单走一条曲线（2026-10-30，业主「给 n1-n19 的远程怪攻击力曲线单独设置」）**：每行多一格
   `atkMulRanged`，只作用于 **`applyWay === 'RANGED'`** 的敌人（当前 92 个）；`ALL`（能近能远，16 个）与 `MELEE`
@@ -313,15 +315,16 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   `public/js/screens/lobby.js` 的 `ProtocolLevelPicker`（选择模拟协议里，等级条下面直接摊开）、
   `public/js/screens/room.js` 的底栏滑块（空间只有一格，点 `?` 展开浮层 `.rs-lvhelp`）。
   「不是数值」的两条（R10 的彩蛋首领、19 级的一回合资金上限）用 `is-special` 单独标记。
-  这些 msgid 是运行时拼出来的，`tools/i18n.mjs` 的字面量提取看不到它们，所以：四个语言包手工补齐，
-  `PROTOCOL_LEVEL_EFFECT_TEXT` 留一份完整清单，`test/match/protocol-levels.test.js` 逐个查
-  `public/i18n/*.json`（少一条就报 —— 漏了的表现是界面上直接显示中文原文）。
+  这些 msgid 是运行时拼出来的，`tools/i18n.mjs` 的字面量提取看不到它们，所以 `PROTOCOL_LEVEL_EFFECT_TEXT`
+  留一份完整清单。`test/match/protocol-levels.test.js` 仍在逐条查 `public/i18n/*.json`（自 2026-11-12「只维护
+  简体中文」起这条断言已与政策冲突，见 docs/I18N.md §5「还留在代码里的闸」：新增一条协议等级文案时它会报缺，
+  **补译文不是答案**）。
 - **彩蛋首领各自的实力以 §19 的脚本为准**（0.19.15 补记）：黑蛇的普通攻击在 0.19.15 之前**一次都没打出去过**
   （射程读了 `e.s.range`，那里只有派生数值；`undefined` 让候选目标恒为空），它的 `atk` 事件也从来不发，
   所以模型只播 Idle / Move / Die / Reborn。修好之后它才按 PRTS 打真实伤害 + 附加【烈焚灼息】，
   官方那条「带火的干员对黑蛇伤害降低 50%」也随之第一次生效（见 `docs/BALANCE.md` 的同一节）。
   R10 彩蛋首领的手感数据是在**修复前**量的，那批数字偏软。
-- **待办**：人手实测；L18 的 R8 尖峰（每波 +1 + 3 张额外源石）是刻意的终局强度，实测过狠时先动 18 的 `countAdd`。
+- **待办**：人手实测；L18 的 R8 尖峰（3 张额外源石，**不再加怪**）是刻意的终局强度，实测过狠时先动 18 的 `bossPoolMul` / 数值乘区。
   **L19 的敌方数值还没量过**（`[ASSUMED]`，沿 18 的增量再抬一格）：实测时若比 18 级狠太多，先调 19 的 `hpMul/atkMul`，
   别动它的 `fundsGainCap`（那是业主点名的那一格）。
 
@@ -363,7 +366,7 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
 | 炎 | 燎原 | 己方伤害附加 2% 攻击力灼燃损伤（每干员 1s 一次）；炎≥200 层灼燃爆发伤害×2；炎≥300 层炎干员**视为坚守干员**：备战侧算进坚守人数（激活 / 阶跟着走），作战中并入坚守的 40% 分担 / 反伤 | 部署位 +2 |
 | 萨尔贡 | 绿洲 | 萨尔贡开技能获得 100% 攻击力护盾（可累加），下次攻击附加等额法术伤害 | 60 层给缇缇；325 层给黄沙罗盘 |
 | 谢拉格 | 冰雪消融 | 谢拉格攻击寒冷/冻结敌人时解除状态、+1 层、伤害 130%/260%、40% 减速 6s；≥75 层谢拉格 +50% 攻/血 | 给耶拉；谢拉格价格 −1（最低 1） |
-| 拉特兰 | 圣佑 | 拉特兰攻速 +50、攻击力 +80%；每消耗 1 颗弹药所有拉特兰获得自身 5% 最大生命的护盾（可累加）；消耗子弹时额外消耗 1 发；致命时若有弹药则清空弹药、免死、得 1 层次数盾；本场累计消耗的子弹量（不清零），每 3 秒对场上随机一个活敌人狙击「累计 ×325」物理伤害 | — |
+| 拉特兰 | 圣佑 | 拉特兰攻速 +50、攻击力 +80%；每消耗 1 颗弹药所有拉特兰获得自身 5% 最大生命的护盾（可累加）；消耗子弹时额外消耗 1 发；致命时若有弹药则清空弹药、免死、得 1 层次数盾；**本局**累计消耗的子弹量（发射与跨战斗都不清零，2026-11-06），每 3 秒对场上随机一个活敌人狙击「累计 ×325」物理伤害 | — |
 | 阿戈尔 | 协同进化 | 吞噬不再造成伤害；吞噬结束后阿戈尔攻/血提升到最大值 80%（高了不降） | — |
 | 叙拉古 | 教父 | 己方伤害使敌人 +10% 易伤，最高 +200% | 给安洁莉娜 |
 | 卡西米尔 | 骑士 | 装备【骑士徽章】：卡西米尔受伤转移给骑士、卡西米尔真伤×2、致命时 +5 不屈并锁血 5s（每场一次，再部署刷新） | 给骑士徽章 |
@@ -384,7 +387,7 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   hook 深度上限（每一击 6 条 `hookDepth` 错误）。
 - 战斗半段：`server/sim/content/hexcards/stone_*.js`（各自由 `specOf` 的参数门控）；卡西米尔那件走
   `server/sim/content/items/knightbadge.js`（装备驱动，与卡无关）。
-- 备战半段：`applySpec` 新增 `chess.ids`（指定干员，锻炉给薄绿+洛洛）、`deployCap`（部署位）、
+- 备战半段：`applySpec` 新增 `chess.ids`（指定干员，锻炉给涤火杰西卡 —— 2026-11-22 由薄绿+洛洛改成她）、`deployCap`（部署位）、
   `layerGift`（层数里程碑，挂在 `effect.onLayers`）、`bondPriceDiscount`（挂在 `effect.onPrice`）。
 - **部署位的合成口径**（业主 2026-11-03「人事部文档使用后再获得燎原这个协议源石，人口并不会变成11人口有bug」）：
   部署位有**两份互相独立**的来源 —— **下限**（人事部文档「最大可部署人数变为9」= `setDeployCapAtLeast`，还有
@@ -491,12 +494,15 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
     拉特兰干员攻击范围内时干员不攻击 ⇒ 没有新子弹 ⇒ 完全没有狙击伤害。现在累计只增不减，每 3 秒照常对**全场**随机
     一名活敌人狙击一次（目标选择与干员的攻击范围无关）；场上没有活敌人时仍不发射、累计留着。实现见
     `stone_kjerag_laterano.js` 的 `snipeOnce`（`store.ammo` 只增不清）。
-  - **2026-11-04 修（业主「狙击伤害依然存在bug，没有正确计算伤害，间隔也不是 3 秒，敌人不在射程内甚至无狙击伤害」）**：
-    「本场战斗累计统计…造成累计子弹量 ×325」的累计是**整个本场**的，**不因发射清零**。此前每发狙击后清零，于是
-    ① 打出的伤害只算最近 3 秒的子弹量，不是本场累计；② 没有新子弹消耗时整段不发射，实际间隔不止 3 秒；③ 敌人不在
-    拉特兰干员攻击范围内时干员不攻击 ⇒ 没有新子弹 ⇒ 完全没有狙击伤害。现在累计只增不减，每 3 秒照常对**全场**随机
-    一名活敌人狙击一次（目标选择与干员的攻击范围无关）；场上没有活敌人时仍不发射、累计留着。实现见
-    `stone_kjerag_laterano.js` 的 `snipeOnce`（`store.ammo` 只增不清）。
+  - **2026-11-06 改口径（业主「圣佑弹药伤害现在没有按照累积量造成伤害，每回合都要重新叠」）**：「累计子弹量」改为
+    **对局级**（跨战斗不清零），并同步改写卡面：从「本场战斗累计统计…消耗的子弹量」改成「**本局**累计统计…消耗的
+    子弹量（跨战斗不清零）」。通道与 不屈余烬 的 `indomEmber` 完全同一条：`PlayerRound.battleInput` 把玩家已累计
+    的子弹量写进 `PlayerBattleInput.hexAmmoTotal`（`sanctuaryAmmoTotalOf` 读计数器
+    `hex:hex_laterano_sanctuary:ammo`）→ 战斗半边从那个数起算 → 战斗结束写回 `perPlayer[pid].hexAmmoTotal`
+    （`sim/spec.js compactResult` / `match/fields.js validateClientResult` 保留这一格）→ `_addCumStats` 调
+    `bankSanctuaryAmmo` **SET** 回玩家计数器（折两次无害）。不带这一格的输入（老战报 / 测试手搓）从 0 起算，
+    与改动前逐字节相同。**这一格参与规则**（伤害就是 累计 × 325），所以必须随战报往返；但它仍**不进
+    `resultDigest`** —— 客户端与服务器复算都从同一份 input 起算、走同一条确定性路径。
 - 【惊惧】`hex_dread`（1 阶）：改为**己方地面干员开启技能时**，其**周围八格**内的敌人战栗 3 秒。
 - 【装甲破坏】`hex_armorbreak`（2 阶）：每次物理伤害的防御削减 −20 → **−80**。
 - 【先锋之势】`hex_vanguard`（2 阶）：先锋首次击杀的 4 资金保留；首次攻击的 +30% 攻击力改为
@@ -533,7 +539,8 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   （业主 2026-11-02「相同的海克斯，在刷新回合会被当成一个海克斯」）：面板读服务端行上的 `hexRefs`（**带重复**的卡 id，
   只在「有卡被拥有多于一次」时才出现；没有它的行照旧退回去重的 `hexes`），「在飞 / 新卡入场」按**槽键** `idx:id` 而不是卡 id，
   所以两张同名卡不会互相吞掉
-  （2026-10-31 业主「不要按钮形式」）。`ui/gameActions.js hexRecycle` 是唯一发送点；文案进四个 `public/i18n/*.json`。
+  （2026-10-31 业主「不要按钮形式」）。`ui/gameActions.js hexRecycle` 是唯一发送点；文案走 `t('中文')`
+  （语言包已冻结，见 docs/I18N.md §5）。
 - **窗口（服务端权威）**：`server/match/match/hexDraft.js _hexRecycleGate` —— 存活 + 第 6 回合 + 余量 > 0 + 至少拥有 1 张，
   且是下面之一：**抽卡阶段里自己已经选完**（`picks[pid]` 已落下、没有欠的额外选牌 —— 「选完协议源石，这面板直接出现」），
   或**休整期且未准备**（与其它备战期动作同一条闸门）。换牌只摘自己身上的 `hex:<id>` ref，**`offers` / `picks` 一个字节都不动**。
@@ -709,7 +716,7 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   束缚 / 沉默 / 恐惧 / 缴械 / 停顿 / 减速 / 缚地 不在表里 —— 与浓缩嗅盐的既有口径逐条相同。
 - **卡面**：`tools/build-data.mjs` 的 `chess_item_9_95_e_a` / `_b` 与 `tools/hextech/roster.mjs` 的 `hex_corpsehill`
   都补一句「装备者免疫晕眩、冻结等特殊状态」；`data/items.json` / `data/hextech.json` 由工具重新生成，
-  `public/i18n/en.json` 的卡面 msgid 同步换新。
+  卡面文案照 `t('中文')` 口径写进代码（`public/i18n/*.json` 自 2026-11-12 冻结，不再同步）。
 - **回归**：`test/content/items.test.js`「尸山 (9_95) 免疫」（两件装备各一条 + 没装这件装备的干员照常被晕眩）；
   把 `beforeStatus` 钩子收走时它会红（已验证）。**golden 不移动**：本改动只在装备装上时多挡几个状态，既有 golden
   场景里没有「尸山装备者被控」的组合。
@@ -730,7 +737,7 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   束缚 / 沉默 / 恐惧 / 缴械 / 停顿 / 减速 / 缚地 不在表里 —— 与浓缩嗅盐的既有口径逐条相同。
 - **卡面**：`tools/build-data.mjs` 的 `chess_item_9_95_e_a` / `_b` 与 `tools/hextech/roster.mjs` 的 `hex_corpsehill`
   都补一句「装备者免疫晕眩、冻结等特殊状态」；`data/items.json` / `data/hextech.json` 由工具重新生成，
-  `public/i18n/en.json` 的卡面 msgid 同步换新。
+  卡面文案照 `t('中文')` 口径写进代码（`public/i18n/*.json` 自 2026-11-12 冻结，不再同步）。
 - **回归**：`test/content/items.test.js`「尸山 (9_95) 免疫」（两件装备各一条 + 没装这件装备的干员照常被晕眩）；
   把 `beforeStatus` 钩子收走时它会红（已验证）。**golden 不移动**：本改动只在装备装上时多挡几个状态，既有 golden
   场景里没有「尸山装备者被控」的组合。
@@ -751,7 +758,7 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   束缚 / 沉默 / 恐惧 / 缴械 / 停顿 / 减速 / 缚地 不在表里 —— 与浓缩嗅盐的既有口径逐条相同。
 - **卡面**：`tools/build-data.mjs` 的 `chess_item_9_95_e_a` / `_b` 与 `tools/hextech/roster.mjs` 的 `hex_corpsehill`
   都补一句「装备者免疫晕眩、冻结等特殊状态」；`data/items.json` / `data/hextech.json` 由工具重新生成，
-  `public/i18n/en.json` 的卡面 msgid 同步换新。
+  卡面文案照 `t('中文')` 口径写进代码（`public/i18n/*.json` 自 2026-11-12 冻结，不再同步）。
 - **回归**：`test/content/items.test.js`「尸山 (9_95) 免疫」（两件装备各一条 + 没装这件装备的干员照常被晕眩）；
   把 `beforeStatus` 钩子收走时它会红（已验证）。**golden 不移动**：本改动只在装备装上时多挡几个状态，既有 golden
   场景里没有「尸山装备者被控」的组合。
@@ -772,9 +779,37 @@ The shared DIY detail preview (stats, range, trait, talents, potential, cultivat
   束缚 / 沉默 / 恐惧 / 缴械 / 停顿 / 减速 / 缚地 不在表里 —— 与浓缩嗅盐的既有口径逐条相同。
 - **卡面**：`tools/build-data.mjs` 的 `chess_item_9_95_e_a` / `_b` 与 `tools/hextech/roster.mjs` 的 `hex_corpsehill`
   都补一句「装备者免疫晕眩、冻结等特殊状态」；`data/items.json` / `data/hextech.json` 由工具重新生成，
-  `public/i18n/en.json` 的卡面 msgid 同步换新。
+  卡面文案照 `t('中文')` 口径写进代码（`public/i18n/*.json` 自 2026-11-12 冻结，不再同步）。
 - **回归**：`test/content/items.test.js`「尸山 (9_95) 免疫」（两件装备各一条 + 没装这件装备的干员照常被晕眩）；
   把 `beforeStatus` 钩子收走时它会红（已验证）。**golden 不移动**：本改动只在装备装上时多挡几个状态，既有 golden
   场景里没有「尸山装备者被控」的组合。
 - **[ASSUMED]** 业主只点了「晕眩和冻结等特殊状态」、没有逐条列：沿用浓缩嗅盐同一条卡面文字在
   `docs/research/04-items.md` §4 的读法（晕眩 / 冻结 / 沉睡 / 浮空 / 麻痹），不扩大成「所有控制状态」。
+
+## 策略【普瑞赛斯】：协议源石改成五选一（2026-11-16，业主裁定）
+
+业主原话：「增加策略普瑞赛斯：选择协议源石时变成5选1」（头像为业主提供的 普瑞赛斯.jpg）。
+
+- **效果**：持有这张策略的博士，**每一次**协议源石抽卡的候选从数据里的 `format.offer`（3）变成 **5** ——
+  五选一。池子、阶位权重、刷新次数、敌方那一张都不动；同一局里没拿这张策略的座位照旧抽三张。
+- **数据**：第四条手写策略 `band_priestess`（`tools/build-data.mjs CUSTOM_BANDS` + `CUSTOM_BAND_EFFECTS`
+  的 `aceffect_band_priestess`），buff 是 `band_hex_offer_count { count: 5 }`。`totalHp` 26（与管理员同档）、
+  `modeTypeList` 三档全开、`sortId` 44。策略总数 74 → **75**。
+- **实现**：`server/match/match/hexDraft.js` 的 `_hexOfferFor(ps)` 是**唯一**的张数来源 —— 首次发牌、整批刷新、
+  管理员第二次三选一的重新发牌都读它（以前三处各读 `gd.hexOfferCount()`）。数值夹在
+  `[1, HEX_MAX_OFFER]`（`shared/hextech.js`，协议层 `g.hex { idx }` 按它校验），所以数据写大了也不会发一手
+  点不动的牌，写坏了退回数据默认值。
+- **为什么不是改 `format.offer`**：那是**整张表**的口径（所有座位、所有工坊包），而业主指的是「拿了这张策略的人」。
+  逐座位收窄与「禁用 / 盟约专属 / 不屈余烬权重」同一条思路，也是这张策略能进任何对局的前提。
+- **界面**：抽卡面板的标题改成读**这一批的实际张数**（「从 {n} 枚协议源石中选择一枚」），整批刷新的
+  `aria-label` 同步；栅格按张数切 `.spov__grid--3` / 新增的 `.spov__grid--wide`（5 列等分、同一行，手机档另有收窄）。
+  确认动画的 `vanishDir` 由 `idx % 3` 给，第 4、5 张不会拿到没有定义的 CSS 类。
+- **头像**：`public/assets/band/band_priestess.png`（业主供图，680²），登记在
+  `tools/assets/plan.mjs HAND_BAND_ICONS`（叶子不带 URL，`fetch-assets` 按磁盘发布）；
+  `node tools/asset-aliases.mjs` 已把它写进 `data/assets.json`，所以本机不必整份重建。
+- **回归**：`test/match/priestess-offer.test.js`（6 条：数据面 / 五张 / 第五张可点且整批刷新仍是五张 /
+  只放宽持有者而队友仍是 3 / 没拿策略仍是 3 / 夹取边界），外加 `test/content/bands.test.js` 的数据面一条与
+  策略总数的三处断言（`test/data.test.js`、`test/content/bands.test.js`、`test/content/commands.test.js`）。
+  **golden 不移动**：这只改「一手发几张候选」，不改任何随机流的调用顺序，也没有 golden 场景持这张新策略。
+- **[ASSUMED]** 业主只说「5选1」，没有点名与「管理员」的第二组三选一如何叠加：按最简单的读法，两者**互不影响** ——
+  张数是逐座的属性、额外选牌是另一个计数器，同时持有时第二批也照这个人的张数发。

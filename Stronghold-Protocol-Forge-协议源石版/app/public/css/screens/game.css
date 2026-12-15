@@ -461,7 +461,10 @@
 /* 局内聊天（业主 2026-10-16）：面板复用房间屏的 ChatPanel（screens/chat.js），钉在左下角、角落按钮行之上，
    由角落里的发言按钮切换（game.js 的 chatOpen）。定位用固定偏移，本树没有 --gm-corner-h。 */
 /* 局内聊天：默认展开（owner 2026-10-18「常态开启可隐藏」），收起来靠右上角的 ✕ 或角落的 💬（选择会记住）。 */
-.gm__chatlog { position: absolute; left: .24rem; bottom: calc(.24rem + .66rem); width: max(2.9rem, 300px); }
+/* z-index 必须**低于** `.ewheel__panel`（emotes.css，11）：2026-10-11 那次的「表情面板被聊天框挡住、该点的
+   地方点不着」就是它们同层、靠 DOM 顺序决胜负闹出来的。聊天框在 DOM 里排在表情盘前面，同层时会被盖住；
+   显式写 4 把这条变成契约（test/ui/emotes.test.js 钉住）。 */
+.gm__chatlog { position: absolute; left: .24rem; bottom: calc(.24rem + .66rem); width: max(2.9rem, 300px); z-index: 4; }
 .gm__chatlog[hidden] { display: none; }   /* 常驻挂载 + hidden 切换：display 会压过 [hidden]，必须显式写 */
 .gm__chatlog .chatp .chatp__list { max-height: max(1.7rem, 140px); }
 /* 边框优化（owner 2026-10-18）：一圈更细的薄荷线 + 收小的折角 + 毛玻璃底，压在战场上不抢画面；圆角只在这一层加。 */
@@ -832,6 +835,9 @@
 .ff-slot { box-sizing: border-box; border: 2px dashed rgba(170, 140, 90, .45); background: rgba(120, 90, 50, .16); display: grid; place-items: end start; }
 .ff-slot span { font-size: .11rem; color: rgba(210, 180, 130, .5); padding: 0 .03rem; }
 .ff-slot--temp { border-color: rgba(255, 122, 51, .6); background: rgba(232, 90, 26, .12); }
+/* act3 的【装备专用整备区】（业主 2026-11-11）：装备自己的一行 —— 蓝调，和干员的木色手牌区、橙调临时区都不混 */
+.ff-slot--itembench { border-color: rgba(122, 168, 255, .55); background: rgba(52, 92, 168, .16); }
+.ff-hand-label--items { color: rgba(160, 196, 255, .8); }
 .ff-slot.is-hover-legal { background: rgba(78, 216, 175, .35); border-color: var(--mint-400); }
 .ff-slot.is-hover-illegal { background: rgba(255, 60, 60, .3); }
 .ff-piece { transition: transform 160ms var(--ease-out); z-index: 2; }
@@ -919,3 +925,125 @@
 .pauseov__plate h2 { font-size: calc(.5 * var(--t)); font-weight: 900; letter-spacing: .3em; color: #fff; text-shadow: 0 0 .2rem rgba(0, 0, 0, .8); }
 .pauseov__note { font-size: calc(.17 * var(--t)); color: var(--text-md); text-shadow: 0 1px 2px #000; }
 .pauseov__btns { display: flex; gap: .2rem; }
+
+}
+
+
+
+
+/* 选目标弹窗（无目标 / 调度中心 / 地块类指令用） */
+.cmdmodal__desc { margin: 0 0 .12rem; line-height: 1.55; white-space: pre-line; }
+.cmdmodal__meta { margin: 0 0 .08rem; font-size: .15rem; opacity: .8; font-variant-numeric: tabular-nums; }
+.cmdmodal__why { margin: .08rem 0; color: #f0a; font-size: .15rem; }
+.cmdmodal__hint { margin: .08rem 0 0; font-size: .14rem; opacity: .7; }
+.efftip__why { margin: .06rem 0 0; color: #f0a; font-size: .14rem; }
+
+
+/* ---- 策略指令（official act3「策略技能的主动使用」）----
+   官方形态（业主 2026-11-12 截图）：右下一枚**圆形干员头像**（策略发起人），左侧一张**常显的黑色说明卡**
+   （名字 / 【技能名】/ 拖拽说明 / 剩余次数）。整组贴在战场右下、**不压住顶部状态栏**。
+   没有指令的策略 command 为 null，整组不渲染。 */
+.cmd {
+  /* 官方位置（业主 2026-11-12 圈定）：**「准备就绪」按钮正下方那条空白带**。
+     用 top 锚定而不是 bottom —— 顶栏是固定的，用 bottom 会随视口高度漂到画面中间
+     （实测 1916×920 下 bottom:5.35rem 落在 y=398，而圈定位置在 y≈130）。
+     顶栏按钮 bottom 实测 112px，这里取 top 132px（下移 20px 留呼吸）。
+     right 与顶栏按钮右缘对齐（1.35rem ≈ 115px → 右缘距视口 115px）。 */
+  position: fixed; top: 132px; right: 1.35rem;
+  display: flex; align-items: center; gap: .14rem;
+  z-index: 40; pointer-events: none;
+}
+.cmd > * { pointer-events: auto; }
+
+/* 「查看」按钮：官方是圆形头像**左侧**那枚放大镜，点了才展开说明卡 */
+.cmd__peek {
+  order: 1; flex: 0 0 auto;
+  display: grid; place-items: center;
+  width: .42rem; height: .42rem;
+  padding: 0; border-radius: 50%;
+  border: 1px solid rgba(126, 227, 192, .45);
+  background: rgba(6, 12, 12, .8);
+  color: #cfe9e1; cursor: pointer;
+  transition: background var(--t-fast, .12s), border-color var(--t-fast, .12s), color var(--t-fast, .12s);
+}
+.cmd__peek :is(svg, i) { width: .22rem; height: .22rem; }
+.cmd__peek:hover { background: rgba(126, 227, 192, .16); border-color: rgba(126, 227, 192, .8); color: #7ee3c0; }
+.cmd__peek.is-open { background: rgba(126, 227, 192, .22); border-color: #7ee3c0; color: #7ee3c0; }
+.cmd__peek:focus-visible { outline: 2px solid #7ee3c0; outline-offset: 2px; }
+
+/* 说明卡（左侧）：官方那块的深色半透明面板 + 细描边 */
+.cmd__card {
+  /* **绝对定位**：说明卡比「查看 + 头像」这一对宽得多，若留在 flex 里会把 .cmd 撑到超出视口右侧，
+     按钮就跟着被挤出屏幕（业主报「点开详细后按键消失了不能关闭」）。跳出布局流即彻底解决。 */
+  position: absolute; right: calc(100% + .14rem); top: 50%; transform: translateY(-50%);
+  max-width: 3.6rem; width: max-content; padding: .14rem .18rem .16rem;
+  border-radius: .1rem;
+  background: rgba(6, 12, 12, .82);
+  border: 1px solid rgba(126, 227, 192, .28);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .45);
+  color: #eaf5f1; line-height: 1.45;
+}
+.cmd__card.is-off { opacity: .62; }
+.cmd__name { font-size: .17rem; font-weight: 700; letter-spacing: .01em; }
+.cmd__skill { margin-top: .03rem; font-size: .16rem; color: #7ee3c0; }
+.cmd__desc { margin-top: .06rem; font-size: .145rem; opacity: .92; }
+.cmd__desc :is(p, span) { margin: 0; }
+.cmd__uses { margin-top: .04rem; font-size: .14rem; color: #7ee3c0; }
+.cmd__why { margin-top: .05rem; font-size: .14rem; color: #ff88aa; }
+.cmd__cost { margin-top: .04rem; font-size: .14rem; opacity: .8; }
+
+/* 圆形头像（右侧）：官方那枚青绿色描边的圆 */
+.cmd__orb {
+  position: relative; flex: 0 0 auto; order: 3;
+  width: .78rem; height: .78rem;
+  padding: 0; border: 0; border-radius: 50%;
+  background: radial-gradient(circle at 50% 42%, rgba(37, 190, 151, .35), rgba(8, 16, 16, .9) 70%);
+  box-shadow: 0 0 0 2px rgba(126, 227, 192, .75), 0 0 14px rgba(126, 227, 192, .35);
+  cursor: grab; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+}
+.cmd__orb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cmd__orb.is-targeting { cursor: crosshair; box-shadow: 0 0 0 2px #7ee3c0, 0 0 22px rgba(126, 227, 192, .7); }
+.cmd__orb.is-off { filter: grayscale(1); opacity: .6; cursor: not-allowed; }
+.cmd__orb:focus-visible { outline: 2px solid #7ee3c0; outline-offset: 3px; }
+/* 剩余次数徽标：圆形右下角 */
+.cmd__badge {
+  position: absolute; right: 0; bottom: 0;
+  min-width: .2rem; height: .2rem; padding: 0 .04rem;
+  border-radius: .1rem;
+  background: rgba(6, 12, 12, .92); color: #7ee3c0;
+  border: 1px solid rgba(126, 227, 192, .6);
+  font-size: .13rem; line-height: .18rem; text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 拖拽光束 */
+.cmdbeam {
+  position: fixed; inset: 0; z-index: 60; pointer-events: none;
+  color: rgba(126, 227, 192, .55);
+}
+.cmdbeam.has-target { color: #7ee3c0; }
+.cmdbeam svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cmdbeam__halo { fill: none; stroke: currentColor; stroke-width: 11; stroke-linecap: round; opacity: .12; }
+.cmdbeam__shadow { fill: none; stroke: rgba(0, 0, 0, .55); stroke-width: 6; stroke-linecap: round; opacity: .5; }
+.cmdbeam__line { fill: none; stroke: url(#cmd-beam-stroke); stroke-width: 3.2; stroke-linecap: round; }
+.cmdbeam.has-target .cmdbeam__line { stroke-width: 4; filter: drop-shadow(0 0 4px rgba(126, 227, 192, .8)); }
+.cmdbeam__head { fill: currentColor; }
+.cmdbeam__origin { fill: none; stroke: currentColor; stroke-width: 2; opacity: .7; }
+.cmdbeam__origin-dot { fill: currentColor; }
+.cmdbeam__hint {
+  position: absolute; left: 50%; top: .5rem; transform: translateX(-50%);
+  display: flex; align-items: center; gap: .1rem;
+  padding: .06rem .16rem; border-radius: .12rem;
+  background: rgba(4, 7, 6, .88); border: 1px solid rgba(126, 227, 192, .45);
+  color: #eaf5f1; font-size: .15rem; white-space: nowrap;
+}
+.cmdbeam__hint i { width: .07rem; height: .07rem; border-radius: 50%; background: currentColor; box-shadow: 0 0 6px currentColor; animation: cmdbeam-pulse .9s ease-in-out infinite; }
+@keyframes cmdbeam-pulse { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
+
+/* 选目标弹窗 */
+.cmdmodal__desc { margin: 0 0 .12rem; line-height: 1.55; white-space: pre-line; }
+.cmdmodal__meta { margin: 0 0 .08rem; font-size: .15rem; opacity: .8; }
+.cmdmodal__why { margin: .08rem 0; color: #ff88aa; font-size: .15rem; }
+.cmdmodal__hint { margin: .08rem 0 0; font-size: .14rem; opacity: .7; }

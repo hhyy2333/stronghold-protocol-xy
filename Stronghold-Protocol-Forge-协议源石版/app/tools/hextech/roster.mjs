@@ -462,9 +462,11 @@ export const PLAYER_HEXES = [
   {
     id: 'hex_allin',
     name: '孤注一掷',
-    desc: '获得后的 4 个回合内，己方所有干员攻击力 +200%，随后失效。',
+    // 业主 2026-11-22「协议源石孤注一掷增加效果获得4块钱」：卡面加一笔「获得时」的钱 —— 与战备津贴同一种写法
+    // （effect.onPick.funds，走 ctx.addFunds 的 'hex' 通道，因此不占 n19 的一回合获得上限），战斗半段一字不动。
+    desc: '获得时立即得到 4 资金；获得后的 4 个回合内，己方所有干员攻击力 +200%，随后失效。',
     rarity: 'prismatic',
-    effect: { battleForRounds: { rounds: 4, battle: { atkPct: 200 } } },
+    effect: { onPick: { funds: 4 }, battleForRounds: { rounds: 4, battle: { atkPct: 200 } } },
   },
   {
     id: 'hex_bondfission',
@@ -1427,11 +1429,11 @@ export const PLAYER_HEXES = [
   {
     id: 'hex_forge',
     name: '锻炉',
-    desc: '仅【维多利亚】盟约激活时才会出现。获得时立即获得干员【薄绿】与【洛洛】。你的干员装备第 2 件装备时，两件装备融合为装备【百变】：百变同时拥有这两件装备的全部效果，不会再被融合，仍可被【变形同构体】识别；融合时若其中的装备有进阶形态，会自动进阶（已经融合的百变也会追溯进阶）。',
+    desc: '仅【维多利亚】盟约激活时才会出现。获得时立即获得干员【涤火杰西卡】。你的干员装备第 2 件装备时，两件装备融合为装备【百变】：百变同时拥有这两件装备的全部效果，不会再被融合，仍可被【变形同构体】识别；融合时若其中的装备有进阶形态，会自动进阶（已经融合的百变也会追溯进阶）。',
     rarity: 'gold',
     requiresBond: 'victoriaShip',
     effect: {
-      onPick: { chess: { ids: ['chess_char_3_08_a', 'chess_char_2_10_a'] } },
+      onPick: { chess: { ids: ['chess_char_4_84_a'] } },
       forge: { itemId: 'chess_item_9_97_e_a' },
     },
   },
@@ -1487,7 +1489,7 @@ export const PLAYER_HEXES = [
   {
     id: 'hex_laterano_sanctuary',
     name: '圣佑',
-    desc: '仅【拉特兰】盟约激活时才会出现。作战中，【拉特兰】干员攻击速度 +50、攻击力 +80%；每消耗 1 颗弹药，所有【拉特兰】干员获得相当于自身 5% 最大生命的护盾；消耗子弹时额外消耗 1 发；【拉特兰】干员受到致命伤害时，若仍有弹药，消耗全部弹药免疫本次伤害，并获得 1 层次数盾。本场战斗累计统计【拉特兰】干员消耗的子弹量，每 3 秒对场上随机一名敌人进行一次狙击，造成累计子弹量 ×325 的物理伤害。',
+    desc: '仅【拉特兰】盟约激活时才会出现。作战中，【拉特兰】干员攻击速度 +50、攻击力 +80%；每消耗 1 颗弹药，所有【拉特兰】干员获得相当于自身 5% 最大生命的护盾；消耗子弹时额外消耗 1 发；【拉特兰】干员受到致命伤害时，若仍有弹药，消耗全部弹药免疫本次伤害，并获得 1 层次数盾。本局累计统计【拉特兰】干员消耗的子弹量（跨战斗不清零），每 3 秒对场上随机一名敌人进行一次狙击，造成累计子弹量 ×325 的物理伤害。',
     rarity: 'prismatic',
     requiresBond: 'lateranoShip',
     effect: { lateranoSanctuary: { shieldPct: 5, shieldHits: 1, aspd: 50, atkPct: 80, snipeEvery: 3, snipePerAmmo: 325 } },
@@ -1675,7 +1677,7 @@ export const PLAYER_HEXES = [
 ];
 
 /**
- * The 24 enemy hexes. Two shapes (DESIGN §29.10):
+ * The 24 enemy hexes. Two shapes (docs/META.md 协议源石):
  *
  *  * **`mods`** — the wave vocabulary (server/match/waves.js roundMods): hpMul / atkMul / defMul / resMul / speedMul /
  *    supplyHpMul, plus `countAdd` (the spawn fold adds that many enemies per normal group). Folded into a battle's spawn
@@ -1799,7 +1801,7 @@ export const ENEMY_HEXES = [
     mods: { hpMul: 1.30 },
     payout: { perLeak: 1, cap: 5 },
   },
-  // ---- third batch (0.3.0 playtest #4): the first enemy VERBS (DESIGN §29.10) -------------------------
+  // ---- third batch (0.3.0 playtest #4): the first enemy VERBS (docs/META.md 协议源石) -------------------------
   // `verb` names a script in server/sim/content/hextech.js `installEnemyVerbs`; the ids ride into every battle on
   // `flags.enemyHexIds` (server/match/match/combat.js newBattle). `params` tunes the script. None of them carries
   // `hpMul`, so the cumulative-HP bound of test/content/hextech.test.js is untouched.
@@ -1888,13 +1890,6 @@ export const ENEMY_HEXES = [
     params: { atkPct: 2, max: 40 },
   },
   // ---- ninth batch (the owner's list of 2026-10-15): 14 enemy cards ----
-  {
-    id: 'ehex_mosaic',
-    name: '情报部抑制',
-    desc: '给画面加一层马赛克滤镜。',
-    rarity: 'prismatic',
-    verb: 'mosaic',
-  },
   {
     id: 'ehex_records',
     name: '记录部抑制',

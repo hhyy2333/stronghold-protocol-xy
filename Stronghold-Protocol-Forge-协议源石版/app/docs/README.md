@@ -29,12 +29,12 @@
 | 写工坊包（mod） | [WORKSHOP.md](WORKSHOP.md) → [MOD-SURFACE.md](MOD-SURFACE.md) |
 | **我这份投稿算不算标准包** | [STANDARD-PACK.md](STANDARD-PACK.md) — 七种形态定级、`functional`/`documentation` 判据、非标准的怎么办 |
 | 改工坊编辑器 | [EDITOR.md](EDITOR.md) |
-| 加语言、改界面文案 | [I18N.md](I18N.md) |
+| 改界面文案（中文写一次即可）、查语言包机制 | [I18N.md](I18N.md) |
 | 改数值与平衡 | [BALANCE.md](BALANCE.md) · [PLAYING.md](PLAYING.md) |
 | 动生成的游戏数据 | [DATA.md](DATA.md) — **永不手改** `data/*.json` |
 | 部署、打包、发版 | [DEPLOY.md](DEPLOY.md) · [WINDOWS.md](WINDOWS.md) · [UPSTREAM-UPGRADE.md](UPSTREAM-UPGRADE.md) |
 | 素材从哪来、怎么授权 | [ASSETS.md](ASSETS.md) |
-| **加东西**（意图 / 开关 / 包字段 / 槽位 / i18n） | [SYNC-POINTS.md](SYNC-POINTS.md) — 要一起改哪几处、漏了怎样、谁拦 |
+| **加东西**（意图 / 开关 / 包字段 / 槽位 / 界面文案） | [SYNC-POINTS.md](SYNC-POINTS.md) — 要一起改哪几处、漏了怎样、谁拦 |
 | 对局战绩与账号 | [RECORDS.md](RECORDS.md) |
 | 百卫补丁（100 人版）移植史 | [PS100-MIGRATION.md](PS100-MIGRATION.md) |
 
@@ -54,7 +54,7 @@
 | [SIM.md](SIM.md) | 战斗模拟引擎（`server/sim`）：给内容作者与对局负责人 |
 | [META.md](META.md) | 对局与备战引擎（`server/match`）、商店、协议 |
 | [DATA.md](DATA.md) | 生成的游戏数据（`data/*.json`）与生成器 `tools/build-data.mjs` |
-| [I18N.md](I18N.md) | 语言：中文、English 与语言包 |
+| [I18N.md](I18N.md) | 界面文案：**只维护简体中文**；语言包机制保留，四个包已冻结 |
 | [BALANCE.md](BALANCE.md) | 难度模型与测量（官方数值，不做自定义调优） |
 | [ASSETS.md](ASSETS.md) | 素材来源、布局、清单、致谢 |
 | [NET-TUNING.md](NET-TUNING.md) | 网络可调参数（`m.public` 增量帧） |
@@ -66,7 +66,7 @@
 | [DEPLOY.md](DEPLOY.md) | 部署指南（长期开服） |
 | [WINDOWS.md](WINDOWS.md) | Windows 便携包（零安装方案） |
 | [RECORDS.md](RECORDS.md) | 对局战绩与可选账号（`SP_ACCOUNTS=1`） |
-| [SYNC-POINTS.md](SYNC-POINTS.md) | **加东西时的同步点清单**：意图 / `behaviour` 开关 / 包字段 / 槽位 / i18n 各要一起改哪几处、漏了怎样、谁拦 |
+| [SYNC-POINTS.md](SYNC-POINTS.md) | **加东西时的同步点清单**：意图 / `behaviour` 开关 / 包字段 / 槽位 / 界面文案各要一起改哪几处、漏了怎样、谁拦 |
 | [UPSTREAM-UPGRADE.md](UPSTREAM-UPGRADE.md) | 上游更新校对清单：上游发新版后照它走一遍 |
 | [PS100-MIGRATION.md](PS100-MIGRATION.md) | 百卫补丁 v0.3（100 人版）移植记录 |
 | [PACKS.md](PACKS.md) | **content pack**（内容包）：语言包那套机制 |

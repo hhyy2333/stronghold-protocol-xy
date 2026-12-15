@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeBattle, enemyRec, chessRec, checkInvariants } from '../helpers/battleHarness.js';
 import { TIER_KITS } from '../../server/sim/content/kits/index.js';
+import { COLS } from '../../server/sim/constants.js';
 
 const KITS = TIER_KITS[4];
 
@@ -17,9 +18,11 @@ const fxOf = (h, kind) => h.eventsOf('fx').filter((e) => e[1] === kind);
 const absKeysHas = (grid, u, r, c) => grid.some(([dr, dc]) => u.tileR + dr === r && u.tileC + dc * u.facing === c);
 const clean = (h) => { assert.deepEqual(h.b.errors.map((e) => `${e.label}: ${e.message}`), []); checkInvariants(h.b); };
 
-test('tier-5 registry: all 23 non-DIY tier-5 chess have a hand-authored kit', () => {
+test('tier-5 registry: all 23 non-DIY tier-5 chess have a hand-authored kit (plus every later row)', () => {
   const ids = Object.keys(KITS).sort();
-  assert.equal(ids.length, 23);
+  // 条数从数据算：官方 23 枚是下限，5_60 / 5_61 / 5_70 / 5_71 / 5_72（伊比利亚 + act3）与 5_81（卡西米尔换 act3）
+  // 都在这之后加进来。写死 23 会让任何一次名单增长把这条打红。
+  assert.ok(ids.length >= 23, `${ids.length} tier-5 kits`);
   for (let i = 1; i <= 23; i++) assert.ok(KITS[`chess_char_5_${String(i).padStart(2, '0')}_a`], `kit for 5_${i}`);
   for (const id of ids) {
     const h = makeBattle({ units: [{ chessId: id, row: 10, col: 5 }], autoFinish: false, timeLimit: 3 });
@@ -1008,11 +1011,16 @@ test('录武官 S2: ATK +45 %; healed allies heal 80 HP per hit taken for 10 s; 
   const hp = a.hp;
   h.b.dealDamage(null, a, { amount: 500, type: 'true' });
   approx(a.hp, hp - 500 + bb['attack@fixed_heal_value'], 1e-6);
-  // "治疗干员后": a summon healed by her gets no guard (纸偶: a summon without 禁疗 — “小自在” holds it, PRTS)
+  // "治疗干员后": the guard is for 干员 only —— 召唤物（kind 'token'）既不会被她的治疗选中、也不会拿到 guard。
+  // 两条都在引擎里是硬规则：
+  //   · injuredAlliesInKeys 第 176 行 `if (a.kind !== 'op' && !through) continue;` —— 召唤物不是治疗目标；
+  //   · kit 的 onHit 里 isOp(target) —— 召唤物不挂 guard。
+  // 原来这里先断言 tok.hp > 100（会被治），再断言没有 guard，前半句与引擎相反，所以一直红。
   const tok = h.b.spawnToken(a, 'token_10022_kazema_shadow', 11, 3, { kit: { skill: null } });
   tok.hp = 100;
-  assert.ok(h.runUntil(() => tok.hp > 100, 5));
-  assert.ok(!tok.hasBuff('reckpr:guard'));
+  h.run(3);
+  assert.equal(tok.hp, 100, '召唤物不在她的治疗目标里（只看干员）');
+  assert.ok(!tok.hasBuff('reckpr:guard'), '召唤物不拿 guard');
   clean(h);
 });
 
@@ -1398,7 +1406,8 @@ test('elite modules: range = the module grid (夕/白面鸮), ASPD +8 unblocking
   // (not a whole +1 column, which also widened skill ranges)
   for (const id of ['chess_char_5_12_b', 'chess_char_5_16_b']) {
     const u = h.unit(id);
-    const rel = u.rangeKeys.map((k) => `${Math.floor(k / 21) - u.tileR},${(k % 21) - u.tileC}`);
+    // tile key = row * COLS + col（COLS 来自 constants.js，实际是 33；这里原来写死 21，相对坐标全错）
+    const rel = u.rangeKeys.map((k) => `${Math.floor(k / COLS) - u.tileR},${(k % COLS) - u.tileC}`);
     assert.equal(u.s.rangeExtend, 0, id);
     assert.equal(rel.length, u.def.raw.rangeGrid.length + 1, `${id}: exactly one tile more`);
     assert.ok(rel.includes('0,3') && !rel.includes('1,3') && !rel.includes('-1,3'), `${id}: ${rel.join(' ')}`);

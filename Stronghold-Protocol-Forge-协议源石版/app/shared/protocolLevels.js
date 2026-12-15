@@ -183,26 +183,32 @@ export function protocolLevelRoundK(round) {
 }
 
 /**
- * 这一回合的「每波额外敌人」—— 表里的 `countAdd` 是**第 6 回合起**的值（业主同一条口径）：
+ * 协议等级**不加怪**（业主 2026-11-14「删除出怪+n的加成」）。
  *
- *   R1–R5 ⇒ 0（前期不加怪）；R6–R10 ⇒ 表值；R11 起 ⇒ 表值 + 1。
+ * 13–19 级曾经各带一格 `enemy.countAdd`，折进 `applyEnemyHexes` 后是「**每条 spawn 动作**各 +1 / +2 只」——
+ * 一个回合模板有 6–13 条动作，于是 18 级 R11 起实际多 11–26 只（R13 从 38 只变 64 只）。业主看过实测后决定去掉
+ * 这一档，等级的强度改由数值乘区（生命 / 攻击 / 防御 / 法抗）与规则项（漏怪 / 收入 / 首领池 / 额外敌方源石）承担。
  *
- * 只对有 `countAdd` 的等级有意义（当前只有 18 级），其余等级一律 0。
- * @param {number} level @param {number} round
- * @returns {number}
+ * 数据侧的 `countAdd` **键**仍然存在且仍被引擎折叠 —— 那是**敌方协议源石【虫群】**（`data/hextech.json`）自己的
+ * 效果，与协议等级无关（`shared/hextech.js sumEnemyMods` 把 `countAdd` / `countSub` 当绝对加减、
+ * `server/match/hextech.js applyEnemyHexes` 按动作加）。删掉的只是**等级表里那两格**，所以：
+ *   * 0 级、其它三个难度、以及 1–17 级：逐字节不变（本来就没有这一格）；
+ *   * 18 / 19 级：不再额外加怪，只保留它们的数值与规则项。
+ *
+ * 这一函数保留占位（历史表里曾经读过它）并恒返回 0，便于旧代码 / 旧测试 / 旧日志平滑过渡；新的代码不要调用它。
+ * @returns {0}
  */
-export function protocolLevelCountAddAt(level, round) {
-  const row = protocolLevelRow(level);
-  const base = row && row.enemy && Number.isFinite(row.enemy.countAdd) ? Math.trunc(row.enemy.countAdd) : 0;
-  if (!(base > 0)) return 0;
-  if (!Number.isInteger(round) || round <= 0) return base;
-  if (round < PROTOCOL_LEVEL_FULL_ROUND) return 0;
-  return round >= PROTOCOL_LEVEL_LATE_ROUND ? base + 1 : base;
+export function protocolLevelCountAddAt() {
+  return 0;
 }
 
 /**
- * 每一级的数值。`hpMul/atkMul/atkMulRanged/defMul/resMul` 是**乘数**，`countAdd` 是每波额外敌人数（加法），`leakLp` /
- * `incomeDelta` / `bossPoolMul` / `extraEnemyHexes` 是规则与绝对增减。
+ * 每一级的数值。`hpMul/atkMul/atkMulRanged/defMul/resMul` 是**乘数**；`leakLp` / `incomeDelta` / `bossPoolMul` /
+ * `extraEnemyHexes` 是规则与绝对增减。
+ *
+ * **没有 `countAdd`**（业主 2026-11-14「删除出怪+n的加成」）：13–19 级曾各带一格「每波多加 N 只」，折进
+ * `applyEnemyHexes` 后按 spawn 动作计，实际是每条动作各 +N（6–13 条动作 ⇒ +6…+26 只）。业主看过实测后删掉这一档，
+ * 强度交给乘区与规则项。
  *
  * `atkMulRanged`（业主 2026-10-30：「给 n1-n19 的远程怪攻击力曲线单独设置」）：**远程怪的攻击力另走一条曲线**，比通用
  * `atkMul` 缓 —— 1–6 级与通用逐值相同（稳定区不动），7 级起增量砍半左右，19 级 1.46 对通用的 1.94。判定口径业主当场
@@ -232,10 +238,10 @@ export const PROTOCOL_LEVELS = Object.freeze([
   { level: 15, tier: 'deep', label: 'XV', incomeDelta: -2, bossPoolMul: 1.50, extraEnemyHexes: 1, enemy: { hpMul: 2.12, atkMul: 1.68, atkMulRanged: 1.38, defMul: 1.19, resMul: 1.16 } },
   { level: 16, tier: 'deep', label: 'XVI', incomeDelta: -2, bossPoolMul: 1.50, extraEnemyHexes: 2, enemy: { hpMul: 2.23, atkMul: 1.74, atkMulRanged: 1.40, defMul: 1.20, resMul: 1.17 } },
   { level: 17, tier: 'deep', label: 'XVII', incomeDelta: -3, bossPoolMul: 1.70, extraEnemyHexes: 2, enemy: { hpMul: 2.34, atkMul: 1.80, atkMulRanged: 1.42, defMul: 1.21, resMul: 1.18 } },
-  { level: 18, tier: 'deep', label: 'XVIII', milestone: true, incomeDelta: -3, bossPoolMul: 2.00, extraEnemyHexes: 3, leakLp: 2, enemy: { hpMul: 2.45, atkMul: 1.88, atkMulRanged: 1.44, defMul: 1.22, resMul: 1.19, countAdd: 1 } },
+  { level: 18, tier: 'deep', label: 'XVIII', milestone: true, incomeDelta: -3, bossPoolMul: 2.00, extraEnemyHexes: 3, leakLp: 2, enemy: { hpMul: 2.45, atkMul: 1.88, atkMulRanged: 1.44, defMul: 1.22, resMul: 1.19 } },
   // 19 级（业主 2026-10-29「把这个负面做成 n19」）：数值沿 18 级的增量再抬一格（[ASSUMED]，未量），多出来的那一格是
   // 负面 `fundsGainCap` —— 一回合最多获得 30 资金，超出的作废。它是**唯一**带这一格的等级；0–18 级与其它难度照旧不限。
-  { level: 19, tier: 'deep', label: 'XIX', incomeDelta: -3, bossPoolMul: 2.10, extraEnemyHexes: 3, leakLp: 2, fundsGainCap: 30, enemy: { hpMul: 2.56, atkMul: 1.94, atkMulRanged: 1.46, defMul: 1.23, resMul: 1.20, countAdd: 1 } },
+  { level: 19, tier: 'deep', label: 'XIX', incomeDelta: -3, bossPoolMul: 2.10, extraEnemyHexes: 3, leakLp: 2, fundsGainCap: 30, enemy: { hpMul: 2.56, atkMul: 1.94, atkMulRanged: 1.46, defMul: 1.23, resMul: 1.20 } },
 ]);
 
 /** 等级是否是合法整数（0..19）。 */
@@ -278,13 +284,11 @@ export function protocolLevelMods(level, difficulty = 'ABYSS') {
 /**
  * 只取敌方 mods 那半（喂给 shared/hextech.js 的 sumEnemyMods，形如 `{ mods }` 的记录）。
  *
- * **按回合折一次爬升**（业主 2026-10-24）：`hpMul/atkMul/atkMulRanged/defMul/resMul` 走 `1 + (表值 - 1) × k(round)`；
- * `countAdd` 换成 `protocolLevelCountAddAt(level, round)`（R1–R5 = 0、R6–R10 = 表值、R11 起 +1）。
- * `round` 不传 / 不合法 ⇒ k = 1、countAdd = 表值，与 2026-10-24 之前的输出逐字节相同。
+ * **按回合折一次爬升**（业主 2026-10-24）：`hpMul/atkMul/atkMulRanged/defMul/resMul` 走 `1 + (表值 - 1) × k(round)`。
+ * `round` 不传 / 不合法 ⇒ k = 1，与 2026-10-24 之前的输出逐字节相同。
  *
- * 返回值里**只带本回合真正要用的键**（`countAdd: 0` 会保留，让折入端知道「前期不加怪」而不是回落到卡牌的加成）——
- * 注意 `sumEnemyMods` 是乘法：N18 前 5 回合的 0 也会把【虫群】那张卡的 `countAdd` 一起压成 0，这是刻意的
- * 「前期不靠怪量堆难度」。
+ * **等级不再带 `countAdd`**（业主 2026-11-14「删除出怪+n的加成」）：表里没有这一格，所以折入对象里也不会出现
+ * —— 于是【虫群】那张敌方协议源石自己的 `countAdd` 不再被等级的前期 0 压掉，纯粹按卡面生效。
  *
  * `atkMulRanged` **不进 `mods`**：它不是引擎认识的乘区键（引擎只有 `atkMul`），混进去会被当成未知键一路带着走。
  * 它单独作为 `rangedAtkMul` 返回，由 `server/match/hextech.js` 的 `matchEnemyMods` 换成「远程怪那一条曲线乘上卡牌
@@ -303,7 +307,8 @@ export function protocolLevelEnemyMods(level, difficulty = 'ABYSS', round = 0) {
     if (key === 'atkMulRanged') rangedAtkMul = val;
     else enemy[key] = val;
   }
-  if (Number.isFinite(enemy.countAdd) && enemy.countAdd > 0) enemy.countAdd = protocolLevelCountAddAt(level, round);
+  // countAdd 不再由等级提供（2026-11-14）；表里若有人手写了它，这里也不折——等级不加怪。
+  delete enemy.countAdd;
   return { mods: enemy, rangedAtkMul };
 }
 
@@ -380,18 +385,7 @@ export function protocolLevelEffects(level) {
   if (Number.isFinite(enemy.resMul) && enemy.resMul > 1) {
     out.push({ id: 'res', msgid: '敌方法术抗性 {v}', params: { v: times(enemy.resMul) } });
   }
-  if (Number.isFinite(enemy.countAdd) && enemy.countAdd > 0) {
-    out.push({
-      id: 'count',
-      msgid: '第 {from} 回合起每波敌人数量 +{n}，第 {late} 回合起 +{n2}',
-      params: {
-        from: PROTOCOL_LEVEL_FULL_ROUND,
-        n: Math.trunc(enemy.countAdd),
-        late: PROTOCOL_LEVEL_LATE_ROUND,
-        n2: Math.trunc(enemy.countAdd) + 1,
-      },
-    });
-  }
+  // 「每波敌人数量 +N」那一条已删除（业主 2026-11-14「删除出怪+n的加成」）：等级不再加怪，界面也就不该再说它会。
 
   // ---- 规则（漏怪 / 收入 / 首领池 / 额外源石） ----
   if (Number.isFinite(row.leakLp) && row.leakLp > 0) {
@@ -459,8 +453,9 @@ export const PROTOCOL_LEVEL_SPECIAL_EFFECT_IDS = Object.freeze(['extraBoss', 'fu
  * `protocolLevelEffects` / `protocolLevelHeadline` 会发出的**全部 msgid**（i18n 的一份清单）。
  *
  * 为什么要有这张表：那些 msgid 在运行时按 `id` 拼出来，`tools/i18n.mjs extract` 只认字面量，看不到它们。
- * 这张表是给测试用的 —— `test/match/protocol-levels.test.js` 拿它逐个查 `public/i18n/en.json`，少一条就报。
- * 加一条新的效果时，这里和四个语言包要一起加（漏了的表现是界面上直接显示中文原文，而不是英文/日文）。
+ * 这张表是给测试用的 —— `test/match/protocol-levels.test.js` 拿它逐个查 `public/i18n/*.json`。
+ * 加一条新的效果时**只在这里加一次**：界面文案只维护简体中文（docs/I18N.md §5），语言包已冻结，
+ * 那条「四个包都有」的断言成了历史库存 —— 不要为了让它在绿去补译文。
  */
 export const PROTOCOL_LEVEL_EFFECT_TEXT = Object.freeze([
   '稳定区：只有敌方生命与攻击',
@@ -472,7 +467,6 @@ export const PROTOCOL_LEVEL_EFFECT_TEXT = Object.freeze([
   '远程敌人攻击力 {v}（其余敌人按上面那条）',
   '敌方防御力 {v}',
   '敌方法术抗性 {v}',
-  '第 {from} 回合起每波敌人数量 +{n}，第 {late} 回合起 +{n2}',
   '每漏掉 1 个敌人，额外扣 {n} 点目标生命值',
   '第 {from} 回合起，每回合收入 −{n}',
   '一回合最多获得 {n} 资金，超出的部分作废',

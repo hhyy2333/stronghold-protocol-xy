@@ -9,8 +9,8 @@
     } from '/js/ui/components.js';
     import { ToastHost, toast } from '/js/ui/toasts.js';
     import { data, useData, getBond } from '/js/data.js';
-    import { DIFFICULTIES, EMOTE_THEMES, EMOTES } from '/shared/constants.js';
-    import { EmoteWheel, EmoteBubble, EmoteArt } from '/js/ui/emotes.js';
+    import { DIFFICULTIES, EMOTES } from '/shared/constants.js';
+    import { EmoteWheel, EmoteBubble, EmoteArt, EMOTE_WHEEL_THEMES } from '/js/ui/emotes.js';
 
     const SWATCHES = [
       ['bg-0', '#0c0f0e'], ['bg-1', '#141816'], ['bg-2', '#1e2421'], ['line', '#2f3a35'],
@@ -27,7 +27,8 @@
       </section>`;
     }
 
-    /** 13 · official emotes: wheel (pager per theme) → bubble beside the sender's avatar; bubbles per theme; catalog. */
+    /** 13 · emotes: wheel (pager per theme — the official 6, then this fork's own 3) → bubble beside the sender's
+     *  avatar; bubbles per theme; catalog. */
     function EmoteDemo() {
       useData('local');
       const [open, setOpen] = useState(true);
@@ -54,16 +55,16 @@
             </div>
             <p class="t-lo" style="font-size:.14rem">左右滑动 / 拖动 / ← → / 点击圆点切换主题；发送后按钮冷却 1 秒；气泡 3 秒后淡出，新表情替换旧表情。</p>
             <div class="emo-bubbles" key=${replay}>
-              ${EMOTE_THEMES.map((t) => html`<figure key=${t.themeId}><${EmoteBubble} id=${t.emotes[0].id} ttl=${600000} /><figcaption>${t.dir}</figcaption></figure>`)}
+              ${EMOTE_WHEEL_THEMES.map((t) => html`<figure key=${t.themeId}><${EmoteBubble} id=${t.emotes[0].id} ttl=${600000} /><figcaption>${t.dir || t.themeId}</figcaption></figure>`)}
               <figure><${EmoteBubble} id="missing_art" ttl=${600000} /><figcaption>fallback</figcaption></figure>
             </div>
             <div class="row"><${Button} size="sm" icon="refresh" onClick=${() => setReplay((r) => r + 1)}>重播气泡<//></div>
           </div>
         </div>
         <div class="emo-cat" style="margin-top:.3rem">
-          ${EMOTE_THEMES.map((t, ti) => [
+          ${EMOTE_WHEEL_THEMES.map((t, ti) => [
             html`<h3 key=${`h${t.themeId}`}>${ti + 1}. ${t.name} <span class="t-lo">(${t.themeId})</span></h3>`,
-            ...t.emotes.map((e) => html`<figure key=${e.id}><div class="cell"><${EmoteArt} id=${e.id} /></div><figcaption>${e.sortId} · ${e.picId}</figcaption></figure>`),
+            ...t.emotes.map((e) => html`<figure key=${e.id}><div class="cell"><${EmoteArt} id=${e.id} /></div><figcaption>${e.sortId ?? ''} ${e.picId || e.id}</figcaption></figure>`),
           ])}
         </div>`;
     }

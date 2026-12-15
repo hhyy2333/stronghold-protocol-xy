@@ -32,7 +32,9 @@ function prep(seed = 5) {
 function count(ps) {
   const c = { white: 0, gold: 0 };
   const see = (p) => { if (p && p.kind === 'item') { if (p.id === WHITE) c.white++; if (p.id === GOLD) c.gold++; } };
-  for (const p of [...ps.hand, ...ps.temp, ...ps.board.values()]) { see(p); for (const it of (p && p.items) || []) see(it); }
+  // act3（业主 2026-11-11）：装备住**装备专用整备区** itemBench / itemTemp，不再与干员共用手牌
+  // （官方教程 key_auto_chess_hand_equip_tile「这里是装备专用的整备区，我们获得的所有装备都会首先放置在这里」）
+  for (const p of [...ps.hand, ...ps.temp, ...ps.itemBench, ...ps.itemTemp, ...ps.board.values()]) { see(p); for (const it of (p && p.items) || []) see(it); }
   return c;
 }
 /** Put item `id` into the shop's first item slot (after the chess slots); returns its slot index. */
@@ -83,9 +85,9 @@ test('源石溶剂: every way to get a second white merges the pair into ONE gol
       const other = giveItem(m, ps, 'chess_item_1_01_e_a');
       m.handle('p_0', { t: 'g.equip', itemUid: it.uid, targetUid: a.uid });
       m.handle('p_0', { t: 'g.equip', itemUid: other.uid, targetUid: a.uid });
-      // no twin anywhere else: acquire the second white without the auto-merge (the hand) and equip it on the full carrier
+      // no twin anywhere else: put the second white straight into a 整备区格（绕开 stow 的自动合成）再装到满编携带者上
       const it2 = ps.newPiece('item', WHITE);
-      ps.hand[ps.hand.findIndex((x) => x == null)] = it2;
+      ps.itemBench[ps.itemBench.findIndex((x) => x == null)] = it2;
       return m.handle('p_0', { t: 'g.equip', itemUid: it2.uid, targetUid: a.uid });
     },
     'reward offer pick': ({ m, ps }) => { giveItem(m, ps, WHITE); ps.pushItemOffer([WHITE, WHITE, WHITE]); return m.handle('p_0', { t: 'g.reward', idx: 0 }); },
@@ -163,7 +165,8 @@ test('random intents around 源石溶剂 (buy, equip / replace, sell, move, dest
     for (let step = 0; step < 150; step++) {
       ps.funds = 50;
       const before = worth(ps);
-      const loose = [...ps.hand, ...ps.temp].filter(Boolean);
+      // 装备现在住 itemBench / itemTemp（act3）⇒ 可操作件要把这两处一起扫
+      const loose = [...ps.hand, ...ps.temp, ...ps.itemBench, ...ps.itemTemp].filter(Boolean);
       const chess = [...loose, ...ps.board.values()].filter((p) => p.kind === 'chess');
       const items = loose.filter((p) => p.kind === 'item');
       const r = rnd();

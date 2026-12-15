@@ -42,7 +42,9 @@ server/match/
 ## 1. Match flow
 
 ```
-LOBBY → INFO_CHECK (co-op 25 s; solo and single-human matches untimed; all humans confirmed ⇒ next) → BAND_DRAFT → BATTLE_CHECK (3 s)
+LOBBY → INFO_CHECK (co-op 25 s; solo and single-human matches untimed; all humans confirmed ⇒ next) → BAND_DRAFT
+→ [CUSTOM_CHECK] 规程 only: 选择自编, 30 s (co-op; solo / single human untimed), every seat confirmed ⇒ next
+→ BATTLE_CHECK (3 s)
 → for r = 1..lastRound (+ hidden):
      ROUND_START (2 s)  income + pending coins, upgrade price −1 (r > 1, floor 0), temp NOT wiped (what overflowed after
                         the last prep's deadline — battle-result grants, a SETTLE merge's elite with no copy deployed,
@@ -81,6 +83,7 @@ legal from R14 into R15. The client mirrors it
 |---|---|
 | INFO_CHECK | `config.timers.infoCheck` 25 |
 | band draft turn | `Match.BAND_TURN_SECONDS` 50 (owner official-play report, 2026-10-10) (= `timers.bandTurn`), the step's only countdown: `m.public.deadline` = the current turn's end, no step cap (`timers.bandDraft` 50 = the official whole step, informational) (co-op; solo / single human untimed) |
+| 选择自编 (CUSTOM_CHECK) | `timers.enterSteps` 里 `CUSTOM_CHECK` 的 `time` 30（co-op；单人与只有一个真人时不计时，同其它决策步骤）—— 只有规程有这一步（`config.diyBringLimits` + `CUSTOM_CHECK` 双闸门，`shared/diyBring.js`） |
 | BATTLE_CHECK | `battleCheck` 3 |
 | 机变 first / other pickers | `spFirst` 30 / `spTurn` 16 (co-op; solo / single human untimed) |
 | PREP | `modes[m].rounds[r].prepTime`, else the `infoCheck` 25 s guard (co-op AND a single human — the prep waits on a human's Ready, so it can never be left untimed; solo untimed) |
@@ -720,6 +723,15 @@ that per garrison with `garrisonHooks(garrison) → hook[]`, e.g. "<进入休整
 | `SERVER_PRICE` 购买价格 | `onPrice` (first) | the chess in the priced slot (`ctx.source.where === 'shop'`); SERVER_CHESS_PRICE `bb.price` is the discount off the tier price (至简 3 − 2 = 1, 红豆 2 − 1 = 1: both texts say 购买价格为1) |
 | `IN_BATTLE` | — | battle side (server/sim/content/garrisons.js `install`) |
 
+**每条 `effectKey` 都必须有 handler**：`effectsMeta.js _garrisons` 在 `registry.get('garrison:<key>')` 为空时
+`continue`，所以一条只有数据、没有实现的特质会**静默失去作用**（不报错、不写日志，界面上照样显示）——
+涤火杰西卡 `garrison_413`（`SERVER_ADD_BOND_BOARD_EQUIP_CHAR`）在 0.19.65 之前、
+极光 `garrison_415`（`SERVER_ADD_BOND_UPGRADE_LAYER`）在 0.19.66 之前都是这样 —— 两条都是 act3 那批
+`tools/act3-yg.mjs` 只落数据、没写实现引进来的。
+`test/content/garrisons_meta.test.js` 的「every SERVER_* effectKey of the data has a registered handler」
+就是守它的：加一条 `SERVER_*` 特质的数据时，必须同时在这里（或 `garrisons/battle.js` 的 `INSTALLERS`）补 handler，
+否则那条特质对玩家是**不存在**的。
+
 ```js
 // garrisons.js — "<获得时>获得等于当前调度中心等级的【炎】层数（无需激活盟约）"  (SERVER_ADD_BOND_METHOD, add_method shoplv)
 registry.garrison('SERVER_ADD_BOND_METHOD', {
@@ -924,6 +936,16 @@ Any `choice:` handler whose EffectRef reuses its own key must guard like this (o
   Ready, during onPrepEnd, or outside PREP (COMBAT, 联防, SETTLE, ROUND_START, 机变) → the end of the NEXT prep, so it
   is shown and usable first; `setReady(false)` makes what arrived while ready due at the current prep. The round
   start never wipes temp (DESIGN §6.2).
+* **Equipment bench (act3, 业主 2026-11-11)**: 装备**不再和干员共用**手牌区 —— 官方教程
+  `guide_auto_chess_mode_training_2_r1_buy` 指着 `key_auto_chess_hand_equip_tile` 说「这里是**装备专用**的整备区，
+  我们获得的所有装备都会首先放置在这里」，与指着 `key_auto_chess_hand_char_tile` 的「干员待命场地」是两块地方。
+  `PlayerState.itemBench` 是 5 个可见格，**占临时整备区原来那一行与那 5 格**（`GEO.ITEM_ROW = GEO.TEMP_ROW = 8`、
+  `GEO.ITEM_C0 = GEO.TEMP_C0 = 4`，业主 2026-11-12「临时整备区的位置在act3中变成了装备整备区的」→「右移4格」；
+  格数 `[ASSUMED]`，取教程高亮框宽度 425 / 88 ≈ 5，业主可改 `GEO.ITEM_SIZE`），`PlayerState.itemTemp` 是无界隐藏队列；`stow` 按 `piece.kind` 分流，`find(uid)` 报
+  `'itembench'` / `'itemtemp'`，`_fillItemBenchFromTemp` 在每次 recompute 把队列移进空格（干员手牌区同一条规则）。
+  装备的溢出**不拦 Ready**（`tempEmpty` 只算干员的 temp：装备队列没有 deadline 语义，它自己会流回可见格）。
+  `privateView.itemBench` / `itemTemp` 与 `prepFieldMeta` 的 `area: 'itembench'` 是客户端的读点；
+  `SharedItemPool.held` 与 `invariants.js` 把两块都算进持有量。
 * **Merge**: 3 normal copies (风丸 2) anywhere (board/hand/temp) → 1 elite (the incoming copy, then temp, hand, board
   copies are consumed). Where it goes (PRTS 卫戍协议/帮助 "发送1名【精锐】状态的该干员至手牌区（若消耗已部署至作战区的干员，
   则发送至作战区对应位置）", the user's playtest #6 follow-up): when a consumed copy stood on the board, onto that copy's
@@ -1150,15 +1172,20 @@ DELTA frame (`delta: true`: only the changed top-level keys, `gone: [...]` for t
 patch per changed row — `playerId` plus the changed fields, `gone: true` for a departed seat — and `fields` per changed
 entry: only what changed, a new entry whole, `gone: true` for one that left the list). Inside a row `null` means "the key
 is gone" (the client deletes it; a row `null` in a FULL frame materializes the same way, since every consumer reads such a
-field as unset). `serverNow` rides every frame and is not part of the diffed state. Reset points: the first frame, any
-membership change (join / leave / disconnect / reconnect / spectator: the ROOM shares one baseline, so the next frame is
-full for everybody), a broadcast the sockets did not all take, and the keepalive (every `PUBLIC_FULL_EVERY` = 32nd
-consecutive delta). A client that cannot merge (a delta with no baseline, a patch naming no seat) must not apply it
-half-way: it sends `g.publicFull`, which answers that client with a full frame. `MatchViews.publicView` still builds the
+field as unset). `serverNow` rides every frame and is not part of the diffed state. Every frame also carries a stream
+number `seq`, and a delta names the frame it patches in `base`; a client keeps the number of the frame its state came
+from, so a `base` that does not match means a frame was lost and the merge is refused on that very frame (a stale FULL
+frame is dropped the same way, never merged back over a newer baseline). There is no top-level whitelist: a key the
+baseline does not have yet rides the next delta whole. Reset points: the first frame, any membership change (join / leave
+/ disconnect / reconnect / spectator: the ROOM shares one baseline, so the next frame is full for everybody), a broadcast
+the sockets did not all take, and the keepalive (every `PUBLIC_FULL_EVERY` = 32nd consecutive delta). A client that
+cannot merge (a delta with no baseline, a patch naming no seat, a `base` it does not hold) must not apply it half-way: it
+sends `g.publicFull`, which answers that client with a full frame. `MatchViews.publicView` still builds the
 complete view (tests and tools call it directly); `server/viewsDelta.js` diffs two of them and
 `MatchMessaging._maybeSendPublic` decides full vs delta; the client's merge is `public/js/matchDelta.js`. The acceptance
 test is `test/match/public-delta.test.js` + `test/match/public-delta-match.test.js`: a real match's stream is replayed
-through the browser's own merge and compared field for field with the full frames, at 4 and at 40 seats.
+through the browser's own merge and compared field for field with the full frames, at 4 and at 40 seats. The stream
+numbers and the no-whitelist rule are pinned by `test/match/public-stream-seq.test.js`.
 
 This change bumps `PROTOCOL_VERSION` to **2** (`shared/constants.js`): a page that predates the merge would read a delta's
 `players` list as the whole roster (a visibly wrong player list, not merely a stale one). `hello` declares the number, the

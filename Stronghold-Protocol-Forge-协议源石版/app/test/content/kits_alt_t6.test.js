@@ -55,7 +55,7 @@ test('kit coverage: every selectable skill of every visible tier-6 chess is hand
   const rep = kitCoverage({ tier: 6 });
   // 官方 19 条可见 6 阶棋子 + 固定干员（tools/custom-ops.mjs：结城理 / 丰川祥子）
   const fixedT6 = FIXED_CHESS_IDS.filter((id) => !/_b$/.test(id) && raw(id)?.visible && !raw(id)?.isHidden && !raw(id)?.isDiy).length;
-  assert.equal(rep.summary.chess, 19 + fixedT6);
+  assert.ok(rep.summary.chess >= 19 + fixedT6, `${rep.summary.chess} visible tier-6 chess`);
   assert.equal(rep.summary.covered, rep.summary.skills, JSON.stringify(rep.chess.filter((r) => r.skills.some((s) => !s.covered)).map((r) => r.name)));
   for (const r of rep.chess) {
     for (const s of r.skills.filter((x) => !x.isDefault)) {

@@ -1,28 +1,36 @@
-// test/content/op_logos.test.js — the 自选 operator kit of 逻各斯 (char_4133_logos, 6★ 中坚术师; kit
-// server/sim/content/kits/ops/op-logos.js), fielded the production way (a DIY slot + its `diy` pick, simdata getDiy) in
-// every form: tiers 5 / 6, normal (E2 Lv1, skill rank 4, no module) and elite (E2 Lv60, rank 7) with no module, CCR-Δ
-// “来自河谷的笔盒” or CCR-Y “《语义范式百科》” at stage 1 (tier 5) / 3 (tier 6). Every number is read back from
-// data/backups.json (the form of that slot status); the fidelity checklist of kits/README.md item by item.
+// test/content/op_logos.test.js — the operator kit of 逻各斯 (char_4133_logos, 6★ 中坚术师; kit
+// server/sim/content/kits/ops/op-logos.js), fielded the production way through his own shop chess rows
+// (chess_char_6_81_a / _b, tools/act3-bonds.mjs 的 ACT3_ALIGN_NEW_CHESS, 转发 kit chess_char_6_81-logos.js)。
+//
+// Route note (2026-11-14，业主「把逻各斯、黍按 act3 的加入」): 逻各斯 现在是**店铺棋子** —— build-data 的 legal6 把每个
+// 有 charShopChessDatas 行的 6★ 挡在 `diy.ownedPool` 之外，所以 data/backups.json 不再有 `units[ID]`，原来的
+// 「自选槽 + diy pick」路线（simdata getDiy）已经不成立。与 op_heyak.test.js 同一条改法：
+//   普通行 chess_char_6_81_a = E2 Lv1 / 技能 4 级 / equipLevel 0（无模组）；
+//   精锐行 chess_char_6_81_b = E2 Lv60 / 7 级 / equipLevel **3** ⇒ 模组数据只有**第 3 阶**，且行上写着 `modules`。
+// 官方 act3 把他放在 6 阶（chess_char_6_08_a，chessLevel 6），所以「tier 5 / tier 6 两种槽位」这一层消失了。
+// 逐项对 kits/README.md 的保真清单。
 // Run: node --test test/content/op_logos.test.js
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { makeBattle, enemyRec, checkInvariants } from '../helpers/battleHarness.js';
-import { KITTED_CHARS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
-import { diyPool, validateDiyPicks } from '../../shared/diy.js';
+import { KITTED_CHARS, FORWARDED_KITS, OPERATOR_KITS, KITS } from '../../server/sim/content/kits/index.js';
+import { diyPool } from '../../shared/diy.js';
 
 const load = (f) => JSON.parse(readFileSync(new URL(`../../data/${f}.json`, import.meta.url), 'utf8'));
 const CHESS = load('chess');
 const BACKUPS = load('backups');
 const LOGOS = 'char_4133_logos';
-const FORMS = BACKUPS.units[LOGOS].forms;
-const SLOT = { 5: 'chess_char_5_diy1_a', 6: 'chess_char_6_diy1_a' };
+const A = 'chess_char_6_81_a', B = 'chess_char_6_81_b';   // his shop rows: normal / elite
 const CCRD = 'uniequip_002_logos', CCRY = 'uniequip_003_logos';
 const S1 = 'skchr_logos_1', S2 = 'skchr_logos_2', S3 = 'skchr_logos_3';
-const formOf = (tier, elite) => FORMS[elite ? (tier === 5 ? '2/60/7/1' : '2/60/7/3') : '2/1/4/0'];
+/** The shop row of a form: `_a` normal (E2 Lv1 rank 4, no module) / `_b` elite (E2 Lv60 rank 7, equipLevel 3). */
+const rowOf = (tier, elite) => CHESS[elite ? B : A];
+/** The row as the old "form" (it carries stats / talents / modules of that status). */
+const formOf = (tier, elite) => ({ ...rowOf(tier, elite), stats: rowOf(tier, elite).statsBase ?? rowOf(tier, elite).stats });
 const skillOf = (tier, elite, id) => formOf(tier, elite).skills.find((s) => s.skillId === id);
-const modOf = (tier, mod) => (mod ? formOf(tier, true).modules.find((m) => m.uniEquipId === mod) : null);
+const modOf = (tier, mod) => (mod ? (CHESS[B].modules ?? []).find((m) => m.uniEquipId === mod) : null);
 /** The talent bb of a form with a module's changes (stage 2+ rewrites 语汇演化). */
 const talentOf = (tier, elite, mod, i) => {
   const m = elite ? modOf(tier, mod) : null;
@@ -35,7 +43,7 @@ const ENEMIES = {
   enemy_boss: dummy('enemy_boss', { rank: 'BOSS' }), enemy_low: dummy('enemy_low', { hp: 300 }),
   enemy_gun: dummy('enemy_gun', { atk: 100, range: 3, bat: 1, applyWay: 'RANGED' }),
 };
-const FORMS_ALL = [[5, false, null], [6, false, null], ...[5, 6].flatMap((t) => [null, CCRD, CCRY].map((m) => [t, true, m]))];
+const FORMS_ALL = [[6, false, null], [6, true, null], ...[CCRD, CCRY].map((m) => [6, true, m])];
 const label = ([tier, elite, mod]) => `T${tier} ${elite ? 'elite' : 'normal'} ${mod ?? 'none'}`;
 
 /** A battle with 逻各斯 as uid 1 at (row, col) facing RIGHT. */
@@ -43,7 +51,7 @@ function field({ tier = 5, elite = false, mod = null, skill = 0, row = 10, col =
   const h = makeBattle({
     defs: { enemies: ENEMIES }, timeLimit: 900, autoFinish: false, seed, setup,
     flags: { dpPerSec: 0 }, hooks: ['damaged', 'skillStart', 'skillEnd', 'statusApplied', 'attack', 'elementBurst'], captureNoisy: true,
-    units: [{ uid: 1, diy: { slot: SLOT[tier], charId: LOGOS, skillIndex: skill, uniEquipId: mod }, elite, row, col }, ...others],
+    units: [{ uid: 1, chessId: elite ? B : A, skillIndex: skill, ...(elite ? { moduleId: mod ?? 'none' } : {}), row, col }, ...others],
   });
   h.step();
   return { h, u: h.unit(1) };
@@ -57,34 +65,39 @@ function done(h) {
 /** Start the skill now (SP filled, no enemy needed). */
 function cast(u) { u.skill.gainSp(999); assert.ok(u.skill.activate('test')); }
 
-test('逻各斯 in every 自选 form: his operator kit (all three skills authored), stats + module attributes, 3-1 range, ranged arts that hits air units, targetable by ground enemies, 空 bond, no 特质', () => {
+test('逻各斯 in every shop-row form: his operator kit (all three skills authored), stats + module attributes, 3-1 range, ranged arts that hits air units, targetable by ground enemies, 奥术 + 远见, the act3 特质', () => {
   assert.equal(OPERATOR_KITS[LOGOS], KITS[LOGOS]);
   for (const f of FORMS_ALL) {
     const [tier, elite, mod] = f;
     for (const skill of [0, 1, 2]) {
       const { h, u } = field({ tier, elite, mod, skill });
       const form = formOf(tier, elite), m = elite ? modOf(tier, mod) : null;
-      assert.deepEqual([u.def.charId, u.def.diyFor, u.skill.id, !!u.kit.generic, u.kit.skillSource], [LOGOS, SLOT[tier], form.skills[skill].skillId, false, 'skills'], label(f));
+      assert.deepEqual([u.def.charId, u.skill.id, !!u.kit.generic, u.kit.skillSource], [LOGOS, form.skills[skill].skillId, false, 'skills'], label(f));
       assert.deepEqual([u.base.maxHp, u.base.atk, u.base.def, u.base.res], [form.stats.maxHp + (m?.attr.maxHp ?? 0), form.stats.atk + (m?.attr.atk ?? 0), form.stats.def, form.stats.res + (m?.attr.res ?? 0)], `${label(f)}: stats`);
       assert.deepEqual([u.s.blockCnt, u.profile.attack, u.profile.dmgType, u.profile.canHitFly, u.base.bat], [1, 'ranged', 'arts', true, 1.6], `${label(f)}: 中坚术师`);
       assert.deepEqual(u.liveRangeGrid, form.rangeGrid, `${label(f)}: 3-1`);
-      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds], [['emptyShip'], []], `${label(f)}: bonds / 特质`);
+      assert.deepEqual([u.def.bonds, u.def.raw.garrisonIds], [['arcaneShip', 'visiShip'],
+        (elite ? ['garrison_364_b', 'garrison_373_b', 'garrison_375_b'] : ['garrison_364_a', 'garrison_373_a', 'garrison_375_a'])], `${label(f)}: bonds / 特质`);
       assert.ok(!u.s.flags.liftoff && !u.s.flags.camou && !u.s.flags.stealth, `${label(f)}: ground enemies target him`);
       done(h);
     }
   }
-  // the numbers of the forms (zh_CN, full potential): E2 Lv1 1297 / 583, E2 Lv60 1540 / 659; CCR-Δ +100 / +36 → +170 / +67 HP / ATK,
-  // CCR-Y +35 / +5 → +60 / +5 ATK / RES
-  assert.deepEqual([FORMS['2/1/4/0'].stats.maxHp, FORMS['2/1/4/0'].stats.atk, FORMS['2/60/7/1'].stats.maxHp, FORMS['2/60/7/1'].stats.atk], [1297, 583, 1540, 659]);
-  assert.deepEqual([modOf(5, CCRD).attr, modOf(6, CCRD).attr, modOf(5, CCRY).attr, modOf(6, CCRY).attr], [{ maxHp: 100, atk: 36 }, { maxHp: 170, atk: 67 }, { atk: 35, res: 5 }, { atk: 60, res: 5 }]);
+  // the numbers of the two shop rows (zh_CN, full potential): 普通行 E2 Lv1 1297 / 583，精锐行 E2 Lv60 1540 / 659；
+  // 精锐行 equipLevel 3 ⇒ CCR-Δ 第 3 阶 +170 / +67 HP / ATK、CCR-Y 第 3 阶 +60 / +5 ATK / RES（第 1 阶在店铺行上不存在）
+  assert.deepEqual([formOf(6, false).stats.maxHp, formOf(6, false).stats.atk, formOf(6, true).stats.maxHp, formOf(6, true).stats.atk], [1297, 583, 1540, 659]);
+  assert.deepEqual([modOf(6, CCRD).attr, modOf(6, CCRY).attr], [{ maxHp: 170, atk: 67 }, { atk: 60, res: 5 }]);
+  assert.deepEqual([modOf(6, CCRD).level, modOf(6, CCRY).level], [3, 3], 'the elite row carries stage 3');
 });
 
-test('a 自选 pick: 逻各斯 is offered at tiers 5 and 6 (he has a kit) and a roster with him passes validateDiyPicks', () => {
+test('a shop chess: 逻各斯 has no 自选 pick any more (his charShopChessDatas row keeps him out of diy.ownedPool), his rows are act3\'s (tier 6, 奥术 + 远见) and the forwarding kit keeps his implementation', () => {
   const data = { chess: CHESS, backups: BACKUPS };
-  assert.ok(KITTED_CHARS.includes(LOGOS));
-  for (const t of [5, 6]) assert.ok(diyPool(t, { data, kitted: KITTED_CHARS }).includes(LOGOS), `tier ${t}`);
-  assert.deepEqual(validateDiyPicks({ [SLOT[6]]: { charId: LOGOS, skillIndex: 2, uniEquipId: CCRY } }, { data, kitted: KITTED_CHARS }),
-    { ok: true, picks: { [SLOT[6]]: { charId: LOGOS, skillIndex: 2, uniEquipId: CCRY } } });
+  for (const t of [5, 6]) assert.ok(!diyPool(t, { data, kitted: KITTED_CHARS }).includes(LOGOS), `tier ${t}`);
+  assert.deepEqual([CHESS[A].tier, CHESS[A].bonds, CHESS[A].chessType], [6, ['arcaneShip', 'visiShip'], 'PRESET']);
+  // the forwarding kit file: the row is its own baseId, so kitKeyOf cannot fall back to the charId key
+  assert.equal(typeof FORWARDED_KITS[LOGOS], 'function', 'the charId key still has a kit (the forwarded file)');
+  assert.equal(typeof KITS[A], 'function', 'the chess id resolves a kit, not the generic fallback');
+  // 精锐行没有自己的 kit 键：kitKeyOf 先查 baseId（_a），所以 _b 落在同一份实现上 —— 与其它店铺棋子一致。
+  assert.equal(CHESS[B].baseId, A, 'the elite row resolves through its base row');
 });
 
 test('S1 殁亡 (AUTO, data DEFAULT): 74 / 68 SP from 0, cast as he is about to attack an enemy of his 3-1; then for good the 3-3 range and ATK +40 % / +70 %', () => {
@@ -297,7 +310,9 @@ test('T1 语汇演化: 40 % per attacked target for an extra 65 % ATK arts hit o
   // the module texts
   assert.match(modOf(6, CCRD).talentChanges.find((t) => t.talentIndex === 0).desc, /60%几率.*凋亡损伤爆发期间则同时造成相当于攻击力60%的元素伤害/);
   assert.match(modOf(6, CCRY).talentChanges.find((t) => t.talentIndex === 0).desc, /两个随机目标造成相当于攻击力70%/);
-  assert.equal(modOf(5, CCRD).talentChanges.find((t) => t.talentIndex === 0), undefined, 'stage 1: the talent unchanged');
+  // 店铺行只有 equipLevel 3 与 0 两种（普通行无模组），所以「第 1 阶不改天赋」这一层在数据里没有对应行 ——
+  // 改成断言普通行**没有** modules（无模组形态），这样 stage 3 的改写就落在精锐行上。
+  assert.equal(formOf(6, false).modules, undefined, 'the normal row carries no module');
 });
 
 test('T1 语汇演化 also follows 殁亡\'s follow-up hit (备注 "可触发第一天赋") and works while he is disarmed', () => {

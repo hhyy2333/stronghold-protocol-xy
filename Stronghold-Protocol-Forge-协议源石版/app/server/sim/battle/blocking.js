@@ -31,18 +31,40 @@ export class BattleBlocking {
     const w = e.blockWeight ?? 1;
     let u = null, bd = Infinity;
     const fly = e.isFlying;
+    // body-mobile 单位（官方盟约召唤物，battle/bodies.js）不在 _occ 里，但按同一条接触规则与附近的干员一起比距离：
+    // 「最近者得」的判据不变，只是候选集多了它们（它们的中心是实时坐标，不是格心）。
+    if (this._bodies && this._bodies.length) {
+      for (const o of this._bodies) {
+        if (!o.alive || !o.deployed || o.hidden || !this._blockerFor(o, e, w)) continue;
+        const d2 = (e.x - o.x) * (e.x - o.x) + (e.y - o.y) * (e.y - o.y);
+        const r2 = o.kind === 'device' ? BLOCK_RADIUS_SQ.device : fly ? BLOCK_RADIUS_SQ.fly : BLOCK_RADIUS_SQ.ground;
+        if (d2 < r2 && d2 < bd) { u = o; bd = d2; }
+      }
+    }
     for (let r = r0 - 1; r <= r0 + 1; r++) {
       if (r < 0 || r >= ROWS) continue;
       for (let c = c0 - 1; c <= c0 + 1; c++) {
         // a diagonal neighbour's centre is ≥ √0.5 away: out of reach of the ground (and device) radius
         if (c < 0 || c >= COLS || (!fly && r !== r0 && c !== c0)) continue;
         const o = this._occ[r * COLS + c];
-        if (!o || !this._blockerFor(o, e, w)) continue;
+        // 追击型召唤物（莱塔尼亚）不写 _occ，由下面那段按坐标扫
+        if (!o || o.mem?.lethaniaPursuit || !this._blockerFor(o, e, w)) continue;
         const d2 = (e.x - c) * (e.x - c) + (e.y - r) * (e.y - r);
         const k = fly ? 1 + (o.s.blockRadiusScale || 0) : 1;
         const r2 = o.kind === 'device' ? BLOCK_RADIUS_SQ.device : fly ? BLOCK_RADIUS_SQ.fly * k * k : BLOCK_RADIUS_SQ.ground;
         if (d2 < r2 && d2 < bd) { u = o; bd = d2; }
       }
+    }
+    // 莱塔尼亚召唤物是连续实体，不占 `_occ`：按实时坐标扫，好让多个召唤物同格时谁都能挡人。
+    // 只在「这一场确实出现过追击型召唤物」时才扫（`_lethaniaPursuers`，由 spawnToken 置位），
+    // 否则每个敌人每个 tick 都要白扫一遍 allyUnits。
+    if (this._lethaniaPursuers) for (const o of this.allyUnits) {
+      if (!o.mem?.lethaniaPursuit || o.kind !== 'token' || !o.alive || !o.deployed) continue;
+      if (!this._blockerFor(o, e, w, fly)) continue;
+      const d2 = (e.x - o.x) * (e.x - o.x) + (e.y - o.y) * (e.y - o.y);
+      const k = fly ? 1 + (o.s.blockRadiusScale || 0) : 1;
+      const r2 = fly ? BLOCK_RADIUS_SQ.fly * k * k : BLOCK_RADIUS_SQ.ground;
+      if (d2 < r2 && d2 < bd) { u = o; bd = d2; }
     }
     if (!u) return false;
     e.blockedBy = u;

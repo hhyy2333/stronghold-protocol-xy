@@ -74,12 +74,34 @@ export function validateReferences(f, { officialOwnedSkills = true } = {}) {
           if (officialOwnedSkills && f.skills.length !== 3) err(`DIY slot ${rec.chessId}: owned pick ${p} has ${f.skills.length} skills at ${statusKey(rec.status)}`);
           const ids = Object.keys(u.moduleNames).filter((m) => u.moduleNames[m].typeName !== 'ORIGINAL');
           if (rec.status.equipLevel > 0 && JSON.stringify(f.modules.map((m) => m.uniEquipId)) !== JSON.stringify(ids)) err(`DIY slot ${rec.chessId}: owned pick ${p} modules ${f.modules.map((m) => m.uniEquipId)} ≠ ${ids}`);
-          for (const t of f.tokens) if (!backups.tokens?.[t]?.variants?.[`${p}@${statusKey(rec.status)}`]) err(`DIY pick ${p}@${statusKey(rec.status)}: summon ${t} has no variant in backups.json tokens`);
+          // 自选形态的召唤物变体可以在**两处之一**：
+          //   * `backups.tokens`（这名干员只经自选位上場时，召唤物只登记在这里），或
+          //   * `tokens.json`（它同时有一行可见 chess —— 本季新增的干员就是这样：召唤物由 buildTokens 按 chess 登记，
+          //     同一 id 不能再出现在 backups.tokens，见下面那条重复判据）。
+          // 判据因此是「两处都没有」才算错 —— 只查 backups.tokens 会把「同时是棋盘棋子」的干员判红。
+          for (const t of f.tokens) {
+            const key = `${p}@${statusKey(rec.status)}`;
+            const inBackups = !!backups.tokens?.[t]?.variants?.[key];
+            const inTokens = !!tokens?.[t]?.variants?.[key];
+            if (!inBackups && !inTokens) err(`DIY pick ${key}: summon ${t} has no variant in backups.json or tokens.json`);
+          }
         }
       }
     }
     for (const [id, o] of Object.entries(backups.diy.operators)) for (const b of o.bonds) if (!bonds[b]) err(`DIY pick ${id}: bond ${b} missing`);
-    for (const id of Object.keys(backups.tokens || {})) if (tokens[id]) err(`backups.json token ${id} is also a tokens.json record`);
+    // 同一个召唤物可以**同时**出现在 backups.tokens 与 tokens.json：前者服务自选形态（按 `charId@status` 查变体，
+    // server/match/player/diy.js diyGameData），后者服务棋盘棋子（按 chessId 查）。本季新增的干员两样都是，
+    // 于是同一个 id 天然落在两处。
+    // 判据因此不是「不许重复」，而是「重复的两份必须是同一份数据」：backups.tokens 的每个变体都要能在
+    // tokens.json 的同名 token 下按同一个 key 查到（buildTokens 会把它们并进去）。真出现分叉才是错误。
+    for (const [id, rec] of Object.entries(backups.tokens || {})) {
+      if (!tokens[id]) continue;
+      for (const [key, v] of Object.entries(rec.variants || {})) {
+        const mirror = tokens[id].variants?.[key];
+        if (!mirror) { err(`backups.json token ${id}@${key}: not mirrored in tokens.json variants`); continue; }
+        if (v.stats && mirror.stats && JSON.stringify(v.stats) !== JSON.stringify(mirror.stats)) err(`backups.json token ${id}@${key}: stats differ from tokens.json`);
+      }
+    }
   }
   for (const b of Object.values(bonds)) {
     for (const m of b.members) if (!chess[m]) err(`bond ${b.bondId}: member ${m} missing`);

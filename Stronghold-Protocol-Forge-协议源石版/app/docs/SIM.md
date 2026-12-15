@@ -965,6 +965,7 @@ deviation and must say so in its header.
 | `spawnToken(ownerUnit | playerId, tokenId, row, col, { def, stats, hp, duration, untargetable, dir, kit, force, anySource })` | field tiles; def from data/tokens.json `variants[ownerChessId]` for the owner unit's selected skill / module (`tokenDef`); `dir` defaults to the owner unit's (else the player's: RIGHT, mirrored side LEFT; a legacy `facing` ±1 is still read); returns the token or null (tile busy; or the owner runs a **non-default** skill that does not produce the token — `producesToken` — unless `anySource`: kit install hooks written for the default skill run under every skill). `spawnDevice(key, row, col, { …, dir })` likewise |
 | `tokenDef(tokenId, ownerUnit | chessId)`, `producesToken(ownerUnit, tokenId)` | the token def a summon of that owner gets — `getToken(id, owner.defId, owner.def.loadout)`, exact even when two players of one field give the same chess different loadouts (prefer it over an id-only `battle.data.getToken(id, unit.defId)` for summon stats / blackboards); whether the owner's loadout makes the token (DATA.md §14 `sources` has 'skill' or 'talent'; true when the data does not tell: no own variant, player-owned summons) |
 | `spawnEnemy(enemyKey, { routeIndex, route, pos, mods, tag, sourcePlayerId, ownerPlayerId, bounty, countInTotal, inTotal, def })` | returns the enemy, or null past `MAX_ALIVE_ENEMIES`; `def` = inline record (enemies.json shape or normalised) for keys missing from data. A runtime spawn is never `inTotal` (§1.3 — the HUD capsule's own set) unless content passes `inTotal: true` explicitly |
+| `spawnBody(ownerUnit | playerId, tokenId, row, col, { def, kit, dir })`, `registerBody(u)`, `bodyMove(u, x, y)`, `bodyBlock(u)`, `bodyRelease(u)`, `bodies()` | **不带部署位的身体**（battle/bodies.js）：官方 act3 盟约召唤物（【莱塔尼亚】小节 / 乐部）的出场与走位通道。它**不写 `_occ`**，可以和任何单位同格；阻挡按实时坐标走 `_checkBlock` / `bodyBlock`（同一条 `BLOCK_RADIUS_SQ.ground`，`_checkBlock` 把 `_bodies` 与 `_occ` 放在一起比距离），被挡的敌人照常记 `blockedBy` / `blocking`（索敌、容量释放、隐匿开关全部复用）；`bodyRelease` 在离场时注销并放掉被挡的敌人。判据 `unit.bodyMobile` |
 | `spawnDevice(key, row, col, { hp, obstacle, blockCnt, name, def, res, atk, bat, aspd })`, `setObstacle(r, c, on)` | obstacles re-path enemies; spawnDevice returns null outside the rect, on a living unit or on a knocked-out operator's tile |
 | `isReservedTile(r, c)` | true when a living unit stands there or it is the rest tile (`restTile`) of an ally piece that has not deployed yet / waits to redeploy — the tile a knocked-out operator lies on, else the home tile — every automatic picker (the 突袭 landing tile, tactical points, summon / device tiles) must skip these (`findTacticalPoint` does) |
 | `downOn(r, c, except?)`, `restTile(u)` | the down operator (`isDown`: knocked out or forced out) lying on a tile (no ally deploys / moves there: `_deploy`, `spawnDevice`, `relocate`); the tile a withdrawn ally comes back on — its `body` tile when down, else its home (§1) |
@@ -1014,7 +1015,12 @@ flag alters movement or 失衡.
   ends it) recover nothing, so a cost-N skill fires every **N+1** attacks (AK). Charges (`maxChargeTime > 1`):
   SP fills to cost → +1 charge (SP restarts) until charges are full (then SP stays full). SP within 1e-9 of the cost is
   the cost (`gainSp`, `_normalize`; a tiny negative remainder is 0): the float sum of the 1/30-SP time gains can stop
-  2.5e-14 short of it — a 10-SP skill at 1 SP/s took 301 ticks, now 300 (PR #402, 0.2.2).
+  2.5e-14 short of it — a 10-SP skill at 1 SP/s took 301 ticks, now 300 (PR #402, 0.2.2). **The effective cost never drops
+  below 1** for a skill that costs SP (`skill.spCost` = floor(base × `spCostMul` + the unit's `spCostFlat`)): content cuts
+  the cost (绝技 ×0.7, 炎, 协议源石, the hextech `spCostFlat` cards, 可靠怀表) and at a cost of 0 or less nothing charged —
+  `gainSp` returned before adding SP — so a skill reduced to 0 could not be cast for the rest of the battle (the owner's
+  rule of 2026-11-12: "干员技力消耗最少为1"). A skill authored `spCost: 0` in its own data stays free — one charge per
+  deployment, the deploy-timed duration skills — because the floor applies only to a skill with a positive base cost.
 - Triggers (`skill.trigger.rule` in data — the official 技能策略, PRTS 卫戍协议/帮助 §作战阶段 技能操作, resolved by
   `tools/build-data.mjs resolveTrigger`: charId rows by skill index; the class rows (重装 / 执旗手 / 战术家 / 吟游者 / 解放者 /
   阵法术师) for **every MANUAL skill** of the class; SKILL_RANGE for a MANUAL skill with a 技能范围 of its own; ACTIVE_RANGE
@@ -1050,8 +1056,9 @@ flag alters movement or 失衡.
   the cast replaces that attack with a heal (塞雷娅 / 黍 S1, ≤ half HP). The check follows cooldown decrement
   and control/disarm checks, preserving the same cadence with or without enemies; a cast whose ally condition fails before that attack is withdrawn, its charge returned;
   `TAKE_DAMAGE` — ready and just hit (重装: "不受技能范围影响，受到伤害时释放技能"; in the data every MANUAL 重装 skill but
-  the six of DESIGN §21.29 — 深巡 / 雷蛇 S2, 号角 S2 / S3, 灰毫 S1 / S2 — which are `DEFAULT`, a deliberate deviation (深巡
-  S2 then `ACTIVE_RANGE` on its 3-2), and 余 S2 厚礼上宾, `SKILL_RANGE` on its own x-1 since DESIGN §22.10);
+  the eight of DESIGN §21.29 — 深巡 / 雷蛇 S2, 号角 S2 / S3, 灰毫 S1 / S2, 黍 S2 and 暴躁铁皮 S1 (2026-11-20) — which are
+  `DEFAULT`, a deliberate deviation (深巡 S2 then `ACTIVE_RANGE` on its 3-2), and 余 S2 厚礼上宾, `SKILL_RANGE` on its own
+  x-1 since DESIGN §22.10);
   `SP_FULL` (`ALWAYS`) — immediately;
   `CUSTOM_RANGE` — an enemy inside `trigger.customRangeGrid` (rotated by the unit direction like every grid); `SEARCH` — an
   enemy inside the INITIAL range, checked every tick (no attack needed: "不受基础策略影响，在初始攻击范围内存在敌人时释放技能");
@@ -1095,7 +1102,7 @@ flag alters movement or 失衡.
   free heals).
 - Runtime helpers on `unit.skill`: `activate(reason, {free})`, `end(reason)`, `stop()`, `addAmmo(n)`, `extend(s)`,
   `addCharge(n)`, `gainSp(n, reason)`, `addTriggerRange(fn, { attackOnly?: boolean })`, `setTrigger(rule, grid)` (a kit's own rule change mid-battle —
-  薇薇安娜 S3's ACTIVE_RANGE on 3-2 after its first cast; 0.2.0); fields `sp, spCost (= floor(base×spCostMul + spCostFlat)), spCostMul, charges,
+  薇薇安娜 S3's ACTIVE_RANGE on 3-2 after its first cast; 0.2.0); fields `sp, spCost (= floor(base×spCostMul + spCostFlat), floored at 1 unless the data authored it 0), spCostMul, charges,
   maxCharges, active, timeLeft, ammoLeft, ammoMax, activations, kind, rule, bb` (`ammoMax`: the most bullets the running ammo skill
   has held — set at activation, raised by skillStart additions and `addAmmo` above it; 0 when inactive).
 
@@ -1587,9 +1594,9 @@ prints a per-unit damage/DPS/kills/heal table (+ ASCII frames: letters = operato
 `^` = flyers, `■` = crates). `--wave <template>`, `--seed`, `--content generic`, `--hpMul/--atkMul/--speedMul`,
 `--time`, `--bossHp`, `--json`, `--events`, or a scenario JSON file (see the file header).
 
-Golden results (`tools/golden.mjs`, `test/golden/README.md`): a fixed corpus of seeded battles — every chess record ×
+Golden results (`tools/golden.mjs`, whose header carries the rules): a fixed corpus of seeded battles — every chess record ×
 skill × module, every bond at its threshold and at 999 layers, every leader field, 联防 — and bot-only matches,
-reduced to digests in `test/golden/*.json`; `test/golden.test.js` fails, naming the scenario and the field, when a
+reduced to digests in the `*.json` files under that directory (the corpus itself is not part of this checkout — `docs/history/0.3.3.md` §40.5); `test/golden.test.js` fails, naming the scenario and the field, when a
 digest moves. A refactor must leave them unchanged; `npm run golden:update` records an intended gameplay change.
 
 ## 12. Data notes (simdata.js)

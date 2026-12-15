@@ -11,7 +11,7 @@
 // Installed on Match.prototype by server/match/Match.js (a method container: never instantiated; `this` is the match).
 
 import { PHASE, ERR } from '../../../shared/constants.js';
-import { rollOffers, pickEnemyRarity, pickEnemyHex } from '../../../shared/hextech.js';
+import { rollOffers, pickEnemyRarity, pickEnemyHex, HEX_MAX_OFFER } from '../../../shared/hextech.js';
 import { protocolLevelExtraHexesAt } from '../../../shared/protocolLevels.js';
 import { applyHex, hexIdsOf, hexPoolFor, hexDrawWeight, resolveMirrorCopies } from '../hextech.js';
 import { OK, fail, DELAYS } from './common.js';
@@ -28,6 +28,13 @@ const HEX_EXTRA_PICK_KEY = 'band_hex_extra_pick_r1';
  * the player's own pool. See `applyBandRoundHexes`.
  */
 const BAND_HEX_GRANT_ROUNDS_KEY = 'band_hex_grant_rounds';
+/**
+ * 普瑞赛斯 (业主 2026-11-16「增加策略普瑞赛斯：选择协议源石时变成5选1」). The buff's `bb.count` is how many options the
+ * strategy's owner is dealt in EVERY 协议源石 draft of the match, instead of `data/hextech.json format.offer` (3). It is
+ * a per-player widening of the same offer — the pool, the rarity weights, the rerolls and the enemy's own card are
+ * untouched, and a seat without the strategy keeps drawing three (see `_hexOfferFor`).
+ */
+const BAND_HEX_OFFER_COUNT_KEY = 'band_hex_offer_count';
 
 export class MatchHexDraft {
   /** Enter the draft for this round (called from MatchPhases.afterRoundStart). */
@@ -44,7 +51,8 @@ export class MatchHexDraft {
     // afterHexDraft — a same-round 机变 must run even when 海克斯 cannot (test/match/harness.js withoutHextech).
     if (!alive.length || !pool.length) { this.afterHexDraft(); return; }
     this.phase = PHASE.HEX_DRAFT;
-    const offer = gd.hexOfferCount();
+    // 普瑞赛斯 (业主 2026-11-16): the number of options is PER PLAYER — `_hexOfferFor` is the data default unless the
+    // seat's own strategy widens it (5 选 1). Read once per seat below, like every other per-player narrowing.
     const weights = gd.hexWeights();
     /** @type {Record<string, string[]>} */
     const offers = {};
@@ -55,7 +63,7 @@ export class MatchHexDraft {
       // the SAME per-player predicate, so 刷新 / 换牌 / 二次抽取 / 无私奉献 cannot绕开 it. It only re-weighs cards
       // inside the rarity `weights` already picked, and 1 for every card without a `drawBoost`.
       offers[ps.playerId] = rollOffers(this.rngHex, {
-        pool: poolFor(ps), owned: hexIdsOf(ps), weights, count: offer, weightOf: (h) => hexDrawWeight(ps, h),
+        pool: poolFor(ps), owned: hexIdsOf(ps), weights, count: this._hexOfferFor(ps), weightOf: (h) => hexDrawWeight(ps, h),
       });
       rerolls[ps.playerId] = gd.hexRerolls();
     }
@@ -86,6 +94,30 @@ export class MatchHexDraft {
     }
     for (const ps of alive) if (ps.botControlled) this.scheduleHexBot(ps);
     this.markPublic();
+  }
+
+  /**
+   * How many 协议源石 options THIS player is dealt in this draft — `data/hextech.json format.offer` (3) unless the
+   * seat's strategy widens it.
+   *
+   * 普瑞赛斯 (业主 2026-11-16「增加策略普瑞赛斯：选择协议源石时变成5选1」): the `band_hex_offer_count { count }` buff on the
+   * player's band makes every draft of the match a 五选一 for that seat. The number is clamped into
+   * `[1, HEX_MAX_OFFER]` — the wire schema bounds `g.hex { idx }` by `HEX_MAX_OFFER` (shared/hextech.js), so a data
+   * set asking for more than the schema can address would leave the extra cards unclickable; the floor keeps a
+   * malformed buff from dealing nothing.
+   * @param {any} ps @returns {number}
+   */
+  _hexOfferFor(ps) {
+    const base = this.gd.hexOfferCount();
+    const bandId = ps && typeof ps.bandId === 'string' ? ps.bandId : null;
+    const band = bandId && this.gd && typeof this.gd.band === 'function' ? this.gd.band(bandId) : null;
+    for (const b of (band && Array.isArray(band.buffs) ? band.buffs : [])) {
+      if (!b || b.key !== BAND_HEX_OFFER_COUNT_KEY) continue;
+      const n = Number(b.bb && b.bb.count);
+      if (!Number.isFinite(n) || n <= 0) continue;
+      return Math.max(1, Math.min(HEX_MAX_OFFER, Math.trunc(n)));
+    }
+    return base;
   }
 
   /**
@@ -234,7 +266,7 @@ export class MatchHexDraft {
       // 就永远卡在 HEX_DRAFT（fuzz seed 27 实测：R7 专属池只剩 1 张且正在 offer 里，整批刷新后 offer = []，无 deadline）。
       // 抽不出新的一批就保留原来那一批；单张刷新早就是这个口径（`|| next[idx]`）。
       const next = rollOffers(this.rngHex, {
-        pool, owned: [...hexIdsOf(ps), ...offered], weights, count: gd.hexOfferCount(), weightOf: (h) => hexDrawWeight(ps, h),
+        pool, owned: [...hexIdsOf(ps), ...offered], weights, count: this._hexOfferFor(ps), weightOf: (h) => hexDrawWeight(ps, h),
       });
       if (next.length) this.hex.offers[ps.playerId] = next;
     }
@@ -278,7 +310,7 @@ export class MatchHexDraft {
       const pool = this._hexPoolFor(ps);
       const weights = this.gd.hexWeights();
       s.offers[ps.playerId] = rollOffers(this.rngHex, {
-        pool, owned: [...hexIdsOf(ps), ...offer], weights, count: this.gd.hexOfferCount(),
+        pool, owned: [...hexIdsOf(ps), ...offer], weights, count: this._hexOfferFor(ps),
         weightOf: (h) => hexDrawWeight(ps, h),
       });
       // the re-dealt batch gets its own per-card reroll budget, like the first one

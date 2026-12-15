@@ -3,6 +3,9 @@
 // units of data/backups.json are planned from research 07's URL patterns (avatar, portrait — E2 too —, battle Spine
 // Front / Back, every skill icon), their summons as tokens, and every module's type icon as manifest `modules`; the
 // committed data/assets.json lists them (checked against public/assets when present); --add-only never rewrites a file.
+// dataExtras also names every `charId` of data/chess.json (owner's report of 2026-11-11: the newer chess' operators had
+// no art at all, because only a backups.json `units` row reached patternOperator) — `extraOperators` is therefore the
+// union of the 自选 picks and the chess operators, and the 自选 part is asserted on its own below.
 // Run: node --test test/assets-diy.test.js
 
 import { test } from 'node:test';
@@ -22,9 +25,14 @@ const CHESS = load('chess');
 const YUAN = 'https://raw.githubusercontent.com/yuanyan3060/ArknightsGameResource/main/';
 const FEXLI = 'https://raw.githubusercontent.com/fexli/ArknightsResource/main/';
 
-test('dataExtras: every backups.json unit (skills by index, once), the 自选 summons, the type icon of every module of chess.json and backups.json', () => {
+test('dataExtras: every backups.json unit (skills by index, once), every chess.json operator, the 自选 summons, the type icon of every module of chess.json and backups.json', () => {
   const x = dataExtras(BACKUPS, CHESS);
-  assert.deepEqual(Object.keys(x.extraOperators), Object.keys(BACKUPS.units));
+  // every 自选 pick, and every operator a chess record names (plan.mjs plans them from 07's URL patterns when research
+  // 07 lacks them — a new chess is enough, no second list to keep in step)
+  for (const id of Object.keys(BACKUPS.units)) assert.ok(x.extraOperators[id], `${id} (a 自选 pick) is planned`);
+  const chessChars = new Set(Object.values(CHESS).map((c) => c.charId).filter(Boolean));
+  for (const id of chessChars) assert.ok(x.extraOperators[id], `${id} (a chess operator) is planned`);
+  assert.deepEqual(Object.keys(x.extraOperators).sort(), [...new Set([...Object.keys(BACKUPS.units), ...chessChars])].sort(), 'exactly the union');
   assert.deepEqual(x.extraOperators.char_112_siege, {
     name: '推进之王', subProfessionId: 'pioneer', nationId: 'victoria',
     skills: [{ index: 0, skillId: 'skcom_charge_cost[3]', iconId: 'skcom_charge_cost[3]' }, { index: 1, skillId: 'skchr_siege_2', iconId: 'skchr_siege_2' }, { index: 2, skillId: 'skchr_siege_3', iconId: 'skchr_siege_3' }],

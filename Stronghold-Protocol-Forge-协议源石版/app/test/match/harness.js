@@ -116,7 +116,27 @@ export function makeMatch(o = {}) {
   }
   h.start = () => { m.start(); return h; };
   h.ps = (id) => m.players.get(id);
+  /** Run until `pred`. */
   h.run = (pred, opts = {}) => sched.runUntil(pred, { maxSteps: 3e6, ...opts });
+  /**
+   * 一路推到 `phase`（可选 `round`），顺手替人类回答每一个决策点。
+   * 与 h.drive 同一套代答，只是它不经过 `h.drive` 的 pred 语义：写「推到 PREP」的用例用它更省事。
+   * @param {string} phase @param {number|null} round @param {object} opts
+   */
+  h.reachPhase = (phase, round = null, opts = {}) => {
+    const done = () => h.ended != null || (m.phase === phase && (round == null || m.round === round));
+    for (let i = 0; i < 3e6; i++) {
+      if (done()) return true;
+      for (const ps of m.players.values()) {
+        if (ps.isBot || ps.left) continue;
+        if (m.phase === 'INFO_CHECK' && !ps.infoReady) m.handle(ps.playerId, { t: 'g.infoReady' });
+        if (m.phase === 'BAND_DRAFT' && m.draftTurn() === ps.playerId) m.handle(ps.playerId, { t: 'g.band', bandId: opts.band || 'band_bldsk' });
+      }
+      if (done()) return true;
+      if (!sched.runNext()) return done();
+    }
+    return done();
+  };
   /** run until the phase (and round) is reached */
   h.runToPhase = (phase, round = null, opts = {}) => {
     const ok = h.run(() => h.ended != null || (m.phase === phase && (round == null || m.round === round)), opts);
@@ -175,6 +195,9 @@ export function makeMatch(o = {}) {
         if (ps.isBot || ps.left) continue;
         if (m.phase === 'INFO_CHECK' && !ps.infoReady) m.handle(ps.playerId, { t: 'g.infoReady' });
         if (m.phase === 'BAND_DRAFT' && m.draftTurn() === ps.playerId) m.handle(ps.playerId, { t: 'g.band', bandId: band });
+        // 选择自编（规程的 CUSTOM_CHECK）：确认这一局带哪些槽位。缺省 = 该座位名册里每阶前 N 个合法槽位
+        // （shared/diyBring.js defaultDiyBring），与超时自动带入同一条路。
+        if (m.phase === 'CUSTOM_CHECK' && ps.diyBring == null) m.handle(ps.playerId, { t: 'g.diyBring', slots: m._diyChoice(ps) });
         if (m.phase === 'SP_DRAFT' && m.spTurn() === ps.playerId) {
           const idx = m.sp.cards.map((c) => c.idx).find((k) => m.sp.taken[k] == null);
           if (idx != null) m.handle(ps.playerId, { t: 'g.choice', idx });
@@ -273,7 +296,7 @@ function legacyInvariants(m) {
         const rec = m.gd.chess(p.id);
         assert.ok(rec, `unknown chess ${p.id}`);
         // 上限可以变小（潘多拉魔盒换掉「整装待发」）、装备不会被强制卸下 ⇒ 与 invariants.js 用同一个上界
-        assert.ok(Array.isArray(p.items) && p.items.length <= Math.max(typeof ps.equipCap === 'function' ? ps.equipCap() : m.gd.equipPerChess, equipCapCeiling(m.gd)), `${p.id} carries ${p.items && p.items.length} items`);
+        assert.ok(Array.isArray(p.items) && p.items.length <= Math.max(typeof ps.equipCap === 'function' ? ps.equipCap(p) : m.gd.equipPerChess, equipCapCeiling(m.gd)), `${p.id} carries ${p.items && p.items.length} items`);
         for (const it of p.items) { note(it); assert.equal(it.kind, 'item'); assert.ok(m.gd.item(it.id), `unknown item ${it.id}`); }
         assert.ok(Number.isInteger(p.poolCopies) && p.poolCopies >= 0);
         const base = m.gd.baseIdOf(p.id);
@@ -358,11 +381,18 @@ export function give(m, ps, chessId, where = 'hand', at = null) {
   return piece;
 }
 
-export function giveItem(m, ps, itemId, where = 'hand', at = null) {
+/**
+ * Put an item piece into a player's 装备整备区 (act3, owner 2026-11-11: 装备只住 itemBench / itemTemp).
+ * `where: 'hand'` / `'temp'` still writes the LEGACY operator rows — only tests that exercise that compat path
+ * should ask for it.
+ */
+export function giveItem(m, ps, itemId, where = 'itembench', at = null) {
   assert.ok(m.gd.item(itemId), `unknown item ${itemId}`);
   const piece = ps.newPiece('item', itemId);
   if (where === 'temp') ps.temp[at ?? ps.temp.findIndex((x) => x == null)] = piece;
-  else ps.hand[at ?? ps.hand.findIndex((x) => x == null)] = piece;
+  else if (where === 'hand') ps.hand[at ?? ps.hand.findIndex((x) => x == null)] = piece;
+  else if (Number.isInteger(at)) ps.itemBench[at] = piece;
+  else ps.stowItem(piece);
   ps.recompute();
   return piece;
 }

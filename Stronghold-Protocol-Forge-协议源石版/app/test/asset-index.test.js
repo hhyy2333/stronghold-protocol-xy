@@ -273,7 +273,10 @@ describe('content-hashed URLs through a real server', () => {
     assert.deepEqual(old.body, png, 'an old page still gets the file');
     assert.equal(old.headers['cache-control'], 'no-cache');
     const plain = await get(srv.port, '/assets/char/a.png');
-    assert.equal(plain.headers['cache-control'], 'public, max-age=86400');
+    // 裸 /assets/** 是 no-cache，不是一天：那条 URL 不会随内容变，而根作用域的 resource SW 会把整棵树用本地导入的
+    // 字节答出来 —— 浏览器留一天的副本，升级后就长成「图没了」。判据与理由在 server/http/files.js 的 LONG_CACHE 上方。
+    // （一直带内容 ETag：一次 304 就让升级立刻生效，见下一条断言。）
+    assert.equal(plain.headers['cache-control'], 'no-cache');
     assert.equal(plain.headers.etag, `"${sha16(png)}"`, 'a content ETag on the plain URL too (an mtime change alone is a 304)');
     assert.equal((await get(srv.port, '/assets/char/a.png', { 'if-none-match': `"${sha16(png)}"` })).status, 304);
     const font = await get(srv.port, v.fonts.faces.f.woff2);
@@ -312,7 +315,9 @@ describe('content-hashed URLs through a real server', () => {
     assert.deepEqual(range.body, mp3.subarray(0, 10));
     assert.equal((await get(srv.port, loop)).headers['cache-control'], IMMUTABLE, 'the .mp3 fallback URL too');
     assert.equal((await get(srv.port, '/media/~0000000000000000/bgm/lobby')).headers['cache-control'], 'no-cache');
-    assert.equal((await get(srv.port, '/media/bgm/lobby')).headers['cache-control'], 'public, max-age=86400');
+    // 不带哈希段的 /media 同样是 no-cache：serveMedia 把缓存策略交给「客户端本来会问的那条 /assets/audio/… 路径」，
+    // 而裸 /assets/** 自从 resource SW 接管那棵树之后就是 no-cache（server/http/files.js 的 LONG_CACHE 上方）。
+    assert.equal((await get(srv.port, '/media/bgm/lobby')).headers['cache-control'], 'no-cache');
   });
 
   test('the segment never opens a way out of the served folders', async () => {

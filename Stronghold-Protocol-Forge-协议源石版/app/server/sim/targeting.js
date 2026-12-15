@@ -17,7 +17,7 @@
 
 import { COLS, ROWS } from './constants.js';
 import { normDir, rotateOffset } from './dir.js';
-import { bodyDist } from './body.js';
+import { bodyDist, bodyOnTile } from './body.js';
 import { roundHalfEven } from './detmath.js';
 
 /**
@@ -74,6 +74,33 @@ export function enemyStealthed(e) {
   if (!f.stealthOff) return true;
   for (const b of e.buffs) if (b.flags && b.flags.stealth && !e.findBuff(stealthOffKey(b.key))) return true;
   return false;
+}
+
+// =====================================================================================================================
+// 出生格局部索敌（莱塔尼亚召唤物的「一个小节」）
+//
+// 召唤物出生那一刻，若脚下这一格上有它能打的敌人，它就**先站在出生格打**，等这一格的目标清空才转入追击。
+// 这两条只在 `unit.mem.lethaniaBirthMode` 存在时有意义 —— 别的单位永远拿到 null / []，行为与没有它们时逐字相同。
+
+/**
+ * 站在 `cell` 这一格时能打到的敌人（`profile.attackRangeRadius` 是引擎按面板半径给的严格距离）。
+ * 半径不是有限数、或战斗没有 `foesInColliderRadius` 时返回 []。
+ */
+export function birthCellTargets(battle, attacker, profile, cell) {
+  if (!cell || !Number.isInteger(cell.row) || !Number.isInteger(cell.col)
+    || !Number.isFinite(profile?.attackRangeRadius) || !battle?.foesInColliderRadius) return [];
+  return battle.foesInColliderRadius(cell.col, cell.row, profile.attackRangeRadius)
+    .filter((e) => bodyOnTile(e, cell.row, cell.col) && canTargetEnemy(attacker, e, profile));
+}
+
+/** 当前仍有效的出生格目标集；单位没有这个模式时 null。一旦清空就永久退出（lethaniaBirthMode 置 false）。 */
+export function birthLocalTargets(battle, attacker, profile) {
+  if (!attacker?.mem?.lethaniaBirthMode) return null;
+  const targets = birthCellTargets(battle, attacker, profile, attacker.mem.lethaniaBirthCell);
+  if (targets.length) return targets;
+  attacker.mem.lethaniaBirthMode = false;
+  attacker.mem.lethaniaBirthTargetIds = [];
+  return null;
 }
 
 /**

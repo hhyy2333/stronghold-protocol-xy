@@ -13,9 +13,15 @@ export class BattleDeploy {
    * operator that left the field comes back on its body tile, restTile). `keepSp` = { sp, charges }
    * restored right after the skill reset, before the `deploy` hook fires.
    */
-  _deploy(u, { initial = false, carry = null, tile = null, keepSp = null, preBattleAggroSeq = null } = {}) {
+  _deploy(u, { initial = false, carry = null, tile = null, keepSp = null, preBattleAggroSeq = null, mobilePosition = null } = {}) {
     if ((u.alive && u.deployed) || u._removing) return false;
     const R0 = tile ? tile[0] : u.homeR, C0 = tile ? tile[1] : u.homeC;
+    // 莱塔尼亚召唤物是连续坐标单位：必须给显式坐标，且不占 _occ（可以和干员 / 别的召唤物同格）
+    const mobile = u.kind === 'token' && u.mem?.lethaniaPursuit === true;
+    if (mobile && (!mobilePosition || !Number.isFinite(mobilePosition.x) || !Number.isFinite(mobilePosition.y))) {
+      this.log(`mobile token ${u} needs an explicit position; not deployed`);
+      return false;
+    }
     if (!this.grid.inRect(R0, C0)) {
       this.log(`${u} at ${R0},${C0} is outside the field rect; not deployed`);
       if (!tile) u.removed = true;
@@ -23,9 +29,9 @@ export class BattleDeploy {
     }
     const k = R0 * COLS + C0;
     const occ = this._occ[k];
-    if (occ && occ !== u && occ.alive && occ.deployed) { this.log(`tile ${R0},${C0} occupied; ${u} not deployed`); return false; }
+    if (!mobile && occ && occ !== u && occ.alive && occ.deployed) { this.log(`tile ${R0},${C0} occupied; ${u} not deployed`); return false; }
     // "倒地干员所在地块视为可部署，但所有我方单位在此处的部署行为将被阻止" (PRTS 卫戍协议/帮助 §作战阶段 单位部署)
-    if (this.downOn(R0, C0, u)) { this.log(`a knocked-out operator lies on ${R0},${C0}; ${u} not deployed`); return false; }
+    if (!mobile && this.downOn(R0, C0, u)) { this.log(`a knocked-out operator lies on ${R0},${C0}; ${u} not deployed`); return false; }
     const first = u.deploySeq === 0;
     u.alive = true;
     u.deployed = true;
@@ -34,7 +40,10 @@ export class BattleDeploy {
     u.body = null;
     u.countdown = null; // a countdown summon's content starts its new life in the deploy hook (content/tokens.js startCountdown)
     u.downAtHome = false; // a new deployment: a later knock-out lies where it falls again (Battle._layBody)
-    u.x = C0; u.y = R0; u.tileR = R0; u.tileC = C0;
+    // 追击型召唤物的坐标来自死亡点（移动中途可以不在格心）
+    u.x = mobile ? mobilePosition.x : C0;
+    u.y = mobile ? mobilePosition.y : R0;
+    u.tileR = R0; u.tileC = C0;
     u.blocking = [];
     u.deploySeq = ++this._deploySeq;
     // A prepared map character is instantiated after the board deployment but keeps an earlier target order.
@@ -53,8 +62,13 @@ export class BattleDeploy {
     // 联防 reconstructs deployment/battle-start effects first, then restores HP/SP once in Battle.start.
     const restoreLater = this.kind === 'unite' && this._startDeploying;
     if (!restoreLater && cs && u.kind === 'op' && Number.isFinite(cs.hpPct) && cs.hpPct > 0) u.hp = u.s.maxHp * Math.min(1, cs.hpPct);
-    this._occ[k] = u;
+    // 追击型召唤物是连续实体，不是部署位占用者：它可以和友方 / 倒地单位 / 另一个召唤物 / 不可部署路面重叠。
+    if (!mobile) this._occ[k] = u;
     this._refreshRange(u); // also rebuilds baseRangeKeys (initial range incl. permanent rangeExtend)
+    // 构造期没跑成的 talent / kit install（那时 u.alive 还是 false，addBuff 一律丢弃）在这里补一次：
+    // 现已 alive/deployed，常驻属性天赋（阻挡 / 攻击距离）才挂得上。放在 _refreshRange 之后 ——
+    // 这些 buff 会改 rangeExtend，挂完要再刷一次射程。见 players.js _setupUnit 的注释。
+    if (this._runDeferredKitInstalls(u)) this._refreshRange(u);
     if (!u.skill) this._setupUnit(u);
     u.skill.reset(restoreLater ? null : cs);
     const sk = u.skill;

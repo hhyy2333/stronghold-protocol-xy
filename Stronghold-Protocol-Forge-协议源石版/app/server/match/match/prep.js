@@ -66,7 +66,7 @@ export class MatchPrep {
   }
 
   /**
-   * 恶魔形态's takeover (协议源石 ctx.demonTakeover, DESIGN §29.23/§29.32): the AI spends this round FOR the named seat
+   * 恶魔形态's takeover (协议源石 ctx.demonTakeover, docs/META.md 协议源石): the AI spends this round FOR the named seat
    * — 调度中心 upgrades first, then operators with refreshes — and leaves placement, equipment and Ready to the player.
    * Refused outside a live match or for an eliminated seat. Returns the number of actions taken (0 when it could not
    * run), which is what the ctx primitive reports back to the card.
